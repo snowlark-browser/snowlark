@@ -648,6 +648,7 @@ impl Engine {
             name: name.to_owned(),
             url,
             service_worker: false,
+            shared: false,
         }));
         let mut f = self.frames.borrow_mut();
         let id = f.list.len();
@@ -806,6 +807,7 @@ impl Engine {
             self.gc_document_unloaded(cx, old_doc);
             self.audio_window_unloaded(old_window);
             self.eme_document_unloaded(old_doc);
+            self.shared_workers_unloaded(old_doc);
             if !reuse {
                 // (the old Window's IndexedDB connections close with its execution context)
                 self.idb_global_destroyed(old_window);
@@ -1807,6 +1809,7 @@ impl Engine {
         }
         for &d in &docs {
             self.eme_document_unloaded(d);
+            self.shared_workers_unloaded(d);
         }
         self.render_detach_documents(&docs);
         self.sw_sync_clients();

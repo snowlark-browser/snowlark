@@ -5089,6 +5089,43 @@ impl ToJs for ResponseType {
     }
 }
 
+/// `enum SameSiteCookiesType` (saa-non-cookie-storage.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SameSiteCookiesType {
+    /// `"all"`
+    All,
+    /// `"none"`
+    None,
+}
+
+impl SameSiteCookiesType {
+    pub const VALUES: &'static [&'static str] = &["all", "none"];
+    const ALL: &'static [SameSiteCookiesType] =
+        &[SameSiteCookiesType::All, SameSiteCookiesType::None];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "SameSiteCookiesType").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for SameSiteCookiesType {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
 /// `enum SanitizerPresets` (html.idl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SanitizerPresets {
@@ -47181,6 +47218,185 @@ impl ToJs for ShareData {
     }
 }
 
+/// `dictionary SharedWorkerOptions : WorkerOptions` (html.idl).
+#[derive(Clone)]
+pub struct SharedWorkerOptions {
+    /// `RequestCredentials credentials = "same-origin"`
+    pub credentials: RequestCredentials,
+    /// `DOMString name = ""`
+    pub name: String,
+    /// `WorkerType type = "classic"`
+    pub type_: WorkerType,
+    /// `boolean extendedLifetime = false`
+    pub extended_lifetime: bool,
+    /// `SameSiteCookiesType sameSiteCookies`
+    pub same_site_cookies: Option<SameSiteCookiesType>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for SharedWorkerOptions {
+    fn default() -> Self {
+        SharedWorkerOptions {
+            credentials: RequestCredentials::SameOrigin,
+            name: String::from(""),
+            type_: WorkerType::Classic,
+            extended_lifetime: false,
+            same_site_cookies: None,
+        }
+    }
+}
+
+impl SharedWorkerOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "SharedWorkerOptions")?;
+        let m_credentials = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("credentials");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    RequestCredentials::SameOrigin
+                } else {
+                    RequestCredentials::from_js(scope, v)?
+                }
+            }
+            None => RequestCredentials::SameOrigin,
+        };
+        let m_name = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        let m_type_ = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    WorkerType::Classic
+                } else {
+                    WorkerType::from_js(scope, v)?
+                }
+            }
+            None => WorkerType::Classic,
+        };
+        let m_extended_lifetime = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("extendedLifetime");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_same_site_cookies = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("sameSiteCookies");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(SameSiteCookiesType::from_js(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        Some(SharedWorkerOptions {
+            credentials: m_credentials,
+            name: m_name,
+            type_: m_type_,
+            extended_lifetime: m_extended_lifetime,
+            same_site_cookies: m_same_site_cookies,
+        })
+    }
+}
+
+impl ToJs for SharedWorkerOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.credentials.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("credentials");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.name.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.type_.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.extended_lifetime.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("extendedLifetime");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.same_site_cookies {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("sameSiteCookies");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary ShowPopoverOptions` (html.idl).
 #[derive(Clone)]
 pub struct ShowPopoverOptions {
@@ -59128,6 +59344,37 @@ impl ToJs for StringOrSanitizerProcessingInstruction {
             StringOrSanitizerProcessingInstruction::SanitizerProcessingInstruction(x) => {
                 x.to_js(scope)
             }
+        }
+    }
+}
+
+/// `(DOMString or SharedWorkerOptions)`
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum StringOrSharedWorkerOptions {
+    String(String),
+    SharedWorkerOptions(SharedWorkerOptions),
+}
+
+impl StringOrSharedWorkerOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        if v.is_null_or_undefined() {
+            return (SharedWorkerOptions::from_js(scope, v))
+                .map(StringOrSharedWorkerOptions::SharedWorkerOptions);
+        }
+        if v.is_object() {
+            return (SharedWorkerOptions::from_js(scope, v))
+                .map(StringOrSharedWorkerOptions::SharedWorkerOptions);
+        }
+        (rt::to_dom_string(scope, v)).map(StringOrSharedWorkerOptions::String)
+    }
+}
+
+impl ToJs for StringOrSharedWorkerOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        match self {
+            StringOrSharedWorkerOptions::String(x) => x.to_js(scope),
+            StringOrSharedWorkerOptions::SharedWorkerOptions(x) => x.to_js(scope),
         }
     }
 }

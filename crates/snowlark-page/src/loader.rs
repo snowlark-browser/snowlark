@@ -888,7 +888,7 @@ impl Engine {
                             // creator's fetch (as a classic worker's main script is).
                             if let Some(w) = o.worker {
                                 r.credentials = w.credentials;
-                                r.destination = snowlark_net::Destination::Worker;
+                                r.destination = self.worker_destination();
                                 if w.top_level {
                                     r.mode = snowlark_net::Mode::SameOrigin;
                                     let ws = self.worker_scope.borrow();

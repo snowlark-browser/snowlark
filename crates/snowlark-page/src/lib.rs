@@ -56,6 +56,7 @@ pub mod render;
 mod resizer;
 mod script;
 mod service_worker;
+mod shared_worker;
 mod speculative;
 mod undo;
 pub mod web_storage;

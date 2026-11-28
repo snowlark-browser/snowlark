@@ -54,10 +54,16 @@ pub const SECURITY_CHECKED: &[&str] = &["Window", "Location", "EventTarget"];
 pub const NULL_PRESENT: &[&str] = &["signal"];
 
 /// The global names whose realms the bindings serve: a Window, a dedicated worker's global scope
-/// (`[Global=(Worker,DedicatedWorker)]`) and a service worker's (`[Global=(Worker,ServiceWorker)]`).
-/// Interfaces and members exposed in any of them are generated; each realm exposes the interface
-/// objects of its own globals.
-pub const GLOBALS: &[&str] = &["Window", "Worker", "DedicatedWorker", "ServiceWorker"];
+/// (`[Global=(Worker,DedicatedWorker)]`), a shared worker's (`[Global=(Worker,SharedWorker)]`) and a
+/// service worker's (`[Global=(Worker,ServiceWorker)]`). Interfaces and members exposed in any of
+/// them are generated; each realm exposes the interface objects of its own globals.
+pub const GLOBALS: &[&str] = &[
+    "Window",
+    "Worker",
+    "DedicatedWorker",
+    "SharedWorker",
+    "ServiceWorker",
+];
 
 /// Reflected attributes whose rules are in the HTML prose but not (yet) in its IDL: (interface,
 /// attribute, extended attribute, default).
@@ -72,10 +78,12 @@ pub fn exposed_any(set: &BTreeSet<String>) -> bool {
 }
 
 /// The global names of each kind of realm the bindings install into (as the generated
-/// `GlobalKind::exposes` matches them): a Window, a dedicated worker, a service worker.
+/// `GlobalKind::exposes` matches them): a Window, a dedicated worker, a shared worker, a service
+/// worker.
 const REALMS: &[&[&str]] = &[
     &["Window"],
     &["Worker", "DedicatedWorker"],
+    &["Worker", "SharedWorker"],
     &["Worker", "ServiceWorker"],
 ];
 
@@ -312,6 +320,8 @@ pub const SCOPE: &[&str] = &[
     "XMLHttpRequest",
     "WorkerGlobalScope",
     "DedicatedWorkerGlobalScope",
+    "SharedWorkerGlobalScope",
+    "SharedWorker",
     // Service Workers: registration and the lifecycle (fetch events and clients come later).
     "ServiceWorkerGlobalScope",
     "ServiceWorkerContainer",

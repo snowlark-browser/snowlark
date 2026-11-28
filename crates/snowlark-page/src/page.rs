@@ -405,6 +405,7 @@ impl Page {
         }
         let global = engine.create_worker_global(doc, &init.name, init.url.clone());
         // A service worker's global is a ServiceWorkerGlobalScope (Service Workers §4.1).
+        // A shared worker's is a SharedWorkerGlobalScope (HTML §10.2.1.3).
         let kind = match &init.service_worker {
             Some(start) => {
                 engine.set_service_worker_own(start);
@@ -413,8 +414,15 @@ impl Page {
                 }
                 snowlark_bindings::generated::GlobalKind::ServiceWorker
             }
+            None if init.shared.is_some() => {
+                if let crate::engine::Object::WorkerGlobal(g) = &mut *engine.obj_mut(global) {
+                    g.shared = true;
+                }
+                snowlark_bindings::generated::GlobalKind::SharedWorker
+            }
             None => snowlark_bindings::generated::GlobalKind::DedicatedWorker,
         };
+        let shared_worker = init.shared.is_some();
         engine.event_loop.borrow_mut().waker = init.waker.clone();
         *engine.worker_scope.borrow_mut() = Some(crate::worker::WorkerScope {
             to_parent: init.to_parent,
@@ -428,6 +436,7 @@ impl Page {
             load_failed: false,
             owner_secure: init.owner_secure,
             held: init.module.map(|_| Vec::new()),
+            shared: init.shared,
         });
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         // (after the worker's own waker is in place)
@@ -452,6 +461,7 @@ impl Page {
                 engine.clone(),
                 rt::InstallOptions {
                     worker: true,
+                    shared_worker,
                     ua_family: ua_family(&engine),
                     ..Default::default()
                 },

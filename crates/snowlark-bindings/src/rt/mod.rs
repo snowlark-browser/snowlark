@@ -470,6 +470,9 @@ pub struct InstallOptions {
     /// Whether the isolate's realms are dedicated workers' rather than Windows: members whose
     /// `[Exposed]` is narrower than their interface's are installed only where they are exposed.
     pub worker: bool,
+    /// With `worker`: the realms are shared workers' (`[Exposed=SharedWorker]`) rather than
+    /// dedicated workers'.
+    pub shared_worker: bool,
     /// The browser family the user agent claims, when members gated by it (`[UaGate=...]`: `oscpu`
     /// for Gecko, `userAgentData` for Chromium) follow it; `None` installs them all.
     pub ua_family: Option<UaFamily>,
@@ -505,6 +508,7 @@ impl Default for InstallOptions {
             fast_api: true,
             secure_context: true,
             worker: false,
+            shared_worker: false,
             ua_family: None,
             touch_events: false,
         }
@@ -523,7 +527,9 @@ impl InstallOptions {
     pub fn exposes(&self, names: &[&str]) -> bool {
         names.iter().any(|n| {
             *n == "*"
-                || if self.worker {
+                || if self.worker && self.shared_worker {
+                    *n == "Worker" || *n == "SharedWorker"
+                } else if self.worker {
                     *n == "Worker" || *n == "DedicatedWorker"
                 } else {
                     *n == "Window"

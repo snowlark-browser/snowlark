@@ -30,7 +30,17 @@ use crate::event_loop::{TaskSource, Waker};
 pub enum ToWorker {
     /// The serialized message and the objects it transferred.
     Message(Vec<u8>, Vec<Transferred>),
+    /// A `SharedWorker` connects to the shared worker ([`crate::shared_worker`]).
+    Connect(Connect),
     Terminate,
+}
+
+/// A `new SharedWorker()`'s connection: the inside port, on its way to the worker's event loop,
+/// and where the worker tells the `SharedWorker` that its script failed.
+pub struct Connect {
+    pub port: Box<crate::engine::channel::PortTransfer>,
+    pub client: mpsc::Sender<FromWorker>,
+    pub waker: Arc<Waker>,
 }
 
 /// From a worker to its page.
@@ -54,6 +64,8 @@ pub struct WorkerGlobalData {
     pub url: url::Url,
     /// A `ServiceWorkerGlobalScope` (a `DedicatedWorkerGlobalScope` otherwise).
     pub service_worker: bool,
+    /// A `SharedWorkerGlobalScope`.
+    pub shared: bool,
 }
 
 /// The parent side's `Worker` object.
@@ -90,8 +102,10 @@ pub struct WorkerScope {
     pub owner_secure: bool,
     /// The parent's messages that came before the main script ran: HTML "run a worker" enables
     /// the port message queue only after running it (a module worker's script runs when its graph
-    /// has loaded, after the event loop started).
-    pub held: Option<Vec<(Vec<u8>, Vec<Transferred>)>>,
+    /// has loaded, after the event loop started). A shared worker's connections wait the same way.
+    pub held: Option<Vec<ToWorker>>,
+    /// A shared worker's registry entry and clients.
+    pub shared: Option<crate::shared_worker::SharedScope>,
 }
 
 /// What a worker thread starts from.
@@ -124,6 +138,8 @@ pub struct WorkerInit {
     pub sw_backend: Option<snowlark_sw::ServiceWorkerBackend>,
     /// A service worker's version and script: the global is a `ServiceWorkerGlobalScope`.
     pub service_worker: Option<crate::service_worker::SwStart>,
+    /// A shared worker's registry entry: the global is a `SharedWorkerGlobalScope`.
+    pub shared: Option<crate::shared_worker::SharedScope>,
 }
 
 /// The worker thread: its page, the main script, then the event loop until terminated or closed.
@@ -140,8 +156,7 @@ pub(crate) fn worker_main(mut init: WorkerInit) {
         None => page.with(|e, cx| e.run_worker_main_script(cx)),
     };
     if !ok {
-        let _ = to_parent.send(FromWorker::LoadFailed);
-        parent_waker.wake();
+        page.engine().worker_load_failed();
         return;
     }
     loop {
@@ -165,6 +180,15 @@ pub(crate) fn worker_main(mut init: WorkerInit) {
             }
         }
     }
+    if let Some(s) = page
+        .engine()
+        .worker_scope
+        .borrow()
+        .as_ref()
+        .and_then(|w| w.shared.as_ref())
+    {
+        s.leave();
+    }
     if !page.engine().worker_load_failed_already() {
         let _ = to_parent.send(FromWorker::Closed);
     }
@@ -186,8 +210,27 @@ impl Engine {
         if !ws.load_failed {
             ws.load_failed = true;
             ws.terminated = true;
-            let _ = ws.to_parent.send(FromWorker::LoadFailed);
-            ws.parent_waker.wake();
+            if let Some(shared) = ws.shared.as_mut() {
+                shared.load_failed(&ws.inbox);
+            } else {
+                let _ = ws.to_parent.send(FromWorker::LoadFailed);
+                ws.parent_waker.wake();
+            }
+        }
+    }
+
+    /// The destination of the worker's main script and its module graph: a shared worker's, or a
+    /// dedicated worker's.
+    pub(crate) fn worker_destination(&self) -> snowlark_net::Destination {
+        let shared = self
+            .worker_scope
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.shared.is_some());
+        if shared {
+            snowlark_net::Destination::SharedWorker
+        } else {
+            snowlark_net::Destination::Worker
         }
     }
 
@@ -227,17 +270,20 @@ impl Engine {
                     }
                     return true;
                 }
-                ToWorker::Message(bytes, transferred) => {
-                    if let Some(held) = self
-                        .worker_scope
-                        .borrow_mut()
-                        .as_mut()
-                        .and_then(|w| w.held.as_mut())
-                    {
-                        held.push((bytes, transferred));
+                msg => {
+                    let mut scope = self.worker_scope.borrow_mut();
+                    let Some(ws) = scope.as_mut() else {
+                        return false;
+                    };
+                    if let (ToWorker::Connect(c), Some(shared)) = (&msg, ws.shared.as_mut()) {
+                        shared.add_client(c);
+                    }
+                    if let Some(held) = ws.held.as_mut() {
+                        held.push(msg);
                         continue;
                     }
-                    self.queue_worker_message(bytes, transferred);
+                    drop(scope);
+                    self.queue_from_parent(msg);
                 }
             }
         }
@@ -250,9 +296,50 @@ impl Engine {
             .borrow_mut()
             .as_mut()
             .and_then(|w| w.held.take());
-        for (bytes, transferred) in held.into_iter().flatten() {
-            self.queue_worker_message(bytes, transferred);
+        for msg in held.into_iter().flatten() {
+            self.queue_from_parent(msg);
         }
+    }
+
+    fn queue_from_parent(&self, msg: ToWorker) {
+        match msg {
+            ToWorker::Message(bytes, transferred) => self.queue_worker_message(bytes, transferred),
+            ToWorker::Connect(c) => self.queue_connect(c),
+            ToWorker::Terminate => {}
+        }
+    }
+
+    /// The shared worker side of `new SharedWorker()` (HTML §10.2.6.4 step 11.5, and "run a worker"
+    /// for the first): a task fires `connect` at the global, a MessageEvent whose `data` is the
+    /// empty string and whose `source` and only port is the new inside port.
+    fn queue_connect(&self, c: Connect) {
+        self.queue_task(TaskSource::DomManipulation, move |e, cx| {
+            let Some(global) = e.window() else { return };
+            let mut transferred = vec![Transferred::Port(c.port)];
+            let ports = e.import_ports(cx, &mut transferred);
+            let Some(&(_, port)) = ports.first() else {
+                return;
+            };
+            let data = {
+                let scope = cx.scope();
+                let empty: v8::Local<v8::Value> = v8::String::empty(scope).into();
+                JsValue::from_global(v8::Global::new(scope, empty))
+            };
+            let ev = e.trusted_event(
+                InterfaceId::MessageEvent,
+                "connect",
+                false,
+                false,
+                EventExt::Message {
+                    data: Some(crate::engine::held::Held::value(data)),
+                    origin: String::new(),
+                    last_event_id: String::new(),
+                    source: Some(port),
+                    ports: vec![port],
+                },
+            );
+            e.dispatch(cx, ev, global, false);
+        });
     }
 
     /// Queues a `message` (or `messageerror`) event of the parent's at the global scope.
@@ -302,7 +389,8 @@ impl Engine {
         colno: u32,
     ) -> bool {
         let ws = self.worker_scope.borrow();
-        let Some(ws) = ws.as_ref() else {
+        // (a shared worker's go to the console only: HTML §8.1.4.6 "report an exception")
+        let Some(ws) = ws.as_ref().filter(|w| w.shared.is_none()) else {
             return false;
         };
         let _ = ws.to_parent.send(FromWorker::Error {
@@ -349,7 +437,11 @@ impl Engine {
         let net = self.hooks.borrow().net.clone()?;
         let doc = self.document()?;
         let mut hold = None;
-        let mut stream = if destination == snowlark_net::Destination::Worker {
+        let main = matches!(
+            destination,
+            snowlark_net::Destination::Worker | snowlark_net::Destination::SharedWorker
+        );
+        let mut stream = if main {
             // The main script is the creator's fetch (its policy was checked, and its violations
             // reported, by the creator before the thread started; redirects are checked here).
             let (creator, blob_url_entry) = {
@@ -406,8 +498,7 @@ impl Engine {
         let mime = snowlark_net::mime::extract_mime_type(&head.headers)
             .map(|m| m.essence())
             .unwrap_or_default();
-        let checked = destination != snowlark_net::Destination::Worker
-            || matches!(final_url.scheme(), "http" | "https");
+        let checked = !main || matches!(final_url.scheme(), "http" | "https");
         if checked && !snowlark_net::mime::is_javascript_essence(&mime) {
             return None;
         }
@@ -443,7 +534,7 @@ impl Engine {
             return true;
         }
         let Some((source, final_url, head)) =
-            self.fetch_worker_script(&url, snowlark_net::Destination::Worker)
+            self.fetch_worker_script(&url, self.worker_destination())
         else {
             return false;
         };
@@ -524,6 +615,7 @@ impl Engine {
             progressed = true;
             let terminated = match &*self.obj(worker) {
                 Object::Worker(w) => w.terminated,
+                Object::SharedWorker { .. } => false,
                 _ => true,
             };
             match msg {
@@ -731,6 +823,7 @@ impl WorkerImpl for Engine {
                 webgl: self.gl.borrow().provider.clone(),
                 sw_backend: Some(self.sw_backend()),
                 service_worker: None,
+                shared: None,
                 to_parent,
                 inbox,
                 creator,

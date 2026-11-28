@@ -162,6 +162,15 @@ impl Engine {
         })))
     }
 
+    /// Two new ports of `global`, entangled.
+    pub(crate) fn new_entangled_ports(&self, global: Handle) -> (Handle, Handle) {
+        let port1 = self.new_port(global);
+        let port2 = self.new_port(global);
+        self.port(port1, |p| p.entangled = Some(Peer::Local(port2)));
+        self.port(port2, |p| p.entangled = Some(Peer::Local(port1)));
+        (port1, port2)
+    }
+
     /// HTML StructuredSerializeWithTransfer for the ports in `transfer` (other transferables are
     /// not transferred): the serialization, and the new ports that the deserialization gives the
     /// receiving realm. The transferred ports are detached; their partners are entangled with the
@@ -359,7 +368,11 @@ impl Engine {
     /// The transfer-receiving steps of ports from another event loop: a new port here for each
     /// [`Transferred::Port`] in `transferred` (taken out of it), entangled with its partner across
     /// the mailboxes, its waiting messages in its queue, in the current realm.
-    fn import_ports(&self, cx: &mut Cx, transferred: &mut Vec<Transferred>) -> Vec<(u64, Handle)> {
+    pub(crate) fn import_ports(
+        &self,
+        cx: &mut Cx,
+        transferred: &mut Vec<Transferred>,
+    ) -> Vec<(u64, Handle)> {
         let global = self.current_global(cx).or_else(|| self.window());
         let mut out = Vec::new();
         let mut rest = Vec::with_capacity(transferred.len());
@@ -637,10 +650,7 @@ impl MessageChannelImpl for Engine {
         let global = self
             .current_global(cx)
             .ok_or_else(|| exception(ExceptionName::InvalidStateError, "No global object"))?;
-        let port1 = self.new_port(global);
-        let port2 = self.new_port(global);
-        self.port(port1, |p| p.entangled = Some(Peer::Local(port2)));
-        self.port(port2, |p| p.entangled = Some(Peer::Local(port1)));
+        let (port1, port2) = self.new_entangled_ports(global);
         Ok(self.alloc(Object::MessageChannel { port1, port2 }))
     }
 }

@@ -674,6 +674,7 @@ impl Engine {
                 worker_type,
                 imports,
             }),
+            shared: None,
         };
         let started = std::thread::Builder::new()
             .name("snowlark-service-worker".into())

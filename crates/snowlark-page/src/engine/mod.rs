@@ -384,6 +384,10 @@ pub enum Object {
     WorkerLocation(::url::Url),
     WorkerNavigator,
     Worker(Box<crate::worker::WorkerObject>),
+    /// A `SharedWorker`: its outside port.
+    SharedWorker {
+        port: Handle,
+    },
     ElementInternals(Box<internals::InternalsData>),
     CustomStateSet {
         internals: Handle,
@@ -711,6 +715,9 @@ pub struct Engine {
     /// While a message from another event loop is deserialized: the key of each port it
     /// transferred and the port it became here ([`Engine::port_for_key`]).
     pub(crate) ports_in: RefCell<Option<Vec<(u64, Handle)>>>,
+    /// The shared workers this event loop's documents started or connected to, and the documents
+    /// in their owner sets ([`crate::shared_worker`]).
+    pub(crate) shared_workers: RefCell<crate::shared_worker::SharedWorkers>,
     /// The SVG DOM's per-element state ([`svg`]).
     pub(crate) svg: RefCell<svg::SvgState>,
     /// IndexedDB: the backend, this loop's inbox, the live connections and transactions ([`idb`]).
@@ -858,6 +865,7 @@ impl Engine {
             transferring: RefCell::new(Vec::new()),
             remote_ports: RefCell::new(Vec::new()),
             ports_in: RefCell::new(None),
+            shared_workers: RefCell::default(),
             svg: RefCell::default(),
             idb: RefCell::default(),
             caches: RefCell::default(),
@@ -1313,10 +1321,12 @@ impl Engine {
             Object::Xhr(_) => InterfaceId::XMLHttpRequest,
             Object::XhrUpload => InterfaceId::XMLHttpRequestUpload,
             Object::WorkerGlobal(g) if g.service_worker => InterfaceId::ServiceWorkerGlobalScope,
+            Object::WorkerGlobal(g) if g.shared => InterfaceId::SharedWorkerGlobalScope,
             Object::WorkerGlobal(_) => InterfaceId::DedicatedWorkerGlobalScope,
             Object::WorkerLocation(_) => InterfaceId::WorkerLocation,
             Object::WorkerNavigator => InterfaceId::WorkerNavigator,
             Object::Worker(_) => InterfaceId::Worker,
+            Object::SharedWorker { .. } => InterfaceId::SharedWorker,
             Object::ElementInternals(_) => InterfaceId::ElementInternals,
             Object::CustomStateSet { .. } => InterfaceId::CustomStateSet,
             Object::StyleDeclaration(cssom::Decl::FontFace(_)) => {

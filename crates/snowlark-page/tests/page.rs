@@ -981,6 +981,88 @@ fn message_ports_go_to_workers_and_back() {
 }
 
 #[test]
+fn shared_workers_are_shared_by_url_and_name_and_end_with_their_owners() {
+    // HTML §10.2.6.4: constructors of one storage key, URL and name connect to one worker, each by
+    // a `connect` event whose port is entangled with the constructor's `port`; other options for a
+    // running worker, or a script that fails, fire `error`; once its last owner document is
+    // unloaded the worker is gone, and the next constructor starts a new one.
+    let base = serve(vec![
+        ("/index.html", "text/html", "<!doctype html>"),
+        (
+            "/s.js",
+            "text/javascript",
+            "var n = 0; onconnect = e => { n++; const p = e.ports[0]; \
+               p.postMessage([name, n, e.data === '', e.source === p, \
+                 self instanceof SharedWorkerGlobalScope, typeof postMessage].join(',')); \
+               p.onmessage = m => p.postMessage('echo:' + m.data); };",
+        ),
+    ]);
+    let net = snowlark_net::NetThread::start(snowlark_net::NetConfig::default()).unwrap();
+    let mut page = Page::new(PageOptions {
+        net: Some(net.client()),
+        ..Default::default()
+    });
+    let index = url::Url::parse(&format!("{base}/index.html")).unwrap();
+    page.navigate(index.clone());
+    page.run_until_settled(Duration::from_secs(10));
+    eval(
+        &mut page,
+        r#"
+        var log = [];
+        const a = new SharedWorker('/s.js', 'x');
+        a.port.onmessage = e => log.push('a:' + e.data);
+        a.port.postMessage('hi');
+        const b = new SharedWorker('/s.js', {name: 'x'});
+        b.port.onmessage = e => log.push('b:' + e.data);
+        const c = new SharedWorker('/s.js', 'y');
+        c.port.onmessage = e => log.push('c:' + e.data);
+        const d = new SharedWorker('/s.js', {name: 'x', type: 'module'});
+        d.onerror = () => log.push('d:error');
+        const f = new SharedWorker('/missing.js');
+        f.onerror = () => log.push('f:error');
+        'ok'
+        "#,
+    );
+    let wait = |page: &mut Page, n: usize| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        page.run_until(deadline, |p| {
+            p.eval(&format!("String(log.length >= {n})"), "t")
+                .is_ok_and(|v| v == "true")
+        });
+    };
+    wait(&mut page, 6);
+    let mut got: Vec<String> = eval(&mut page, "log.join('|')")
+        .split('|')
+        .map(str::to_owned)
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "a:echo:hi",
+            "a:x,1,true,true,true,undefined",
+            "b:x,2,true,true,true,undefined",
+            "c:y,1,true,true,true,undefined",
+            "d:error",
+            "f:error"
+        ]
+    );
+    // A new document: the old one left the owner sets, so this is a new worker.
+    page.navigate(index);
+    page.run_until_settled(Duration::from_secs(10));
+    eval(
+        &mut page,
+        "var log = []; const a = new SharedWorker('/s.js', 'x'); \
+         a.port.onmessage = e => log.push(e.data); 'ok'",
+    );
+    wait(&mut page, 1);
+    assert_eq!(
+        eval(&mut page, "log.join('|')"),
+        "x,1,true,true,true,undefined"
+    );
+}
+
+#[test]
 fn dedicated_workers_exchange_messages() {
     let base = serve(vec![
         ("/index.html", "text/html", "<!doctype html>"),
