@@ -645,6 +645,16 @@ impl TabDriver for RendererDriver {
         Some(r.paint_with_embeds(self.device.viewport, origin, self.device.scale, None, true))
     }
 
+    fn paint_band(&mut self, origin: Point, reach: (f32, f32)) -> Option<DisplayList> {
+        if self.needs_layout {
+            self.layout();
+        }
+        let r = self.renderer.as_mut()?;
+        r.fragments()?;
+        let (viewport, scale) = (self.device.viewport, self.device.scale);
+        Some(r.paint_band(viewport, origin, scale, None, true, Some(reach)))
+    }
+
     fn text(&self) -> &TextEngine {
         &self.ctx.text
     }

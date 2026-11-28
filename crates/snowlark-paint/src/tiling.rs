@@ -54,6 +54,36 @@ impl FrameKey {
             opaque: view.background.is_opaque(),
         }
     }
+
+    /// Whether a tile of a frame of this geometry can be copied into a frame of `other`'s, where
+    /// both show the same part of the list: the frames may start at other rows of the list and be
+    /// of other heights (a band moved down the document), but not of another width, scale,
+    /// background or tile size.
+    pub(crate) fn shares_tiles(&self, other: &FrameKey) -> bool {
+        let size = |k: &FrameKey| {
+            grid(&Viewport {
+                width: k.width,
+                height: k.height,
+                scale: k.scale,
+                background: k.background,
+            })
+            .2
+        };
+        self.width == other.width
+            && self.scale == other.scale
+            && self.background == other.background
+            && self.opaque == other.opaque
+            && size(self) == size(other)
+    }
+
+    /// The device pixels of the frame's tile at (`x`, `y`) (frame pixels) that show: a tile at the
+    /// frame's right or bottom edge is cut there.
+    pub(crate) fn shown(&self, x: u32, y: u32) -> (u32, u32) {
+        (
+            self.width.saturating_sub(x).min(TILE_SIZE),
+            self.height.saturating_sub(y).min(TILE_SIZE),
+        )
+    }
 }
 
 /// The tile grid of a frame: columns, rows, and the side of each tile's texture (512, or for a

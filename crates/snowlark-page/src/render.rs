@@ -1689,8 +1689,19 @@ impl Engine {
     /// first when nothing was laid out yet. `None` without rendering, and while the document is
     /// render-blocked (its first frame waits for its `<head>` stylesheets or the timeout).
     pub fn paint(&self, origin: Point, scale: f32) -> Option<DisplayList> {
+        self.paint_band(origin, None, scale)
+    }
+
+    /// [`Self::paint`] of the rows `reach` (CSS px from `origin`'s top, top and bottom) that the
+    /// embedder rasterizes: what lies outside them is left out.
+    pub fn paint_band(
+        &self,
+        origin: Point,
+        reach: Option<(f32, f32)>,
+        scale: f32,
+    ) -> Option<DisplayList> {
         let doc = self.rendered_top()?;
-        let list = self.paint_document(doc, Some(origin), scale);
+        let list = self.paint_document(doc, Some((origin, reach)), scale);
         // (what a compositor runs from this frame on: `docs/compositor-animations.md`, S3)
         if let Some(_painted) = &list {
             self.note_compositor_frame();
@@ -1704,7 +1715,7 @@ impl Engine {
     fn paint_document(
         &self,
         doc: NodeId,
-        origin: Option<Point>,
+        origin: Option<(Point, Option<(f32, f32)>)>,
         scale: f32,
     ) -> Option<DisplayList> {
         let mut embeds = HashMap::new();
@@ -1723,14 +1734,15 @@ impl Engine {
                 // (asked before the first rendering update: lay out now)
                 r.layout(st.viewport)?;
             }
-            let scroll = origin.unwrap_or(st.scroll);
-            Some(r.paint_with_embeds(
+            let scroll = origin.map_or(st.scroll, |o| o.0);
+            Some(r.paint_band(
                 st.viewport,
                 scroll,
                 scale,
                 (!embeds.is_empty()).then_some(&embeds),
                 // (the top-level document's viewport is the one the embedder scrolls)
                 origin.is_some(),
+                origin.and_then(|o| o.1),
             ))
         })
         .flatten()

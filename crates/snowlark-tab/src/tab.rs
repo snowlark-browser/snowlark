@@ -676,6 +676,70 @@ pub fn band_serves(
     need_top && need_bottom
 }
 
+/// How many viewports more than the band a band's list may be painted for ([`band_frame`]).
+const BAND_SLACK: f32 = 2.0;
+
+/// How a band is painted and rasterized ([`band_frame`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BandFrame {
+    /// The scroll position the list is painted for (CSS px).
+    pub origin: f32,
+    /// The frame's first row in the list's device pixels: on the list's tile grid.
+    pub first: i32,
+    /// The frame's height (device px).
+    pub rows: u32,
+    /// The rows of the list to paint (CSS px from `origin`, top and bottom): the frame's, and the
+    /// viewport's, where fixed content shows.
+    pub reach: (f32, f32),
+}
+
+/// How a band (`top`, `height`: CSS px, as [`band`] gives them) is painted and rasterized. Its
+/// list is painted for the viewport scrolled to `keep`, the point the last band's list was painted
+/// for, while the band lies within [`BAND_SLACK`] viewports of what that paints, so that their
+/// lists put content that did not change at the same coordinates; else for a new point (on a
+/// device pixel) from which the band can move furthest the way the view scrolls (`direction`, as
+/// for [`band`]): its top going down, its bottom going up. The frame starts at the row of the
+/// list's tile grid at or above the band's top. Then the tiles of the next band that show what the
+/// same tiles of this one showed are copied, not painted again (Chromium's tilings are on a fixed
+/// grid of their layer the same way).
+pub fn band_frame(
+    top: f32,
+    height: f32,
+    viewport: Size,
+    content: Size,
+    scale: f32,
+    keep: Option<f32>,
+    direction: f32,
+) -> BandFrame {
+    let scale = scale.max(0.01);
+    let at = |origin: f32| {
+        let from = ((top - origin) * scale).floor() as i32;
+        let first = from - from.rem_euclid(snowlark_paint::TILE_SIZE as i32);
+        let bottom = (((top - origin + height) * scale).ceil() as i32).max(first + 1);
+        BandFrame {
+            origin,
+            first,
+            rows: (bottom - first) as u32,
+            reach: (
+                (first as f32 / scale).min(0.0),
+                (bottom as f32 / scale).max(viewport.height),
+            ),
+        }
+    };
+    if let Some(f) = keep.map(at) {
+        if f.reach.1 - f.reach.0 <= height + BAND_SLACK * viewport.height {
+            return f;
+        }
+    }
+    let to = if direction < 0.0 {
+        top + height - viewport.height
+    } else {
+        top
+    };
+    let last = (content.height - viewport.height).max(0.0);
+    at((to.clamp(0.0, last) * scale).floor() / scale)
+}
+
 /// How far ahead of the view a band reaches for the speed it scrolls: the distance covered in this
 /// long at that speed (the time to paint and raster the next band, with room to spare).
 const SKEW_TIME: f32 = 0.2;
@@ -848,6 +912,9 @@ struct TabRenderer {
     device: Device,
     scroll: Point,
     band: Option<(f32, f32, f32)>,
+    /// The scroll position the last band's list was painted for, with the viewport and scale
+    /// ([`band_frame`]).
+    list_origin: Option<(f32, Size, f32)>,
     generation: u64,
     restore: Option<Point>,
     needs_paint: bool,
@@ -989,6 +1056,8 @@ impl ViewFields {
     /// Trades places with the renderer's own fields.
     fn swap(&mut self, t: &mut TabRenderer) {
         use std::mem::swap;
+        // (another driver's lists: the next band's is painted from a point of its own)
+        t.list_origin = None;
         swap(&mut self.id, &mut t.id);
         swap(&mut self.raster, &mut t.raster);
         swap(&mut self.device, &mut t.device);
@@ -1231,6 +1300,7 @@ fn run(
         device,
         scroll: Point::ZERO,
         band: None,
+        list_origin: None,
         generation: 0,
         restore: None,
         needs_paint: false,
@@ -2149,7 +2219,7 @@ impl TabRenderer {
         let viewport = self.device.viewport;
         // (a list found to be pinned is painted again for exactly the viewport, and back)
         let mut attempt = 0;
-        let (top, height, origin, split, list_hash, animations) = loop {
+        let (top, height, origin, grid, split, list_hash, animations) = loop {
             let pinned = self.pinned;
             let (top, height) = band(
                 scroll,
@@ -2160,8 +2230,25 @@ impl TabRenderer {
                 self.scroll_dir,
                 skew,
             );
-            let origin = Point::new(if pinned { scroll.x } else { 0.0 }, top);
-            let mut list = self.driver.paint(origin)?;
+            // (a band's list is painted from a point of a grid, its frame on the list's tile grid:
+            // see `band_frame`; a pinned list for exactly the viewport)
+            let (grid, mut list) = if pinned {
+                (None, self.driver.paint(Point::new(scroll.x, top))?)
+            } else {
+                // (the last list's point, unless the document, its size or the scale changed)
+                let keep = self
+                    .list_origin
+                    .filter(|k| !new_doc && k.1 == viewport && k.2 == scale)
+                    .map(|k| k.0);
+                let f = band_frame(top, height, viewport, content, scale, keep, self.scroll_dir);
+                let list = self.driver.paint_band(Point::new(0.0, f.origin), f.reach)?;
+                (Some(f), list)
+            };
+            self.list_origin = grid.map(|f| (f.origin, viewport, scale));
+            let origin = Point::new(
+                if pinned { scroll.x } else { 0.0 },
+                grid.map_or(top, |f| f.origin),
+            );
             // (what crosses to the raster side stays within a pipe frame: boxes whose animations
             // do not fit are drawn as painted)
             snowlark_paint::layer_animation::fit_budget(&mut list.animations);
@@ -2210,7 +2297,7 @@ impl TabRenderer {
             let list_hash = hashes.iter().fold(hashes.len() as u64, |h, &v| {
                 (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95)
             });
-            break (top, height, origin, split, list_hash, list.animations);
+            break (top, height, origin, grid, split, list_hash, list.animations);
         };
         let pinned = self.pinned;
         let width = if pinned {
@@ -2225,10 +2312,24 @@ impl TabRenderer {
         } else {
             (0.0, height)
         };
-        let base_at = (0, -((above * scale).round() as i32));
+        let (base_at, rows) = match grid {
+            Some(f) => ((0, f.first), f.rows),
+            None => (
+                (0, -((above * scale).round() as i32)),
+                (frame_height * scale).ceil().max(1.0) as u32,
+            ),
+        };
+        // (the document's rows the frame shows, CSS px)
+        let shown = match grid {
+            Some(f) => (
+                f.origin + f.first as f32 / scale,
+                f.origin + (f.first as f32 + f.rows as f32) / scale,
+            ),
+            None => (top - above, top - above + frame_height),
+        };
         let view = Viewport {
             width: (width * scale).ceil().max(1.0) as u32,
-            height: (frame_height * scale).ceil().max(1.0) as u32,
+            height: rows,
             scale,
             background,
         };
@@ -2243,6 +2344,8 @@ impl TabRenderer {
                 top,
                 above,
                 frame_height,
+                base_at.1 as f32,
+                rows as f32,
                 width,
                 scale,
                 viewport.width,
@@ -2327,7 +2430,7 @@ impl TabRenderer {
                 // (the page's scroll this frame was painted for shows with it)
                 scroll: self.page_scroll.take(),
             },
-            band: (top - above, top - above + frame_height),
+            band: shown,
             pinned,
             animations,
         });
@@ -2573,6 +2676,46 @@ mod tests {
             band(Point::new(0.0, 3000.0), VIEW, content, 1.0, true, 0.0),
             (3000.0, 800.0)
         );
+    }
+
+    #[test]
+    fn bands_share_their_list_and_tile_rows_while_they_are_near_it() {
+        let content = Size::new(1000.0, 20_000.0);
+        let frame = |top: f32, keep: Option<f32>, direction: f32, scale: f32| {
+            band_frame(top, 2400.0, VIEW, content, scale, keep, direction)
+        };
+        // A first band going down: painted from its top.
+        let a = frame(2200.0, None, 1.0, 1.0);
+        assert_eq!(
+            (a.origin, a.first, a.rows, a.reach),
+            (2200.0, 0, 2400, (0.0, 2400.0))
+        );
+        // The next keeps its list while it lies within two viewports of it (VIEW is 800 px tall),
+        // its frame from the list's tile row at or above its top to its bottom.
+        let b = frame(3000.0, Some(2200.0), 1.0, 1.0);
+        assert_eq!((b.origin, b.first, b.rows), (2200.0, 512, 288 + 2400));
+        assert_eq!(b.reach, (0.0, 3200.0));
+        let c = frame(3800.0, Some(2200.0), 1.0, 1.0);
+        assert_eq!((c.origin, c.first, c.rows), (2200.0, 1536, 64 + 2400));
+        // Further: a new list from its own top.
+        assert_eq!(frame(3900.0, Some(2200.0), 1.0, 1.0).origin, 3900.0);
+        // Going up a new list is painted from its bottom (a viewport above it), and the bands
+        // above it keep it: the frame starts above the list's top.
+        let d = frame(5000.0, None, -1.0, 1.0);
+        assert_eq!(d.origin, 6600.0);
+        let e = frame(4500.0, Some(6600.0), -1.0, 1.0);
+        assert_eq!((e.origin, e.first, e.rows), (6600.0, -2560, 460 + 2400));
+        assert_eq!(e.reach, (-2560.0, 800.0));
+        // Within the document.
+        assert_eq!(frame(19_000.0, None, -1.0, 1.0).origin, 19_200.0);
+        assert_eq!(frame(0.0, None, -1.0, 1.0).origin, 1600.0);
+        // At 150%: the origin on a device pixel, the first row on the tile grid.
+        let f = frame(2900.3, Some(2200.1), 1.0, 1.5);
+        assert_eq!(f.origin, 2200.1);
+        let g = frame(2900.3, None, 1.0, 1.5);
+        assert_eq!((g.origin * 1.5).fract(), 0.0);
+        assert_eq!((g.first, g.first % 512), (0, 0));
+        assert!((g.first + g.rows as i32) as f32 >= (2900.3 - g.origin + 2400.0) * 1.5);
     }
 
     #[test]

@@ -452,6 +452,63 @@ fn unchanged_tiles_are_copied_from_the_previous_frame() {
     assert_eq!(fresh.stats().reused, 0);
 }
 
+/// A frame of other rows of the same list (a band moved down the document, its top on the list's
+/// tile grid) copies the tiles that show the same part of the list as the last frame's, unchanged,
+/// and paints the rows it adds; the pixels are those of a full repaint.
+#[test]
+fn a_frame_of_other_rows_of_the_list_copies_the_tiles_they_share() {
+    let text = TextEngine::new().unwrap();
+    let images = ImageStore::new();
+    let gpu = Gpu::with_driver(Driver::Warp).unwrap();
+    let mut tiles = TileRasterizer::new(gpu.clone()).unwrap();
+    let sources = Sources {
+        text: &text,
+        images: &images,
+    };
+    let view = |height: u32| Viewport {
+        width: 1024,
+        height,
+        scale: 1.0,
+        background: Color::WHITE,
+    };
+    let mut b = DisplayListBuilder::new();
+    for row in 0..6 {
+        let shade = 40 * row as u8;
+        b.fill_rect(
+            Rect::new(10.0, 512.0 * row as f32 + 10.0, 300.0, 300.0),
+            Color::rgb(shade, 128, 255 - shade),
+        );
+    }
+    let list = b.build();
+    // Rows 0-1536 of the list, then rows 512-2560: three of its tile rows shared.
+    let first = tiles
+        .raster_region(&list, sources, &view(1536), (0, 0), false)
+        .unwrap();
+    assert_eq!(tiles.stats().painted, 6);
+    let second = tiles
+        .raster_region(&list, sources, &view(2048), (0, 512), false)
+        .unwrap();
+    assert_eq!((tiles.stats().painted, tiles.stats().reused), (4, 4));
+    let mut whole = TileRasterizer::new(gpu.clone()).unwrap();
+    let expected = whole
+        .raster_region(&list, sources, &view(2048), (0, 512), false)
+        .unwrap();
+    assert_eq!(
+        tiles.read_back(&second).unwrap().data,
+        whole.read_back(&expected).unwrap().data
+    );
+    // A frame whose top is not on the grid shares no tile; a tile cut at another row is painted.
+    tiles.recycle(first);
+    tiles
+        .raster_region(&list, sources, &view(2048), (0, 600), false)
+        .unwrap();
+    assert_eq!(tiles.stats().reused, 0);
+    tiles
+        .raster_region(&list, sources, &view(1000), (0, 600), false)
+        .unwrap();
+    assert_eq!((tiles.stats().painted, tiles.stats().reused), (2, 2));
+}
+
 /// Renders `list` into a `w`×`h` white target at `scale`.
 fn render_at(list: &DisplayList, w: u32, h: u32, scale: f32) -> Pixmap {
     let text = TextEngine::new().unwrap();

@@ -4577,6 +4577,22 @@ impl Renderer {
         embeds: Option<&HashMap<NodeId, DisplayList>>,
         layers: bool,
     ) -> DisplayList {
+        self.paint_band(viewport, scroll, scale, embeds, layers, None)
+    }
+
+    /// [`Renderer::paint_with_embeds`] for an embedder that rasterizes the rows `reach` (CSS px
+    /// from the top of the viewport scrolled to `scroll`, top and bottom) of what it paints: what
+    /// lies outside them is left out (with layers only). Without `reach`, a band of three
+    /// viewports from `scroll`, or the reach of a list painted for exactly the viewport.
+    pub fn paint_band(
+        &mut self,
+        viewport: Size,
+        scroll: Point,
+        scale: f32,
+        embeds: Option<&HashMap<NodeId, DisplayList>>,
+        layers: bool,
+        reach: Option<(f32, f32)>,
+    ) -> DisplayList {
         let t = Instant::now();
         let mut builder = DisplayListBuilder::new();
         if let Some(doc) = self.doc.as_deref() {
@@ -4639,14 +4655,23 @@ impl Renderer {
                         &compositor_animations as &snowlark_layout::CompositorAnimations,
                     ),
                 };
-                // The embedder rasterizes a band of at most three viewports from `scroll`, or for
+                // The embedder rasterizes the rows `reach` names, else a band of at most three
+                // viewports from `scroll`, or for
                 // a list painted for exactly the viewport (one with pinned content) up to a viewport
                 // above it and a viewport and a half below (and paints again before scrolling out
                 // of it): what lies farther, with half a viewport of margin for shadows and other
                 // ink outside the boxes, is left out.
                 let cull = layers.then(|| {
                     let h = viewport.height.max(1.0);
-                    snowlark_paint::Rect::new(-1.0e7, -1.5 * h, 2.0e7, 5.0 * h)
+                    match reach {
+                        Some((top, bottom)) => snowlark_paint::Rect::new(
+                            -1.0e7,
+                            top - 0.5 * h,
+                            2.0e7,
+                            (bottom - top).max(0.0) + h,
+                        ),
+                        None => snowlark_paint::Rect::new(-1.0e7, -1.5 * h, 2.0e7, 5.0 * h),
+                    }
                 });
                 snowlark_layout::paint_part(root, &self.text, &options, cull, &mut builder);
                 if let Some(b) = doc.selection.as_ref().and_then(|s| s.caret_box) {

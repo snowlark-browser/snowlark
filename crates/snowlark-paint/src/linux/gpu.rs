@@ -327,16 +327,18 @@ impl TileRasterizer {
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
         self.work.prepare += ms(started);
         let (mut paint, mut copy) = (0.0, 0.0);
-        let previous = slot.and_then(|slot| {
-            let at = self.retained.iter().position(|r| r.slot == slot)?;
-            Some(self.retained.swap_remove(at)).filter(|r| r.key == key)
-        });
         // A backdrop filter reads what is painted under it, which a tile alone does not have past
-        // its edges: such a frame is painted whole once and cut into tiles.
+        // its edges: such a frame is painted whole once and cut into tiles (and a frame of other
+        // rows may hold other content at its edges).
         let whole = list
             .items
             .iter()
             .any(|i| matches!(i, Item::BackdropFilter { .. }));
+        let previous = slot.and_then(|slot| {
+            let at = self.retained.iter().position(|r| r.slot == slot)?;
+            Some(self.retained.swap_remove(at))
+                .filter(|r| r.key == key || (!whole && r.key.shares_tiles(&key)))
+        });
         let mut whole_pixels: Option<Vec<u8>> = None;
         let mut stats = RasterStats::default();
         let mut tiles = Vec::new();
@@ -345,10 +347,17 @@ impl TileRasterizer {
                 let (x, y) = (tx * TILE_SIZE, ty * TILE_SIZE);
                 if slot.is_some() {
                     let hash = hashes[(ty * columns + tx) as usize];
+                    // (the last frame's tile at the same place in the list, as much of it shown)
                     let same = previous.as_ref().and_then(|r| {
-                        r.tiles
-                            .iter()
-                            .find(|t| t.x == x && t.y == y && t.hash == hash)
+                        let ox = u32::try_from(origin.0 - r.key.origin.0 + x as i32).ok()?;
+                        let oy = u32::try_from(origin.1 - r.key.origin.1 + y as i32).ok()?;
+                        (r.key.shown(ox, oy) == key.shown(x, y))
+                            .then(|| {
+                                r.tiles
+                                    .iter()
+                                    .find(|t| t.x == ox && t.y == oy && t.hash == hash)
+                            })
+                            .flatten()
                     });
                     if let Some(old) = same {
                         let t = std::time::Instant::now();

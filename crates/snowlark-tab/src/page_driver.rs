@@ -1281,6 +1281,12 @@ impl TabDriver for PageDriver {
         self.page.engine().paint(origin, self.device.scale)
     }
 
+    fn paint_band(&mut self, origin: Point, reach: (f32, f32)) -> Option<DisplayList> {
+        self.page
+            .engine()
+            .paint_band(origin, Some(reach), self.device.scale)
+    }
+
     fn text(&self) -> &TextEngine {
         &self.ctx.text
     }

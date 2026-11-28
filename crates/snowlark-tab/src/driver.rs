@@ -568,6 +568,14 @@ pub trait TabDriver {
     /// scroll position: the tab rasterizes a band around it). `None` when there is no document.
     fn paint(&mut self, origin: Point) -> Option<DisplayList>;
 
+    /// [`TabDriver::paint`] for the rows `reach` of it the tab rasterizes (CSS px from `origin`'s
+    /// top, top and bottom): what lies outside them (and half a viewport of margin) may be left
+    /// out. The default paints as [`TabDriver::paint`] does.
+    fn paint_band(&mut self, origin: Point, reach: (f32, f32)) -> Option<DisplayList> {
+        let _ = reach;
+        self.paint(origin)
+    }
+
     /// The text engine and images the display lists refer to.
     fn text(&self) -> &TextEngine;
     fn images(&self) -> &ImageStore;
