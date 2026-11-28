@@ -195,6 +195,11 @@ pub struct BoxFragment<S: Style> {
 }
 
 impl<S: Style> BoxFragment<S> {
+    /// The node a hit on the box names ([`Fragment::hit_node`]).
+    pub fn hit_node(&self) -> Option<NodeId> {
+        self.node.or(self.pseudo_of)
+    }
+
     /// The box's transform (`transform`, `translate`, `rotate`, `scale`, `offset-*`) at `size`.
     pub fn used_transform(&self, size: Size) -> Option<snowlark_paint::Matrix> {
         if !self.style.has_transform() {
@@ -453,6 +458,18 @@ impl<S: Style> Fragment<S> {
             FragmentKind::Box(b) => b.node,
             FragmentKind::Text(t) => t.node,
             FragmentKind::Line { .. } => None,
+        }
+    }
+
+    /// The node a hit on this fragment names: its generating node, or for a generated box
+    /// (`::before`, `::after`, `::first-letter`) its originating element, which is the target
+    /// in its place (CSSOM View §5, UI Events §3.1). A positioned generated box sits in its
+    /// containing block's fragments, not its originating element's, so the ancestors alone would
+    /// name the containing block.
+    pub fn hit_node(&self) -> Option<NodeId> {
+        match &self.kind {
+            FragmentKind::Box(b) => b.hit_node(),
+            _ => self.node(),
         }
     }
 

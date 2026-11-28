@@ -1162,8 +1162,7 @@ impl<S: Style> Tree<'_, '_, S> {
                                 let w = if flex_item && avail.width == AvailableSpace::MinContent {
                                     // (the definite height is the percentage basis of its
                                     // content's heights, css-flexbox-1 §9.8)
-                                    let saved =
-                                        cx.pct_height_basis.replace((h - inset_v).max(0.0));
+                                    let saved = cx.pct_height_basis.replace((h - inset_v).max(0.0));
                                     let c = cx.content_sizes(id);
                                     cx.pct_height_basis = saved;
                                     transferred.max(c.min)

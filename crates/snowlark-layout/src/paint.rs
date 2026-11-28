@@ -837,7 +837,7 @@ impl<K> Painter<'_, K> {
             positive: Vec::new(),
             top: Vec::new(),
         };
-        path.push(f.node());
+        path.push(f.hit_node());
         // (the base clip comes from elsewhere: content under it is never a free layer, as when it
         // is pushed around the context)
         let mut clips: ClipStack = Vec::new();
@@ -888,7 +888,7 @@ impl<K> Painter<'_, K> {
             }
         };
         // 1. the root's background and borders
-        self.sink.enter(f.node());
+        self.sink.enter(f.hit_node());
         if let Some(b) = f.as_box() {
             own_clip(self, true);
             self.decorations_of(f, b, at);
@@ -1011,7 +1011,7 @@ impl<K> Painter<'_, K> {
         }
         if d.scrollbars {
             if let Some(b) = d.f.as_box() {
-                self.sink.enter(d.f.node());
+                self.sink.enter(d.f.hit_node());
                 self.scrollbars_of(d.f, b, d.at);
                 self.sink.leave();
             }
@@ -1020,7 +1020,7 @@ impl<K> Painter<'_, K> {
             self.with_effects(d.f, d.at, &mut path, adopted, base);
         } else {
             // A positioned box with z-index auto: atomically, its positioned descendants excluded.
-            self.sink.enter(d.f.node());
+            self.sink.enter(d.f.hit_node());
             if let Some(b) = d.f.as_box() {
                 self.decorations_of(d.f, b, d.at);
             }
@@ -1412,7 +1412,7 @@ impl<K> Painter<'_, K> {
                         };
                         route(d, owner, lists, adopted);
                     }
-                    path.push(cb.node);
+                    path.push(cb.hit_node());
                     self.collect(cf, cat, clips, lists, path, anchor, port, adopted, owner);
                     path.pop();
                 } else if !cf.visible_children().is_empty() {
@@ -1514,7 +1514,7 @@ impl<K> Painter<'_, K> {
                 {
                     continue;
                 }
-                p.sink.enter(cb.node);
+                p.sink.enter(cb.hit_node());
                 p.decorations_of(cf, cb, cat);
                 if let BoxContent::Replaced { .. } = cb.content {
                     // (block-level replaced content is painted in the inline phase)
@@ -1550,14 +1550,14 @@ impl<K> Painter<'_, K> {
                 match cf.as_box() {
                     Some(cb) if skip_in_flow(cb) => {}
                     Some(cb) if is_float(cb) => {
-                        p.sink.enter(cb.node);
+                        p.sink.enter(cb.hit_node());
                         p.decorations_of(cf, cb, cat);
                         p.paint_flow(cf, cat, false);
                         p.sink.leave();
                     }
                     Some(cb) if is_atomic(cb) => {}
                     Some(cb) => {
-                        p.sink.enter(cb.node);
+                        p.sink.enter(cb.hit_node());
                         p.floats(cf, cat, false);
                         p.sink.leave();
                     }
@@ -1654,7 +1654,7 @@ impl<K> Painter<'_, K> {
                         if skip_in_flow(cb) || is_float(cb) {
                             continue;
                         }
-                        p.sink.enter(cb.node);
+                        p.sink.enter(cb.hit_node());
                         if is_atomic(cb) {
                             // Painted as if it were a stacking context.
                             p.decorations_of(cf, cb, cat);

@@ -1696,3 +1696,35 @@ fn hit_test_finds_the_innermost_box_and_text() {
     assert_eq!(hit.node, text);
     assert_eq!(hit.text_offset, Some(3));
 }
+
+/// A generated box is hit as its originating element (CSSOM View §5 `elementFromPoint()`, UI
+/// Events §3.1: pseudo-elements are not event targets, the element they belong to is). An absolutely
+/// positioned `::before` is laid out in its containing block, not inside the link, so the fragment
+/// tree alone would name the containing block: the "stretched link" of card layouts.
+#[test]
+fn hit_test_names_a_positioned_pseudo_elements_originating_element() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let card = t.doc.block(r0, |s| {
+        s.position = Position::Relative;
+        s.width = SizeValue::px(300.0);
+        s.height = SizeValue::px(200.0);
+    });
+    let heading = t.doc.block(card, |_| {});
+    let link = t.doc.span(heading, |_| {});
+    let text = t.doc.text(link, "Headline");
+    t.doc.pseudo(link, PseudoElement::Before, |s| {
+        s.display = Display::INLINE;
+        s.position = Position::Absolute;
+        s.inset = [LengthPercentageAuto::px(0.0); 4];
+        s.content = Content::Items(Vec::new());
+    });
+    let f = t.run(400.0, 400.0);
+    // (on the card below the headline, and on the headline's text: the overlay is painted over both)
+    for point in [Point::new(250.0, 150.0), Point::new(4.0, 8.0)] {
+        let hit = hit_test(&f, point, t.viewport).unwrap();
+        assert_eq!(hit.node, link, "at {point:?}");
+        assert_ne!(hit.node, text);
+        assert_eq!(hit.chain[..2], [link, card], "at {point:?}");
+    }
+}
