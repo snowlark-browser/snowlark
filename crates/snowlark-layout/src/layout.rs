@@ -60,7 +60,21 @@ pub(crate) struct Space {
     /// Lay the box out for its content width: what `content_height` means for the parent's width,
     /// which an orthogonal flow's block size is.
     pub content_width: bool,
+    /// The collapsed margins (CSS 2 §8.3.1) whose resolved value placed the box's top border edge
+    /// where it is laid out: a child whose top margin collapses with the box's adds to them, which
+    /// is where the child would be without clearance (§9.5.2).
+    pub incoming: Strut,
+    /// The sides ([`ADJOINING_LEFT`], [`ADJOINING_RIGHT`]) of the floats placed since the margins
+    /// that collapse with the box's top margin began, which therefore move with them: a child that
+    /// clears one of them gets clearance whatever its margins (CSS 2 §9.5.2; the margins cannot
+    /// carry it past a float they move).
+    pub adjoining: u8,
 }
+
+/// A float on the left among [`Space::adjoining`].
+pub(crate) const ADJOINING_LEFT: u8 = 1;
+/// A float on the right among [`Space::adjoining`].
+pub(crate) const ADJOINING_RIGHT: u8 = 2;
 
 /// `text-box-trim` passed down to the first or last formatted line (CSS Inline 3 §6.1), per side. A
 /// block container passes the request to its first (last) in-flow block-level child when no border
@@ -88,6 +102,8 @@ impl Space {
             edge_basis: None,
             inline_pct_auto: false,
             content_width: false,
+            incoming: Strut::default(),
+            adjoining: 0,
         }
     }
 
@@ -106,6 +122,8 @@ impl Space {
             edge_basis: None,
             inline_pct_auto: false,
             content_width: false,
+            incoming: Strut::default(),
+            adjoining: 0,
         }
     }
 
@@ -113,6 +131,16 @@ impl Space {
     #[inline]
     pub fn edges_basis(&self) -> f32 {
         self.edge_basis.unwrap_or(self.cb_width)
+    }
+
+    /// The space as a cached layout is kept for: a box is reused only when no float of its BFC
+    /// reaches below it, and then the margins and floats above it cannot give anything in it
+    /// clearance, so they are left out.
+    pub fn cache_key(&self) -> Space {
+        let mut s = *self;
+        s.incoming = Strut::default();
+        s.adjoining = 0;
+        s
     }
 }
 
@@ -450,10 +478,11 @@ impl<'a, S: Style> Cx<'a, S> {
         let cacheable = bfc.as_ref().is_none_or(|e| !e.any_below(at.y))
             && (independent || self.clamp.is_none())
             && (self.nested_path.is_empty() || !self.nested_path.contains(&id));
+        let key = space.cache_key();
         if cacheable {
             if let Some(c) = &b.cache.layout {
                 if (!b.is_dirty() || c.pass == pass)
-                    && (c.space == *space || same_layout_in(self.tree, self.frame, id, c, space))
+                    && (c.space == key || same_layout_in(self.tree, self.frame, id, c, &key))
                 {
                     let result = c.result.clone();
                     self.stats.reused += 1;
@@ -517,7 +546,7 @@ impl<'a, S: Style> Cx<'a, S> {
         self.column_flow = outer_flow;
         if cacheable {
             self.tree.b_mut(id).cache.layout = Some(Box::new(CachedLayout {
-                space: *space,
+                space: key,
                 pass,
                 result: result.clone(),
             }));

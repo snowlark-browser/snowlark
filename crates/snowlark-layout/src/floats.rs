@@ -274,29 +274,6 @@ impl Exclusions {
             }
         }
     }
-
-    /// The first position at or below `top` where a box `width` wide and `height` tall fits beside the
-    /// floats between `left` and `right` (for boxes that must not overlap floats). Returns (y, band).
-    pub fn find_space(
-        &self,
-        top: f32,
-        width: f32,
-        height: f32,
-        left: f32,
-        right: f32,
-    ) -> (f32, Band) {
-        let mut y = top;
-        loop {
-            let band = self.band(y, height, left, right);
-            if band.width() >= width || (band.left <= left && band.right >= right) {
-                return (y, band);
-            }
-            match self.next_edge_below(y) {
-                Some(next) => y = next,
-                None => return (y, Band { left, right }),
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -325,7 +302,6 @@ mod tests {
         );
         assert_eq!(e.clearance_y(ClearSide::Left), Some(20.0));
         assert_eq!(e.clearance_y(ClearSide::Right), Some(15.0));
-        assert_eq!(e.find_space(0.0, 50.0, 10.0, 0.0, 100.0).0, 20.0);
     }
 
     #[test]

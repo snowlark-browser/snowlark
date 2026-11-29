@@ -359,6 +359,80 @@ pub(crate) fn layout_float<S: Style>(
     )
 }
 
+/// Lays out a box that must not overlap the floats of the BFC it is in (CSS 2 §9.5: a table, a
+/// block-level replaced box, a box that establishes a block formatting context) at the first place
+/// at or below `top` where its border box fits beside them. Returns its layout, its border box's
+/// top and its border box's left edge, in BFC coordinates.
+///
+/// Its margins are measured from its containing block's content edges, not from the floats: they
+/// may overlap a float, and a positive one beside a float only narrows the space where it is wider
+/// than the float. A band with floats beside it must hold the whole border box; a band free of
+/// floats takes the box whatever its size. `margins` are the left and right margins as computed
+/// (`None` for `auto`); `space_for(a, b)` is the space for a child given `b - a` wide.
+#[allow(clippy::too_many_arguments)]
+fn beside_floats<S: Style>(
+    cx: &mut Cx<'_, S>,
+    child: BoxId,
+    margins: (Option<f32>, Option<f32>),
+    bfc: &Exclusions,
+    top: f32,
+    (left, right): (f32, f32),
+    rtl: bool,
+    space_for: &dyn Fn(f32, f32) -> Space,
+) -> (LayoutResult<S>, f32, f32) {
+    const EPS: f32 = 0.01;
+    let (ml, mr) = (margins.0.unwrap_or(0.0), margins.1.unwrap_or(0.0));
+    let mut y = top;
+    loop {
+        // The band the box is laid out in is taken over its own height, which depends on its
+        // width: start with the line at `y`, then the band over the height it took.
+        let mut h = 0.0f32;
+        let mut tries = 0;
+        let (result, b, line) = loop {
+            let b = bfc.band(y, h, left, right);
+            let floats_left = b.left > left + EPS;
+            let floats_right = b.right < right - EPS;
+            let line = if !floats_left && !floats_right {
+                (left + ml, right - mr)
+            } else {
+                (
+                    b.left.max(left + ml.max(0.0)),
+                    b.right.min(right - mr.max(0.0)),
+                )
+            };
+            let space = space_for(line.0 - ml, line.0 + (line.1 - line.0).max(0.0) + mr);
+            let r = cx.layout(child, &space, None, Point::new(line.0, y));
+            let used_h = r.fragment.size.height;
+            let again = bfc.band(y, used_h, left, right);
+            tries += 1;
+            if tries >= 3
+                || ((again.left - b.left).abs() < EPS && (again.right - b.right).abs() < EPS)
+            {
+                break (r, again, line);
+            }
+            h = used_h;
+        };
+        let w = result.fragment.size.width;
+        let x = if rtl {
+            line.1 - (result.margin.right - mr) - w
+        } else {
+            line.0 + (result.margin.left - ml)
+        };
+        let floats_left = b.left > left + EPS;
+        let floats_right = b.right < right - EPS;
+        let fits = !(floats_left && x < b.left - EPS)
+            && !(floats_right && x + w > b.right + EPS)
+            && (!floats_left && !floats_right || w <= b.width() + EPS);
+        if fits {
+            return (result, y, x);
+        }
+        match bfc.next_edge_below(y) {
+            Some(next) => y = next,
+            None => return (result, y, x),
+        }
+    }
+}
+
 /// Lays out a block container: CSS 2 §10.3.3 widths, its block children or inline content, §10.6.3
 /// heights. A line-clamp container (CSS Overflow 4 §4) is laid out twice when its lines need
 /// clamping: once to count them, once with the clamp point.
@@ -517,6 +591,8 @@ pub(crate) fn layout_block_container_box<S: Style>(
                 edge_basis: None,
                 inline_pct_auto: false,
                 content_width: false,
+                incoming: Strut::default(),
+                adjoining: 0,
             };
             let r = cx.layout(l, &ls, None, Point::ZERO);
             let margin_h = r.margin.top + r.fragment.size.height + r.margin.bottom;
@@ -624,6 +700,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
             bfc,
             content_origin,
             collapse_top,
+            (space.incoming, edges.mt(), space.adjoining),
             collapse_bottom,
             trim,
             &mut children,
@@ -947,11 +1024,28 @@ pub(crate) fn layout_block_children<S: Style>(
     bfc: &mut Exclusions,
     content_origin: Point,
     collapse_top: bool,
+    (incoming, own_mt, adjoining_in): (Strut, f32, u8),
     collapse_bottom: bool,
     trim: TrimRequest,
     out: &mut Vec<FragmentChild<S>>,
     oof: &mut Vec<Oof>,
 ) -> ChildrenResult {
+    // The margins collapsed above the content's top while it collapses with the box's top: those
+    // that placed the box and its own top margin.
+    let above = incoming.join(Strut::of(own_mt));
+    // The floats placed from here on while the content's top still collapses with the box's are
+    // adjoining: they move with those margins (with the ones above, `adjoining_in`).
+    let chain_start = bfc.len();
+    let adjoining = |bfc: &Exclusions| {
+        bfc.floats[chain_start.min(bfc.floats.len())..]
+            .iter()
+            .fold(adjoining_in, |a, f| {
+                a | match f.side {
+                    FloatSide::Left => ADJOINING_LEFT,
+                    FloatSide::Right => ADJOINING_RIGHT,
+                }
+            })
+    };
     let rtl = style.direction() == Direction::Rtl;
     let kids = cx.tree.b(id).children.clone();
     // The children `text-box-trim` passes to (the first and last in-flow block-level ones).
@@ -974,6 +1068,8 @@ pub(crate) fn layout_block_children<S: Style>(
     let mut at_top = collapse_top;
     let mut top_strut = Strut::default();
     let mut pending = Strut::default();
+    // Whether `pending` holds the collapsed-through margins of a box with clearance.
+    let mut pending_sealed = false;
     let mut y = 0.0f32;
     let mut first_baseline = None;
     let mut last_baseline = None;
@@ -1093,24 +1189,33 @@ pub(crate) fn layout_block_children<S: Style>(
         };
         let floats_mark = bfc.len();
         let floats_before = bfc.any_below(content_origin.y + estimate.min(y));
-
-        // Clearance (CSS 2 §9.5.2): the border edge goes below the floats it clears.
-        let mut clearance_top: Option<f32> = None;
-        if let Some(side) = clear_side(&child_style) {
-            if let Some(cy) = bfc.clearance_y(side) {
-                let cy = cy - content_origin.y;
-                if cy > estimate {
-                    clearance_top = Some(cy);
-                }
+        // The margins whose resolved value places the child where it is first laid out (at the
+        // content's top while that collapses with this box's top: where this box was placed).
+        let child_incoming = if at_top {
+            incoming
+        } else {
+            let mut s = pending;
+            s.add(child_mt);
+            s
+        };
+        // Where the child's border edge would be if it had no clearance, given the margins its top
+        // margin collapses with on its own side (`start`): with those before it, and while at the
+        // content's top with those above this box's (CSS 2 §9.5.2).
+        let hypothetical = |start: Strut| {
+            if at_top {
+                above.join(top_strut).join(start).resolve() - incoming.resolve()
+            } else {
+                y + pending.join(start).resolve()
             }
-        }
-        let mut top = clearance_top.unwrap_or(estimate);
+        };
+
         // Trimming passes into a block container child (not a flex, grid or table one) when no
         // border or padding of the child intervenes (CSS Inline 3 §6.1).
+        let child_edges = Edges::of(&child_style, content_width);
         let child_trim = if first_in_flow == Some(ci) || last_in_flow == Some(ci) {
             let b = cx.tree.b(child);
             let passes = b.kind == BoxKind::Block;
-            let e = Edges::of(&child_style, content_width);
+            let e = &child_edges;
             TrimRequest {
                 start: trim.start
                     && passes
@@ -1124,49 +1229,111 @@ pub(crate) fn layout_block_children<S: Style>(
         } else {
             TrimRequest::default()
         };
-        let space_for = |band_left: f32, band_right: f32| {
-            let mut s = Space::fill(content_width, cb_height);
-            s.available = (band_right - band_left).max(0.0);
-            s.trim = child_trim;
-            s
-        };
-        let mut band = (left, right);
         // (laying the child out again must count its lines again)
         let clamp_before = if independent { None } else { cx.clamp.clone() };
         let points_before = cx.clamp.as_ref().map_or(0, |c| c.points.len());
-        if independent && floats_before {
-            // BFC roots, tables and replaced boxes must not overlap floats (CSS 2 §9.5).
-            let b = bfc.band(content_origin.y + top, 0.0, left, right);
-            band = (b.left, b.right);
-        }
-        let mut result = cx.layout(
-            child,
-            &space_for(band.0, band.1),
-            if independent { None } else { Some(bfc) },
-            Point::new(band.0, content_origin.y + top),
-        );
-        if independent && floats_before {
-            // Move down until the box fits beside the floats.
-            for _ in 0..8 {
-                let m = result.margin;
-                let w = result.fragment.size.width + m.left + m.right;
-                let h = result.fragment.size.height;
-                let (fy, _) =
-                    bfc.find_space(content_origin.y + top, w.min(right - left), h, left, right);
-                let new_top = (fy - content_origin.y).max(top);
-                let b = bfc.band(content_origin.y + new_top, h, left, right);
-                if (new_top - top).abs() < 0.01
-                    && (b.left - band.0).abs() < 0.01
-                    && (b.right - band.1).abs() < 0.01
-                {
-                    break;
+        // The sides of the adjoining floats, while the content's top collapses with this box's.
+        let child_adjoining = if at_top { adjoining(bfc) } else { 0 };
+        let space_with = |incoming: Strut, adjoining: u8, band_left: f32, band_right: f32| {
+            let mut s = Space::fill(content_width, cb_height);
+            s.available = (band_right - band_left).max(0.0);
+            s.trim = child_trim;
+            s.incoming = incoming;
+            s.adjoining = adjoining;
+            s
+        };
+        // Clearance (CSS 2 §9.5.2): the border edge goes below the floats it clears, when its
+        // hypothetical position is above them. A float placed since the margins before the child
+        // began collapsing moves with them, so clearing one always takes clearance.
+        let mut clearance_top: Option<f32> = None;
+        // The child laid out as without clearance, when that is where it goes after all.
+        let mut uncleared: Option<LayoutResult<S>> = None;
+        if let Some(side) = clear_side(&child_style) {
+            let clears_adjoining = child_adjoining
+                & match side {
+                    ClearSide::Left => ADJOINING_LEFT,
+                    ClearSide::Right => ADJOINING_RIGHT,
+                    ClearSide::Both => ADJOINING_LEFT | ADJOINING_RIGHT,
                 }
-                top = new_top;
-                band = (b.left, b.right);
-                result = cx.layout(child, &space_for(band.0, band.1), None, Point::ZERO);
-                clearance_top = Some(top);
+                != 0;
+            if let Some(cy) = bfc.clearance_y(side) {
+                let cy = cy - content_origin.y;
+                if clears_adjoining {
+                    if cy > estimate {
+                        clearance_top = Some(cy);
+                    }
+                } else if cy > hypothetical(Strut::of(child_mt)) {
+                    clearance_top = Some(cy);
+                    // A block container's top margin may collapse with its first child's: lay it
+                    // out as without clearance to learn the margins it collapses with.
+                    if !independent
+                        && cb.kind == BoxKind::Block
+                        && child_edges.border.top + child_edges.padding.top == 0.0
+                    {
+                        let probe = cx.layout(
+                            child,
+                            &space_with(child_incoming, child_adjoining, left, right),
+                            Some(bfc),
+                            Point::new(left, content_origin.y + estimate),
+                        );
+                        if cy <= hypothetical(probe.start) {
+                            clearance_top = None;
+                            uncleared = Some(probe);
+                        } else {
+                            bfc.truncate(floats_mark);
+                            if let Some(c) = &clamp_before {
+                                cx.clamp = Some(c.clone());
+                            }
+                        }
+                    }
+                }
             }
         }
+        let mut top = clearance_top.unwrap_or(estimate);
+        // (a child with clearance is placed by it, not by the margins before it, which no longer
+        // move the floats before it)
+        let (first_incoming, first_adjoining) = if clearance_top.is_some() {
+            (Strut::of(child_mt), 0)
+        } else {
+            (child_incoming, child_adjoining)
+        };
+        let space_for = |band_left: f32, band_right: f32| {
+            space_with(first_incoming, first_adjoining, band_left, band_right)
+        };
+        let band = (left, right);
+        // The border box's left edge (in the BFC's coordinates) of a box placed beside floats.
+        let mut beside_floats_x: Option<f32> = None;
+        let mut result = if let Some(r) = uncleared {
+            r
+        } else if independent && floats_before {
+            let computed_margin = |side: Side| match child_style.margin(side) {
+                LengthPercentageAuto::Auto => None,
+                m => Some(m.resolve_or_zero(content_width)),
+            };
+            let (r, at_top, x) = beside_floats(
+                cx,
+                child,
+                (computed_margin(Side::Left), computed_margin(Side::Right)),
+                bfc,
+                content_origin.y + top,
+                (left, right),
+                rtl,
+                &space_for,
+            );
+            if at_top > content_origin.y + top + 0.01 {
+                top = at_top - content_origin.y;
+                clearance_top = Some(top);
+            }
+            beside_floats_x = Some(x);
+            r
+        } else {
+            cx.layout(
+                child,
+                &space_for(band.0, band.1),
+                if independent { None } else { Some(bfc) },
+                Point::new(band.0, content_origin.y + top),
+            )
+        };
 
         // Where the child really goes.
         let actual_top;
@@ -1194,9 +1361,11 @@ pub(crate) fn layout_block_children<S: Style>(
             if clamp_before.is_some() {
                 cx.clamp = clamp_before;
             }
+            let mut s = space_for(left, right);
+            s.incoming = pending.join(result.start);
             result = cx.layout(
                 child,
-                &space_for(left, right),
+                &s,
                 Some(bfc),
                 Point::new(left, content_origin.y + actual_top),
             );
@@ -1204,7 +1373,10 @@ pub(crate) fn layout_block_children<S: Style>(
 
         let frag = &result.fragment;
         let h = frag.size.height;
-        let x = (band.0 - left) + result.margin.left;
+        let x = match beside_floats_x {
+            Some(bx) => bx - left,
+            None => (band.0 - left) + result.margin.left,
+        };
         let own_rel = cx.relative_offset(&child_style, content_width, cb_height);
         let split = cx.split_inline_offset(child, content_width, cb_height);
         let rel = Point::new(own_rel.x + split.x, own_rel.y + split.y);
@@ -1250,7 +1422,21 @@ pub(crate) fn layout_block_children<S: Style>(
                 top_strut = top_strut.join(result.start);
                 at_top = false;
             }
-            y = actual_top + h;
+            // CSS 2 §8.3.1: the adjoining top and bottom margins of a box with clearance collapse
+            // with the following siblings' adjoining margins, but the result does not collapse
+            // with the parent's bottom margin. The flow goes on from the border edge less those
+            // margins, which stay pending: added back they give the border edge again.
+            pending_sealed = result.through && clearance_top.is_some();
+            let own = if pending_sealed {
+                result.start.join(result.end)
+            } else {
+                result.end
+            };
+            y = if pending_sealed {
+                actual_top - own.resolve()
+            } else {
+                actual_top + h
+            };
             // (CSS Multi-column Layout 1 §6.1: a spanner breaks the boxes it is in, so what
             // follows one starts after it even when a box around it ends before its place)
             if cx.column_flow {
@@ -1258,7 +1444,7 @@ pub(crate) fn layout_block_children<S: Style>(
                     y = y.max(actual_top + at);
                 }
             }
-            pending = result.end;
+            pending = own;
             if first_baseline.is_none() {
                 first_baseline = frag.baseline.map(|b| b + actual_top);
             }
@@ -1282,7 +1468,7 @@ pub(crate) fn layout_block_children<S: Style>(
     let empty = at_top;
     let (height, bottom_strut) = if empty {
         (0.0, top_strut)
-    } else if collapse_bottom {
+    } else if collapse_bottom && !pending_sealed {
         (y, pending)
     } else {
         (y + pending.resolve(), Strut::default())

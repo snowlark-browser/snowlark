@@ -2247,15 +2247,21 @@ fn layout_lines<S: Style>(
         });
     };
 
-    // The space beside floats for a line at `y`. Beside floats with shapes (CSS Shapes 1 §3) it
-    // depends on the line's height: a line is first fitted as if it had none, then again at the
-    // height it turned out to have (`fit_height`) while that changes its width, allowing only
+    // The space beside floats for a line at `y`. It depends on the line's height (a float whose
+    // top is beside the line narrows it, CSS 2 §9.5, as do floats' shapes, CSS Shapes 1 §3): a
+    // line is first fitted at its strut's height (beside shapes: as if it had none), then again at
+    // the height it turned out to have (`fit_height`) while that changes its width, allowing only
     // narrower widths once two heights alternate (`prev_fit`).
     let line_space = |bfc: &Exclusions, y: f32, fit_height: f32| {
         if bfc.has_shapes() {
             bfc.line_band(origin.y + y, fit_height, left_edge, right_edge)
         } else {
-            bfc.band(origin.y + y, strut_height, left_edge, right_edge)
+            bfc.band(
+                origin.y + y,
+                strut_height.max(fit_height),
+                left_edge,
+                right_edge,
+            )
         }
     };
     let mut fit_height = 0.0f32;
@@ -2460,8 +2466,7 @@ fn layout_lines<S: Style>(
         } else {
             line_trim
         };
-        let before = bfc
-            .has_shapes()
+        let before = (bfc.has_shapes() || bfc.any_below(origin.y + y))
             .then(|| (open_stack.clone(), out.oof.len()));
         let built = build_line(
             cx,
@@ -2479,7 +2484,7 @@ fn layout_lines<S: Style>(
             &mut out.oof,
         );
         if let Some((stack, oof)) = before.filter(|_| real && refits < 8) {
-            // Beside a shape: fit the line again at its own height when that gives it another
+            // Beside floats: fit the line again at its own height when that gives it another
             // width (the line breaks no later for it, as it can only get shorter).
             let (old, new) = (band.width(), line_space(bfc, y, built.height).width());
             let refit = if prev_fit == Some(built.height) {

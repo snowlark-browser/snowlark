@@ -520,6 +520,150 @@ fn bfc_root_avoids_floats_and_contains_its_own() {
     assert_eq!(rect(&f, inner), r(40.0, 0.0, 10.0, 70.0));
 }
 
+#[test]
+fn collapsed_through_margins_of_a_cleared_box_stay_inside_the_parent() {
+    // CSS 2 §8.3.1: an empty box with clearance collapses its margins with the next sibling's,
+    // and that margin does not collapse with the parent's bottom margin.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t.doc.block(r0, |s| s.width = SizeValue::px(100.0));
+    t.doc.block(c, |s| {
+        s.float = Float::Left;
+        s.height = SizeValue::px(1.0);
+    });
+    t.doc.block(c, |s| s.clear = Clear::Left);
+    t.doc
+        .block(c, |s| s.margin[0] = LengthPercentageAuto::px(99.0));
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, c).height, 100.0, "{}", f.dump());
+}
+
+#[test]
+fn a_cleared_empty_box_leaves_the_flow_at_its_border_edge_less_its_margins() {
+    // The last child is empty and cleared past a float: its border edge goes below the float
+    // (60), the flow goes on from there less its own collapsed margins (30), and adding them back
+    // gives the parent's height: 60, not 60 plus its bottom margin.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t
+        .doc
+        .block(r0, |s| s.margin[2] = LengthPercentageAuto::px(40.0));
+    t.doc.block(c, |s| {
+        s.height = SizeValue::px(20.0);
+        s.margin[2] = LengthPercentageAuto::px(20.0);
+    });
+    t.doc.block(c, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(10.0);
+        s.height = SizeValue::px(20.0);
+    });
+    let cleared = t.doc.block(c, |s| {
+        s.clear = Clear::Both;
+        s.margin[0] = LengthPercentageAuto::px(30.0);
+        s.margin[2] = LengthPercentageAuto::px(20.0);
+    });
+    let after = t.doc.block(r0, |s| s.height = SizeValue::px(20.0));
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, cleared).y, 60.0, "{}", f.dump());
+    assert_eq!(rect(&f, c).height, 60.0, "{}", f.dump());
+    assert_eq!(rect(&f, after).y, 100.0, "{}", f.dump());
+}
+
+#[test]
+fn clearance_only_when_the_hypothetical_position_is_above_the_float() {
+    // CSS 2 §9.5.2: the hypothetical position counts every margin the cleared box's top margin
+    // collapses with: its ancestors' (it is at their top) and its own first child's.
+    let mut t = T::new();
+    let r0 = t.root();
+    t.doc.block(r0, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(100.0);
+    });
+    let pad = t
+        .doc
+        .block(r0, |s| s.padding[0] = LengthPercentage::px(1.0));
+    let wrap = t.doc.block(pad, |_| {});
+    let cleared = t.doc.block(wrap, |s| {
+        s.clear = Clear::Left;
+        s.margin[0] = LengthPercentageAuto::px(150.0);
+        s.height = SizeValue::px(10.0);
+    });
+    // a cleared box whose first child's margin carries it past the float
+    let pad2 = t
+        .doc
+        .block(r0, |s| s.padding[0] = LengthPercentage::px(1.0));
+    t.doc.block(pad2, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(10.0);
+        s.height = SizeValue::px(50.0);
+    });
+    let outer = t.doc.block(pad2, |s| {
+        s.clear = Clear::Left;
+        s.margin[0] = LengthPercentageAuto::px(25.0);
+    });
+    let inner = t.doc.block(outer, |s| {
+        s.margin[0] = LengthPercentageAuto::px(150.0);
+        s.height = SizeValue::px(10.0);
+    });
+    let f = t.run(400.0, 800.0);
+    // no clearance: the margin collapses through the wrapper, which moves down with it
+    assert_eq!(rect(&f, cleared).y, 151.0, "{}", f.dump());
+    assert_eq!(rect(&f, wrap).y, 151.0, "{}", f.dump());
+    let top2 = rect(&f, pad2).y + 1.0;
+    assert_eq!(rect(&f, outer).y, top2 + 150.0, "{}", f.dump());
+    assert_eq!(rect(&f, inner).y, top2 + 150.0, "{}", f.dump());
+}
+
+#[test]
+fn clearing_an_adjoining_float_always_takes_clearance() {
+    // The float is placed while the container's top still collapses with the margins that
+    // follow, so it moves with them: the cleared box cannot get past it with its margin.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t.doc.block(r0, |s| s.width = SizeValue::px(100.0));
+    let holder = t.doc.block(c, |_| {});
+    t.doc.block(holder, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(50.0);
+    });
+    let cleared = t.doc.block(c, |s| {
+        s.clear = Clear::Left;
+        s.margin[0] = LengthPercentageAuto::px(400.0);
+        s.height = SizeValue::px(50.0);
+    });
+    let f = t.run(400.0, 800.0);
+    assert_eq!(rect(&f, c).y, 0.0, "{}", f.dump());
+    assert_eq!(rect(&f, cleared).y, 50.0, "{}", f.dump());
+}
+
+#[test]
+fn bfc_root_too_wide_beside_floats_moves_down_to_where_it_fits() {
+    // CSS 2 §9.5: a box that establishes a BFC must not overlap the floats' margin boxes; it goes
+    // down to the first place it fits (below the shorter float), not beside both.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t.doc.block(r0, |s| s.width = SizeValue::px(300.0));
+    t.doc.block(c, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(20.0);
+    });
+    t.doc.block(c, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(6.0);
+    });
+    let bfc = t.doc.block(c, |s| {
+        s.overflow_x = Overflow::Hidden;
+        s.width = SizeValue::px(150.0);
+        s.height = SizeValue::px(10.0);
+    });
+    let f = t.run(400.0, 100.0);
+    assert_eq!(rect(&f, bfc), r(100.0, 6.0, 150.0, 10.0), "{}", f.dump());
+}
+
 // ----- inline layout -----
 
 #[test]
@@ -608,6 +752,41 @@ fn white_space_modes() {
 /// decides whether the line may wrap, not the boxes' own (which applies inside them): inline-blocks
 /// that wrap their text stay on one line in a `nowrap` parent, and `nowrap` ones wrap in a parent
 /// that wraps.
+#[test]
+fn a_line_avoids_a_float_whose_top_is_beside_it() {
+    // CSS 2 §9.5: a line box is shortened by every float its own height reaches, also one that
+    // starts below the line's top.
+    let mut t = T::new();
+    let r0 = t.root();
+    let p = t.doc.block(r0, |s| s.width = SizeValue::px(400.0));
+    t.doc.block(p, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(50.0);
+        s.height = SizeValue::px(75.0);
+    });
+    t.doc.block(p, |s| {
+        s.float = Float::Left;
+        s.clear = Clear::Left;
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(75.0);
+    });
+    let spans: Vec<_> = (0..2)
+        .map(|_| {
+            t.doc.element(p, "span", |s| {
+                s.display = Display::INLINE_BLOCK;
+                s.width = SizeValue::px(200.0);
+                s.height = SizeValue::px(50.0);
+            })
+        })
+        .collect();
+    let f = t.run(600.0, 400.0);
+    let (a, b) = (rect(&f, spans[0]), rect(&f, spans[1]));
+    assert_eq!(a.x, 50.0, "{}", f.dump());
+    // the second line starts beside the first float only, but reaches the second
+    assert!(b.y > a.y && b.y < 75.0, "{}", f.dump());
+    assert_eq!(b.x, 100.0, "{}", f.dump());
+}
+
 #[test]
 fn wrapping_between_atomic_inlines_follows_their_parent() {
     let mut t = T::new();
