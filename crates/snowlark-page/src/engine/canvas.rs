@@ -133,6 +133,9 @@ impl Engine {
     /// by the end of layout shows from the rendering update after it comes
     /// ([`Engine::poll_canvas_frames`]), as a canvas drawn after this update would.
     pub(crate) fn flush_canvases(&self) {
+        // (a paint that waited for the last update's frames and was not taken since: it shows
+        // with this update, whose frames it does not wait for; see `canvas_paint_deadline`)
+        let owed = self.canvas_frames_asked_at.get().is_some();
         // (frames that came since the last update)
         self.take_canvas_frames(false);
         let dirty = std::mem::take(&mut *self.canvas_dirty.borrow_mut());
@@ -155,8 +158,13 @@ impl Engine {
                 self.show_canvas_frame(el, frame);
             }
         }
-        if !known.is_empty() && self.canvas_frames_asked_at.get().is_none() {
-            self.canvas_frames_asked_at.set(Some(self.now()));
+        if !known.is_empty() && self.canvas_frames_async.get() {
+            let now = self.now();
+            self.canvas_frames_asked_at.set(Some(if owed {
+                now - CANVAS_PAINT_WAIT_MS
+            } else {
+                now
+            }));
         }
         for (el, h) in known {
             let waker = self.waker();
@@ -201,6 +209,11 @@ impl Engine {
     /// document: a paint before its frame came would show the document's new state over the
     /// canvas's old drawing (a map that moves its canvas and redraws it would jump back and forth),
     /// and the frame's coming would paint the whole page a second time.
+    ///
+    /// The wait is one update's: an update that starts while the last one's paint is still owed
+    /// (its frames came, or not, but no paint was taken since) does not wait for its own, and the
+    /// paint shows the frames that came. Otherwise a canvas redrawn in every update whose frames
+    /// come after the next update starts would hold every paint back.
     pub(crate) fn canvas_paint_deadline(&self) -> Option<f64> {
         if !self.canvas_frames_async.get() || !self.canvas_frames_pending() {
             return None;
@@ -248,10 +261,6 @@ impl Engine {
             if self.canvases.borrow().contains_key(&el) {
                 any |= self.show_canvas_frame(el, frame);
             }
-        }
-        // (frames asked for while these were taken: none, no script runs here)
-        if left.is_empty() {
-            self.canvas_frames_asked_at.set(None);
         }
         self.canvas_frames_pending.borrow_mut().extend(left);
         any

@@ -916,6 +916,60 @@ fn a_paint_waits_for_its_updates_canvas_frames() {
     );
 }
 
+/// A canvas drawn in every rendering update, whose frames come after each update's end: the paint
+/// waits for one update's frames, never across the next update too. An update that starts while
+/// the last one's paint is still owed shows the frames that came, and the update after it waits
+/// again. Before, each update that asked for frames started the wait anew, and a canvas the canvas
+/// thread read more slowly than updates came kept every paint back: an animation showed on the
+/// screen only when something else asked for a paint.
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "no GPU canvas on this system yet (docs/linux.md stage 5)"
+)]
+fn a_paint_waits_for_one_updates_canvas_frames_not_the_next_ones() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><body style='margin:0'><canvas id=c width=200 height=100></canvas>",
+    );
+    page.engine().set_canvas_frames_async(true);
+    eval(
+        &mut page,
+        "globalThis.g = document.getElementById('c').getContext('2d');
+         globalThis.draw = (color) => {
+           g.shadowBlur = 30; g.shadowColor = '#000'; g.fillStyle = '#0f0';
+           for (let i = 0; i < 2000; i++) { g.beginPath(); g.arc(i % 200, i % 100, 40, 0, 7); g.fill(); }
+           g.shadowBlur = 0; g.fillStyle = color; g.fillRect(0, 0, 200, 100);
+         };
+         g.fillStyle = '#f00'; g.fillRect(0, 0, 200, 100); ''",
+    );
+    page.update_the_rendering();
+    page.run_until_settled(Duration::from_secs(10));
+    page.engine().take_needs_paint();
+    eval(&mut page, "draw('#00f'); ''");
+    page.update_the_rendering();
+    assert!(
+        !page.engine().take_needs_paint(),
+        "the paint waits for the update's canvas frame"
+    );
+    // The frame comes before the next update, which draws again; the paint the first update owes
+    // was not taken in between.
+    page.run_until_settled(Duration::from_secs(10));
+    eval(&mut page, "draw('#ff0'); ''");
+    page.update_the_rendering();
+    assert!(
+        page.engine().take_needs_paint(),
+        "the second update paints with the first one's frame, its own still on its way"
+    );
+    eval(&mut page, "draw('#0ff'); ''");
+    page.update_the_rendering();
+    assert!(
+        !page.engine().take_needs_paint(),
+        "the update after a paint waits for its frames again"
+    );
+}
+
 // The page runs on the test's thread, and `SNOWLARK_CANVAS` is not set in tests: canvases draw
 // with the graphics card's device on the page thread's canvas thread, which a connected canvas element
 // starts (it makes and warms the device).

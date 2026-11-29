@@ -1645,6 +1645,8 @@ impl Engine {
         if self.canvas_paint_held() {
             return false;
         }
+        // (the wait for canvas frames is over: the next update that asks for some waits anew)
+        self.canvas_frames_asked_at.set(None);
         let tree = self.rendered_tree(top);
         let mut any = std::mem::take(&mut self.render.borrow_mut().needs_paint);
         let mut frames = self.frame_renders.borrow_mut();

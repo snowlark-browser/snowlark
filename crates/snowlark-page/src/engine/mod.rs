@@ -599,8 +599,9 @@ pub struct Engine {
     pub(crate) canvas_frames_pending: RefCell<Vec<(NodeId, snowlark_render::canvas::FrameRequest)>>,
     /// [`Engine::set_canvas_frames_async`].
     pub(crate) canvas_frames_async: Cell<bool>,
-    /// When the oldest of `canvas_frames_pending` was asked for (ms since the time origin): the
-    /// paint waits for them until then plus [`canvas::CANVAS_PAINT_WAIT_MS`].
+    /// When the frames the next paint waits for were asked for (ms since the time origin), until
+    /// a paint is taken: the paint waits for them until then plus [`canvas::CANVAS_PAINT_WAIT_MS`]
+    /// (an update asking while a paint is owed sets a time that is already past).
     pub(crate) canvas_frames_asked_at: Cell<Option<f64>>,
     /// [`Engine::watch_marks`]: the names of the `performance.mark` calls not taken yet.
     pub(crate) watched_marks: RefCell<Option<Vec<String>>>,
