@@ -21,8 +21,8 @@ use std::sync::Arc;
 pub use crate::logical::Flip;
 
 pub use snowlark_paint::{
-    BorderStyle, Color, Direction, FilterOp, FontFeature, FontStretch, FontStyle, ImageId,
-    ImageRendering, Matrix, Point, Rect,
+    BorderStyle, Color, Direction, FilterOp, FontFeature, FontStretch, FontStyle, FontVariation,
+    FontVariationRequest, ImageId, ImageRendering, Matrix, Point, Rect,
 };
 
 /// A physical side of a box.
@@ -1840,6 +1840,18 @@ pub enum PseudoElement {
     Part(FormPart),
 }
 
+/// The used `caret-shape` (CSS UI 4 §5.2.3): `auto` is drawn as a bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretShape {
+    /// A thin line between two characters.
+    #[default]
+    Bar,
+    /// A rectangle over the next character (1ch wide where there is none).
+    Block,
+    /// A thin line under the next character.
+    Underscore,
+}
+
 /// The parts of the internal tree of a `progress` or `meter` element (HTML 15.5.14-15), which
 /// draw it when it has `appearance: none`: an inner element holding the bar, and in the bar the
 /// value. A meter's value part is named after the gauge region its value is in.
@@ -1901,8 +1913,14 @@ pub struct ReplacedContent {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
     pub kind: ControlKind,
-    /// `appearance` is not `none`.
+    /// The widget draws its native parts (CSS UI 4 §6.2.1): its used appearance is not `none`.
+    /// A meter, a progress bar or a button-like input whose border or background the page styles
+    /// is a devolvable widget whose used appearance is `none`.
     pub native: bool,
+    /// The widget draws its native frame in place of its CSS border and background: `native`, and
+    /// for a drop-down select neither `appearance: menulist-button` nor (its used appearance once
+    /// the page styles it) a border, background or box shadow from the page.
+    pub frame: bool,
     pub disabled: bool,
     pub readonly: bool,
     /// The color of placeholder text (`::placeholder`).
@@ -2479,6 +2497,16 @@ pub trait Style: Clone {
     fn font_stretch(&self) -> FontStretch {
         FontStretch::NORMAL
     }
+    /// What sets a variable web font's axes beyond the weight (`font-width`, `font-style`'s angle,
+    /// `font-optical-sizing`, `font-variation-settings`; CSS Fonts 4 §7.2). `out` holds the settings
+    /// the request borrows.
+    fn font_variation<'a>(&self, out: &'a mut Vec<FontVariation>) -> FontVariationRequest<'a> {
+        out.clear();
+        FontVariationRequest {
+            optical_size: Some(self.font_size()),
+            ..Default::default()
+        }
+    }
     /// An identity for what the font getters above answer: two handles with the same key have the
     /// same `font-family` list (as resolved against the same web fonts), `font-size`, `font-weight`,
     /// `font-style` and `font-stretch`, so they resolve to the same fonts. The key names that state
@@ -2520,6 +2548,14 @@ pub trait Style: Clone {
     /// CSS UI 4 §6.2 `accent-color`: the accent of form controls, `None` for `auto`.
     fn accent_color(&self) -> Option<Color> {
         None
+    }
+    /// CSS UI 4 §5.2.1 `caret-color`: `None` for `auto` (the current color).
+    fn caret_color(&self) -> Option<Color> {
+        None
+    }
+    /// CSS UI 4 §5.2.3 `caret-shape` (`auto` is a bar).
+    fn caret_shape(&self) -> CaretShape {
+        CaretShape::Bar
     }
     fn line_height(&self) -> LineHeight;
     fn vertical_align(&self) -> VerticalAlign;

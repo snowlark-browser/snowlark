@@ -1949,6 +1949,7 @@ mod tests {
                 weight: 400,
                 style: FontStyle::Normal,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             })
             .unwrap();
         let font = text.primary_font(fonts);

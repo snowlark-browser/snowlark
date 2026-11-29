@@ -531,6 +531,28 @@ ignored_when_colors_disabled = true
 servo_restyle_damage = "repaint"
 affects = "paint"
 
+# Snowlark patch (SNOWLARK-PATCHES.md 109): CSS UI 4 §5.2.2, §5.2.3.
+[caret-animation]
+type = "CaretAnimation"
+initial = "computed::CaretAnimation::Auto"
+struct = "inherited_ui"
+engine = "servo"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-ui-4/#caret-animation"
+servo_restyle_damage = "repaint"
+affects = "paint"
+
+# Snowlark patch (SNOWLARK-PATCHES.md 109).
+[caret-shape]
+type = "CaretShape"
+initial = "computed::CaretShape::Auto"
+struct = "inherited_ui"
+engine = "servo"
+animation_type = "discrete"
+spec = "https://drafts.csswg.org/css-ui-4/#caret-shape"
+servo_restyle_damage = "repaint"
+affects = "paint"
+
 [clear]
 type = "Clear"
 initial = "computed::Clear::None"

@@ -217,11 +217,13 @@ impl SvgQuery<'_> {
         let values = st.data.styles_arc(n)?;
         let s = RenderStyle::new(values, st.env.clone());
         let families: SmallVec<[&str; 8]> = s.font_family().collect();
+        let mut settings = Vec::new();
         let query = FontQuery {
             families: &families,
             weight: s.font_weight(),
             style: s.font_style(),
             stretch: s.font_stretch(),
+            variation: s.font_variation(&mut settings),
         };
         let size = s.font_size();
         let list = st.text.font_list(&query).ok()?;

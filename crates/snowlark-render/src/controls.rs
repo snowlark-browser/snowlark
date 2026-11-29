@@ -483,6 +483,45 @@ fn input_kind(dom: &Dom, el: NodeId, state: Option<&ControlState>) -> Option<Con
     })
 }
 
+/// Whether a control of `kind` keeps its native parts and its native frame (`Control::native`,
+/// `Control::frame`). CSS UI 4 §6.2.1: a devolvable widget whose author-level styles set an
+/// appearance-disabling property (its border or background properties; for text fields and
+/// drop-down boxes also `box-shadow`) has the used appearance `none`, except a drop-down `select`,
+/// whose used appearance becomes `menulist-button`: the arrow stays, drawn in a CSS box.
+/// Checkboxes, radio buttons and range inputs are not devolvable.
+pub(crate) fn used_appearance(kind: &ControlKind, values: &ComputedValues) -> (bool, bool) {
+    use style::computed_value_flags::ComputedValueFlags;
+    use style::values::specified::box_::Appearance;
+    let appearance = values.get_box().appearance;
+    if appearance == Appearance::None {
+        return (false, false);
+    }
+    let border_background = values
+        .flags
+        .contains(ComputedValueFlags::HAS_AUTHOR_OR_USER_SPECIFIED_BORDER_BACKGROUND);
+    let shadow = !values.get_effects().box_shadow.0.is_empty();
+    match kind {
+        ControlKind::Button { .. }
+        | ControlKind::Color(_)
+        | ControlKind::Progress { .. }
+        | ControlKind::Meter { .. } => {
+            let native = !border_background;
+            (native, native)
+        }
+        ControlKind::Select {
+            list_rows: None, ..
+        } => (
+            true,
+            appearance != Appearance::MenulistButton && !border_background && !shadow,
+        ),
+        ControlKind::TextField { .. }
+        | ControlKind::DateTime { .. }
+        | ControlKind::TextArea { .. }
+        | ControlKind::Select { .. } => (true, !border_background && !shadow),
+        _ => (true, true),
+    }
+}
+
 /// The control an element renders as (HTML §15.5), with `values` its computed style and
 /// `placeholder_color` its `::placeholder` color. `None` for elements that aren't controls.
 pub fn control(
@@ -559,7 +598,6 @@ pub fn control(
         }
         _ => return None,
     };
-    use style::values::specified::box_::Appearance;
     // A focused text field's caret and selection, in the displayed text.
     let editing = state.and_then(|s| s.editing).map(|(start, end, caret)| {
         let masked = input_type(dom, el) == "password";
@@ -587,9 +625,11 @@ pub fn control(
                 .map(|(a, b)| display_byte(&value, a, masked)..display_byte(&value, b, masked)),
         }
     });
+    let (native, frame) = used_appearance(&kind, values);
     Some(Control {
         editing,
-        native: values.get_box().appearance != Appearance::None,
+        native,
+        frame,
         disabled: is_disabled(dom, el),
         readonly: readonly_applies && dom.get_attribute(el, "readonly").is_some(),
         placeholder_color,

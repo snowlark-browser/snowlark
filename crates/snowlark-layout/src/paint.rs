@@ -2532,6 +2532,12 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
                 }
             }
         }
+        // A block caret, behind the character it covers.
+        if let Some((rect, color, true)) =
+            caret_in(self.selection, self.text, t, run.font, run.size, origin, at)
+        {
+            self.out.fill_rect(rect, color);
+        }
         // The selection (CSS Pseudo-Elements 4 §3.6): the highlight's background behind the selected
         // part, its `text-shadow`s over that, and the part's text and the originating element's
         // decorations in the highlight's `color` (§3.6.3; the text's own color where it has none).
@@ -2638,23 +2644,11 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
         }
         stroke(self.out);
         in_pieces(self.out, &|out, c| decorate(out, Lines::Through, zero, c));
-        // The caret of an editing host.
-        if let (Some(sel), Some(n)) = (self.selection, t.node) {
-            if let Some((cn, at_byte)) = sel.caret {
-                let last = t.text_range.end == at_byte
-                    && t.clusters.end as usize == t.shaped.clusters.len();
-                if cn == n
-                    && at_byte >= t.text_range.start
-                    && (at_byte < t.text_range.end || last || t.text_range.is_empty())
-                {
-                    let x = t.x_of(t.processed_offset(at_byte));
-                    let m = self.text.metrics(run.font, run.size);
-                    self.out.fill_rect(
-                        Rect::new(at.x + x, origin.y - m.ascent, 1.0, m.ascent + m.descent),
-                        sel.caret_color.unwrap_or(color),
-                    );
-                }
-            }
+        // The caret of an editing host (a block caret went behind the text).
+        if let Some((rect, color, false)) =
+            caret_in(self.selection, self.text, t, run.font, run.size, origin, at)
+        {
+            self.out.fill_rect(rect, color);
         }
     }
 
@@ -4538,6 +4532,117 @@ type SelectedPart<'s> = (Option<f32>, Option<f32>, Color, &'s [Shadow]);
 
 // ----- selection -----
 
+/// The caret of a focused editing host, when it is in text fragment `t` (painted at `at`, its
+/// baseline at `origin`): its rectangle, its color and whether it is a block, painted behind
+/// the text. CSS UI 4 §5.2: `caret-color` (`auto`: the text's color, at half opacity for a
+/// block, which covers a character) and `caret-shape`; a block or underscore is as wide as the
+/// next character, or 1ch where none follows in the fragment, a block as tall as the text and
+/// an underscore a line under it.
+fn caret_in<S: Style>(
+    selection: Option<&TextSelection>,
+    text: &TextEngine,
+    t: &TextFragment<S>,
+    font: snowlark_paint::FontId,
+    size: f32,
+    origin: Point,
+    at: Point,
+) -> Option<(Rect, Color, bool)> {
+    let (sel, n) = selection.zip(t.node)?;
+    let (cn, at_byte) = sel.caret?;
+    let last = t.text_range.end == at_byte && t.clusters.end as usize == t.shaped.clusters.len();
+    if cn != n
+        || at_byte < t.text_range.start
+        || !(at_byte < t.text_range.end || last || t.text_range.is_empty())
+    {
+        return None;
+    }
+    let s = &t.style;
+    let p = t.processed_offset(at_byte);
+    let x = at.x + t.x_of(p);
+    let m = text.metrics(font, size);
+    let (top, height) = (origin.y - m.ascent, m.ascent + m.descent);
+    let shape = s.caret_shape();
+    let color = s.caret_color().or(sel.caret_color);
+    if shape == CaretShape::Bar {
+        return Some((
+            Rect::new(x, top, 1.0, height),
+            color.unwrap_or(s.text_fill_color()),
+            false,
+        ));
+    }
+    let next = t.shaped.clusters[t.clusters.start as usize..t.clusters.end as usize]
+        .iter()
+        .find(|c| c.text.0 == p)
+        .map(|c| c.advance + t.letter_spacing + if c.whitespace { t.justify } else { 0.0 });
+    let width = next.filter(|&w| w > 0.0).unwrap_or_else(|| {
+        let ch = text.char_advance(font, size, '0');
+        if ch > 0.0 {
+            ch
+        } else {
+            size / 2.0
+        }
+    });
+    Some(if shape == CaretShape::Block {
+        let color = color.unwrap_or_else(|| {
+            let c = s.text_fill_color();
+            Color::rgba(c.r, c.g, c.b, c.a / 2)
+        });
+        // As tall as the text's content area, where an inline box's background is.
+        let m = crate::inline::line_metrics(m);
+        let top = origin.y - m.ascent;
+        (Rect::new(x, top, width, m.ascent + m.descent), color, true)
+    } else {
+        let color = color.unwrap_or(s.text_fill_color());
+        (Rect::new(x, top + height - 1.0, width, 1.0), color, false)
+    })
+}
+
+/// The caret of an empty editing host whose content box starts at `content` (its top left and
+/// height), with `style` the host's: a bar, block or underscore (CSS UI 4 §5.2.3) one line tall
+/// (the used `line-height`, at most the content box's height), a block or underscore 1ch wide;
+/// in `caret-color` (`auto`: the color, at half opacity for a block).
+pub fn empty_caret<S: Style>(text: &TextEngine, style: &S, content: Rect) -> (Rect, Color) {
+    let font = crate::inline::resolve_font(text, style);
+    let size = font.size;
+    let line = match style.line_height() {
+        LineHeight::Normal => font.metrics.ascent + font.metrics.descent + font.metrics.line_gap,
+        LineHeight::Number(n) => n * size,
+        LineHeight::Length(l) => l,
+    };
+    let height = if content.height > 0.0 {
+        line.min(content.height)
+    } else {
+        line
+    }
+    .max(1.0);
+    let color = style.caret_color();
+    let ch = || {
+        let w = text.measure("0", font.list, size).unwrap_or(0.0);
+        if w > 0.0 {
+            w
+        } else {
+            size / 2.0
+        }
+    };
+    match style.caret_shape() {
+        CaretShape::Bar => (
+            Rect::new(content.x, content.y, 1.0, height),
+            color.unwrap_or(style.color()),
+        ),
+        CaretShape::Block => (
+            Rect::new(content.x, content.y, ch(), height),
+            color.unwrap_or_else(|| {
+                let c = style.color();
+                Color::rgba(c.r, c.g, c.b, c.a / 2)
+            }),
+        ),
+        CaretShape::Underscore => (
+            Rect::new(content.x, content.y + height - 1.0, ch(), 1.0),
+            color.unwrap_or(style.color()),
+        ),
+    }
+}
+
 /// A document selection to paint: the selected part of each text node with its `::selection`
 /// colors, the caret of a focused editing host, and the highlight colors of text no `::selection`
 /// style gives any.
@@ -4557,9 +4662,10 @@ pub struct TextSelection {
     /// The user agent's color of selected text (`None`: unchanged).
     pub color: Option<Color>,
     pub caret_color: Option<Color>,
-    /// A caret where there is no text (an empty editing host): a rectangle in the document's
-    /// viewport coordinates, painted by the caller over the page.
-    pub caret_box: Option<Rect>,
+    /// A caret where there is no text (an empty editing host): the element's content box in the
+    /// document's viewport coordinates, and the element, whose caret the caller paints over the
+    /// page ([`empty_caret`]).
+    pub caret_box: Option<(Rect, NodeId)>,
 }
 
 /// The selected part of a text node: a byte range of its DOM text.

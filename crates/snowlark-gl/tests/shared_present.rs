@@ -175,6 +175,7 @@ fn presents_into_shared_textures(antialias: bool) {
             width: W,
             height: H,
             handles,
+            named: None,
         })
     ));
     draw(&mut s);
@@ -247,6 +248,7 @@ fn shared_textures_are_refused_where_they_cannot_be_presented_into() {
         width: W,
         height: H,
         handles,
+        named: None,
     };
     assert!(!s.share_into(1, Some(targets(handles))));
     assert_eq!(s.present_shared(1), SharedPresent::Unavailable);

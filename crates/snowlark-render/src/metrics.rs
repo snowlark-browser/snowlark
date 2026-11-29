@@ -76,11 +76,13 @@ impl FontMetricsProvider for TextMetrics {
         }
         drop(aliases);
         let families: SmallVec<[&str; 8]> = names.iter().map(String::as_str).collect();
+        let mut settings = Vec::new();
         let query = FontQuery {
             families: &families,
             weight,
             style,
             stretch: font_stretch(&font.font_width),
+            variation: crate::adapter::font_variation(font, &mut settings),
         };
         let Ok(list) = self.text.font_list(&query) else {
             return FontMetrics::default();

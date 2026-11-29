@@ -3153,6 +3153,63 @@ pub mod text_emphasis {
     }
 }
 
+/// Snowlark patch (SNOWLARK-PATCHES.md 109): CSS UI 4 §5.2.4, `<'caret-color'> ||
+/// <'caret-animation'> || <'caret-shape'>`.
+pub mod caret {
+    pub use crate::properties::generated::shorthands::caret::*;
+
+    use super::*;
+    use crate::properties::longhands::{caret_animation, caret_color, caret_shape};
+
+    pub fn parse_value(
+        context: &ParserContext,
+        input: &mut Parser,
+    ) -> Result<Longhands, ParseError> {
+        let mut color = None;
+        let mut animation = None;
+        let mut shape = None;
+        let mut parsed = 0;
+        loop {
+            parsed += 1;
+            try_parse_one!(context, input, color, caret_color::parse);
+            try_parse_one!(context, input, animation, caret_animation::parse);
+            try_parse_one!(context, input, shape, caret_shape::parse);
+            parsed -= 1;
+            break;
+        }
+        if parsed == 0 {
+            return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+        }
+        Ok(expanded! {
+            caret_color: unwrap_or_initial!(caret_color, color),
+            caret_animation: unwrap_or_initial!(caret_animation, animation),
+            caret_shape: unwrap_or_initial!(caret_shape, shape),
+        })
+    }
+
+    impl<'a> ToCss for LonghandsToSerialize<'a> {
+        fn to_css<W>(&self, dest: &mut CssWriter<W>) -> fmt::Result
+        where
+            W: fmt::Write,
+        {
+            let mut writer = SequenceWriter::new(dest, " ");
+            if *self.caret_color != caret_color::get_initial_specified_value() {
+                writer.item(self.caret_color)?;
+            }
+            if *self.caret_animation != caret_animation::get_initial_specified_value() {
+                writer.item(self.caret_animation)?;
+            }
+            if *self.caret_shape != caret_shape::get_initial_specified_value() {
+                writer.item(self.caret_shape)?;
+            }
+            if !writer.has_written() {
+                self.caret_color.to_css(dest)?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub mod text_decoration {
     pub use crate::properties::generated::shorthands::text_decoration::*;
 

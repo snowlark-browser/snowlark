@@ -116,6 +116,7 @@ impl Line<'_> {
                 weight: self.weight,
                 style: self.style,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             })
             .unwrap();
         let mut shaped = ShapedText::default();

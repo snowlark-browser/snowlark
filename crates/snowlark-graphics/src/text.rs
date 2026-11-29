@@ -45,6 +45,209 @@ pub struct FontQuery<'a> {
     pub weight: u16,
     pub style: FontStyle,
     pub stretch: FontStretch,
+    /// What sets a variable web font's axes (CSS Fonts 4 §7.2). Installed fonts are used as their
+    /// named instances.
+    pub variation: FontVariationRequest<'a>,
+}
+
+/// One `font-variation-settings` entry: an axis and its value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontVariation {
+    pub tag: [u8; 4],
+    pub value: f32,
+}
+
+impl FontVariation {
+    pub const fn new(tag: &[u8; 4], value: f32) -> FontVariation {
+        FontVariation { tag: *tag, value }
+    }
+}
+
+/// The computed values that set a web font's face beyond font matching: its variable axes beyond
+/// `font-weight` (CSS Fonts 4 §7.2, font feature and variation resolution) and whether it may be
+/// made bold or slanted (`font-synthesis`, §7.1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontVariationRequest<'a> {
+    /// `font-width` in percent (100 is normal): the `wdth` axis.
+    pub width: f32,
+    /// The slant `font-style` asks for, in degrees clockwise: 0 for `normal`, 14 for `italic` and
+    /// `oblique`, the angle of `oblique <angle>` (the `slnt` axis takes its negation).
+    pub slope: f32,
+    /// `font-style: italic` (the `ital` axis).
+    pub italic: bool,
+    /// The used font size in CSS px when `font-optical-sizing` is `auto` (the `opsz` axis), `None`
+    /// for `none`.
+    pub optical_size: Option<f32>,
+    /// `font-variation-settings`, in order; a later entry for an axis wins.
+    pub settings: &'a [FontVariation],
+    /// `font-synthesis-weight: auto`: a face without bold weights may be made bold.
+    pub synthesize_weight: bool,
+    /// `font-synthesis-style: auto`: a face that is not italic or oblique may be slanted.
+    pub synthesize_style: bool,
+}
+
+impl Default for FontVariationRequest<'_> {
+    fn default() -> Self {
+        FontVariationRequest {
+            width: 100.0,
+            slope: 0.0,
+            italic: false,
+            optical_size: None,
+            settings: &[],
+            synthesize_weight: true,
+            synthesize_style: true,
+        }
+    }
+}
+
+impl FontVariationRequest<'_> {
+    /// Whether two requests set the same axes (sizes and values compared bit for bit).
+    pub fn same(&self, other: &FontVariationRequest) -> bool {
+        self.width.to_bits() == other.width.to_bits()
+            && self.slope.to_bits() == other.slope.to_bits()
+            && self.italic == other.italic
+            && self.optical_size.map(f32::to_bits) == other.optical_size.map(f32::to_bits)
+            && self.synthesize_weight == other.synthesize_weight
+            && self.synthesize_style == other.synthesize_style
+            && self.settings.len() == other.settings.len()
+            && self
+                .settings
+                .iter()
+                .zip(other.settings)
+                .all(|(a, b)| a.tag == b.tag && a.value.to_bits() == b.value.to_bits())
+    }
+
+    /// Feeds the request to a hasher (as [`FontVariationRequest::same`] compares it).
+    pub fn hash_into(&self, h: &mut impl std::hash::Hasher) {
+        h.write_u32(self.width.to_bits());
+        h.write_u32(self.slope.to_bits());
+        h.write_u8(
+            self.italic as u8
+                | (self.synthesize_weight as u8) << 1
+                | (self.synthesize_style as u8) << 2,
+        );
+        h.write_u32(self.optical_size.map_or(u32::MAX, f32::to_bits));
+        for s in self.settings {
+            h.write(&s.tag);
+            h.write_u32(s.value.to_bits());
+        }
+    }
+}
+
+/// A web font face's `font-weight`, `font-style` and `font-width` descriptors as ranges, `None`
+/// where the descriptor is `auto` (absent): the font's own axis range then applies (CSS Fonts 4
+/// §4.4-4.6, §7.2 step 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceRanges {
+    pub weight: Option<(f32, f32)>,
+    /// Clockwise degrees, as [`FontVariationRequest::slope`].
+    pub slope: Option<(f32, f32)>,
+    /// Percent.
+    pub width: Option<(f32, f32)>,
+}
+
+/// One axis of a variable font: its tag and range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontAxis {
+    pub tag: [u8; 4],
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+/// The weight from which a face without bolder weights is made bold (CSS Fonts 4 §7.1).
+const BOLD_THRESHOLD: f32 = 600.0;
+/// The slant from which a face that is not slanted is made oblique (`italic` asks for 14deg).
+const ITALIC_SLOPE: f32 = 14.0;
+
+/// Whether a web font face is drawn with synthetic bold and slant (CSS Fonts 4 §7.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Synthesis {
+    pub bold: bool,
+    pub oblique: bool,
+}
+
+/// CSS Fonts 4 §7.2 (font feature and variation resolution) for a web font face: the axis values
+/// `weight` and `request` set (into `out`, for a variable font with `axes`), clamped to the face's
+/// descriptor ranges where they are given and to the font's axes, then the face's own
+/// `font-variation-settings` descriptor (`face_settings`) and the property's; and the synthesis
+/// the face needs (§7.1): bold when the weight is bold and neither the face's weight range nor a
+/// `wght` axis reaching past normal (where the range is `auto`) provides it, a slant when the style
+/// asks for one the face's range, an `ital` axis or a right-leaning `slnt` axis does not provide.
+/// Axes the font lacks are not set; the others start at their defaults.
+pub fn resolve_variations(
+    axes: &[FontAxis],
+    weight: f32,
+    request: &FontVariationRequest,
+    ranges: &FaceRanges,
+    face_settings: &[FontVariation],
+    out: &mut Vec<FontVariation>,
+) -> Synthesis {
+    out.clear();
+    out.extend(axes.iter().map(|a| FontVariation::new(&a.tag, a.default)));
+    let axis = |tag: &[u8; 4]| axes.iter().find(|a| &a.tag == tag);
+    let clamp = |value: f32, range: Option<(f32, f32)>, axis: Option<&FontAxis>| -> f32 {
+        match (range, axis) {
+            (Some((lo, hi)), Some(a)) => value.clamp(lo, hi).clamp(a.min, a.max),
+            (Some((lo, hi)), None) => value.clamp(lo, hi),
+            (None, Some(a)) => value.clamp(a.min, a.max),
+            (None, None) => value,
+        }
+    };
+    let set = |out: &mut Vec<FontVariation>, tag: &[u8; 4], value: f32| {
+        if axis(tag).is_none() {
+            return;
+        }
+        let value = clamp(value, None, axis(tag));
+        match out.iter_mut().find(|v| &v.tag == tag) {
+            Some(v) => v.value = value,
+            None => out.push(FontVariation::new(tag, value)),
+        }
+    };
+    let used_weight = clamp(weight, ranges.weight, axis(b"wght"));
+    set(out, b"wght", used_weight);
+    set(
+        out,
+        b"wdth",
+        clamp(request.width, ranges.width, axis(b"wdth")),
+    );
+    let mut synthesis = Synthesis {
+        bold: request.synthesize_weight
+            && weight >= BOLD_THRESHOLD
+            && ranges.weight.map_or(400.0, |r| r.1) < BOLD_THRESHOLD,
+        oblique: request.synthesize_style
+            && request.slope >= ITALIC_SLOPE
+            && ranges.slope.map_or(0.0, |r| r.1) < ITALIC_SLOPE,
+    };
+    if ranges.weight.is_none() && axis(b"wght").is_some_and(|a| a.max > 400.0) {
+        synthesis.bold = false;
+    }
+    // `italic` sets the `ital` axis where it reaches 1 (and the slant is the font's own); other
+    // styles set it to 0 (§5.2: oblique is not matched by an italic axis).
+    let ital = request.italic && axis(b"ital").is_some_and(|a| a.min <= 1.0 && a.max >= 1.0);
+    if axis(b"ital").is_some() {
+        set(out, b"ital", if ital { 1.0 } else { 0.0 });
+    }
+    // OpenType's `slnt` is counter-clockwise, CSS angles clockwise.
+    if ital {
+        synthesis.oblique = false;
+    } else if let Some(range) = ranges.slope {
+        set(out, b"slnt", -request.slope.clamp(range.0, range.1));
+    } else if let Some(a) = axis(b"slnt") {
+        set(out, b"slnt", -request.slope);
+        if a.min < 0.0 {
+            synthesis.oblique = false;
+        }
+    }
+    match request.optical_size {
+        Some(size) if size.is_finite() => set(out, b"opsz", size),
+        Some(_) => set(out, b"opsz", 0.0),
+        None => {}
+    }
+    for s in face_settings.iter().chain(request.settings) {
+        set(out, &s.tag, s.value);
+    }
+    synthesis
 }
 
 /// A resolved font list (the families that exist, in order, with the descriptors), from
@@ -404,4 +607,207 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
         }
     }
     order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(out: &[FontVariation], tag: &[u8; 4]) -> Option<f32> {
+        out.iter().find(|v| &v.tag == tag).map(|v| v.value)
+    }
+
+    const AXES: [FontAxis; 5] = [
+        FontAxis {
+            tag: *b"wght",
+            min: 100.0,
+            default: 400.0,
+            max: 900.0,
+        },
+        FontAxis {
+            tag: *b"wdth",
+            min: 75.0,
+            default: 100.0,
+            max: 125.0,
+        },
+        FontAxis {
+            tag: *b"opsz",
+            min: 8.0,
+            default: 14.0,
+            max: 32.0,
+        },
+        FontAxis {
+            tag: *b"slnt",
+            min: -10.0,
+            default: 0.0,
+            max: 0.0,
+        },
+        FontAxis {
+            tag: *b"GRAD",
+            min: -1.0,
+            default: 0.0,
+            max: 1.0,
+        },
+    ];
+
+    /// CSS Fonts 4 §7.2: the weight, width and slant set their axes, clamped to the face's
+    /// descriptors where given and to the font's axes; `opsz` follows the size under
+    /// `font-optical-sizing: auto` and stays at its default under `none`; the face's
+    /// `font-variation-settings` descriptor, then the property's, come last; axes the font lacks
+    /// are not set.
+    #[test]
+    fn variations_resolve_in_the_specs_order() {
+        let mut out = Vec::new();
+        let request = FontVariationRequest {
+            width: 87.5,
+            slope: 14.0,
+            optical_size: Some(20.0),
+            ..Default::default()
+        };
+        let s = resolve_variations(
+            &AXES,
+            450.0,
+            &request,
+            &FaceRanges::default(),
+            &[],
+            &mut out,
+        );
+        assert_eq!(value(&out, b"wght"), Some(450.0));
+        assert_eq!(value(&out, b"wdth"), Some(87.5));
+        assert_eq!(value(&out, b"opsz"), Some(20.0));
+        // (14deg clockwise is -14 in OpenType, clamped to the axis)
+        assert_eq!(value(&out, b"slnt"), Some(-10.0));
+        assert_eq!(value(&out, b"GRAD"), Some(0.0));
+        assert_eq!(value(&out, b"ital"), None, "the font has no such axis");
+        assert_eq!(s, Synthesis::default(), "the axes slant and embolden");
+
+        // Descriptor ranges clamp first; the size beyond the axis is clamped to it.
+        let ranges = FaceRanges {
+            weight: Some((300.0, 500.0)),
+            slope: Some((0.0, 0.0)),
+            width: None,
+        };
+        let request = FontVariationRequest {
+            slope: 14.0,
+            optical_size: Some(64.0),
+            ..Default::default()
+        };
+        let s = resolve_variations(&AXES, 700.0, &request, &ranges, &[], &mut out);
+        assert_eq!(value(&out, b"wght"), Some(500.0));
+        assert_eq!(value(&out, b"opsz"), Some(32.0));
+        assert_eq!(value(&out, b"slnt"), Some(0.0));
+        assert_eq!(
+            s,
+            Synthesis {
+                bold: true,
+                oblique: true
+            },
+            "the face's descriptors provide neither"
+        );
+        let request = FontVariationRequest {
+            synthesize_weight: false,
+            synthesize_style: false,
+            ..request
+        };
+        let s = resolve_variations(&AXES, 700.0, &request, &ranges, &[], &mut out);
+        assert_eq!(s, Synthesis::default(), "font-synthesis: none");
+
+        // `none`; the descriptor's settings, then the property's.
+        let face = [
+            FontVariation::new(b"wght", 650.0),
+            FontVariation::new(b"GRAD", 1.0),
+        ];
+        let settings = [FontVariation::new(b"GRAD", -1.0)];
+        let request = FontVariationRequest {
+            optical_size: None,
+            settings: &settings,
+            ..Default::default()
+        };
+        resolve_variations(
+            &AXES,
+            400.0,
+            &request,
+            &FaceRanges::default(),
+            &face,
+            &mut out,
+        );
+        assert_eq!(value(&out, b"opsz"), Some(14.0));
+        assert_eq!(value(&out, b"wght"), Some(650.0));
+        assert_eq!(value(&out, b"GRAD"), Some(-1.0));
+
+        // A static face: bold and a slant are synthesized unless its descriptors provide them.
+        let request = FontVariationRequest {
+            slope: 14.0,
+            italic: true,
+            ..Default::default()
+        };
+        let s = resolve_variations(&[], 700.0, &request, &FaceRanges::default(), &[], &mut out);
+        assert!(out.is_empty());
+        assert_eq!(
+            s,
+            Synthesis {
+                bold: true,
+                oblique: true
+            }
+        );
+        let italic_bold = FaceRanges {
+            weight: Some((700.0, 700.0)),
+            slope: Some((14.0, 14.0)),
+            width: None,
+        };
+        let s = resolve_variations(&[], 700.0, &request, &italic_bold, &[], &mut out);
+        assert_eq!(s, Synthesis::default());
+        // `oblique 10deg` is below the angle that synthesizes a slant.
+        let request = FontVariationRequest {
+            slope: 10.0,
+            ..Default::default()
+        };
+        let s = resolve_variations(&[], 400.0, &request, &FaceRanges::default(), &[], &mut out);
+        assert_eq!(s, Synthesis::default());
+    }
+
+    /// CSS Fonts 4 §5.2: `italic` sets an `ital` axis to 1, with no synthesized slant; `oblique`
+    /// sets it to 0 and uses `slnt`.
+    #[test]
+    fn italic_uses_the_ital_axis_and_oblique_the_slnt_axis() {
+        let axes = [
+            FontAxis {
+                tag: *b"ital",
+                min: 0.0,
+                default: 0.0,
+                max: 1.0,
+            },
+            FontAxis {
+                tag: *b"slnt",
+                min: -15.0,
+                default: 0.0,
+                max: 0.0,
+            },
+        ];
+        let mut out = Vec::new();
+        let italic = FontVariationRequest {
+            slope: 14.0,
+            italic: true,
+            ..Default::default()
+        };
+        let s = resolve_variations(&axes, 400.0, &italic, &FaceRanges::default(), &[], &mut out);
+        assert_eq!(value(&out, b"ital"), Some(1.0));
+        assert_eq!(value(&out, b"slnt"), Some(0.0));
+        assert!(!s.oblique);
+        let oblique = FontVariationRequest {
+            italic: false,
+            ..italic
+        };
+        let s = resolve_variations(
+            &axes,
+            400.0,
+            &oblique,
+            &FaceRanges::default(),
+            &[],
+            &mut out,
+        );
+        assert_eq!(value(&out, b"ital"), Some(0.0));
+        assert_eq!(value(&out, b"slnt"), Some(-14.0));
+        assert!(!s.oblique);
+    }
 }

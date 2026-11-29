@@ -17,7 +17,10 @@ use std::sync::Arc;
 use servo_arc::Arc as ServoArc;
 use smallvec::SmallVec;
 use snowlark_layout::style::{self as ls, Corner, Side};
-use snowlark_paint::{Color, FilterOp, FontFeature, FontStretch, FontStyle, Matrix, Point, Rect};
+use snowlark_paint::{
+    Color, FilterOp, FontFeature, FontStretch, FontStyle, FontVariation, FontVariationRequest,
+    Matrix, Point, Rect,
+};
 use style::properties::ComputedValues;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 use style::values::computed::{self as c, Length};
@@ -1605,6 +1608,53 @@ pub(crate) fn font_stretch(w: &c::FontWidth) -> FontStretch {
     FontStretch(best as u8 + 1)
 }
 
+/// The computed values that set a variable web font's axes (CSS Fonts 4 §7.2): `font-width`,
+/// `font-style`'s slant (`italic` asks for 14deg, as plain `oblique` does), the size for
+/// `font-optical-sizing: auto`, and `font-variation-settings` (into `out`).
+pub(crate) fn font_variation<'a>(
+    font: &style::properties::style_structs::Font,
+    out: &'a mut Vec<FontVariation>,
+) -> FontVariationRequest<'a> {
+    use style::values::computed::font::FontOpticalSizing;
+    use style::values::computed::{FontSynthesis, FontSynthesisStyle};
+    out.clear();
+    out.extend(
+        font.font_variation_settings
+            .0
+            .iter()
+            .map(|v| FontVariation {
+                tag: v.tag.0.to_be_bytes(),
+                value: v.value,
+            }),
+    );
+    let style = &font.font_style;
+    let slope = if *style == c::FontStyle::NORMAL {
+        0.0
+    } else if *style == c::FontStyle::ITALIC {
+        14.0
+    } else {
+        style.oblique_degrees()
+    };
+    let italic = *style == c::FontStyle::ITALIC;
+    FontVariationRequest {
+        width: font.font_width.to_percentage().0 * 100.0,
+        slope,
+        italic,
+        optical_size: match font.font_optical_sizing {
+            FontOpticalSizing::Auto => Some(font.font_size.computed_size().px()),
+            FontOpticalSizing::None => None,
+        },
+        settings: out,
+        synthesize_weight: font.font_synthesis_weight == FontSynthesis::Auto,
+        // (`oblique-only`: an italic is not made by slanting)
+        synthesize_style: match font.font_synthesis_style {
+            FontSynthesisStyle::Auto => true,
+            FontSynthesisStyle::None => false,
+            FontSynthesisStyle::ObliqueOnly => !italic,
+        },
+    }
+}
+
 /// The generic family keyword the paint crate takes.
 pub(crate) fn generic_name(g: GenericFontFamily) -> &'static str {
     match g {
@@ -2447,6 +2497,10 @@ impl ls::Style for RenderStyle {
         font_stretch(&self.values.get_font().font_width)
     }
 
+    fn font_variation<'a>(&self, out: &'a mut Vec<FontVariation>) -> FontVariationRequest<'a> {
+        font_variation(self.values.get_font(), out)
+    }
+
     fn font_key(&self) -> Option<(usize, usize)> {
         // The font getters read only the computed font struct (shared by every style that inherits
         // or shares it) and the web font table: their addresses, alive while this handle is.
@@ -2833,6 +2887,23 @@ impl ls::Style for RenderStyle {
         match &self.values.get_inherited_ui().accent_color {
             ColorOrAuto::Color(c) => Some(self.color_of(c)),
             ColorOrAuto::Auto => None,
+        }
+    }
+
+    fn caret_color(&self) -> Option<Color> {
+        use style::values::generics::color::ColorOrAuto;
+        match &self.values.get_inherited_ui().caret_color.0 {
+            ColorOrAuto::Color(c) => Some(self.color_of(c)),
+            ColorOrAuto::Auto => None,
+        }
+    }
+
+    fn caret_shape(&self) -> ls::CaretShape {
+        use style::computed_values::caret_shape::T;
+        match self.values.get_inherited_ui().caret_shape {
+            T::Auto | T::Bar => ls::CaretShape::Bar,
+            T::Block => ls::CaretShape::Block,
+            T::Underscore => ls::CaretShape::Underscore,
         }
     }
 

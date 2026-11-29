@@ -6,7 +6,9 @@
 //!
 //! The browser makes shared textures for the canvas as it does for a video of the renderer's
 //! (`snowlark_paint::video`: [`VideoStore::canvas_export`] gives the canvas an id among the
-//! renderer's videos), the WebGL service copies each frame into a free one on the GPU
+//! renderer's videos; where the contexts run in the GPU process, the browser gives the textures to
+//! that process instead, [`VideoExport::pool_for_gpu_process`], and the renderer names them by that
+//! id and the pool's generation), the WebGL service copies each frame into a free one on the GPU
 //! ([`Backend::present_shared`]), and the canvas paints as that video's item
 //! ([`snowlark_paint::Item::Video`], transparent): the compositor draws its newest frame over the
 //! tiles, and neither a readback nor a repaint of the canvas's tiles happens per frame. A canvas the
@@ -121,16 +123,28 @@ impl Engine {
                 }
             }
         };
-        let opened = export.pool(video, w, hh).and_then(|pool| {
+        // (contexts in the GPU process: the browser gives the textures to it, and they are named)
+        let by_name = self.gl_backend().is_some_and(|b| b.shares_by_name());
+        let pool = if by_name {
+            export
+                .pool_for_gpu_process(video, w, hh)
+                .map(|generation| (generation, Vec::new(), Some((video.0, generation))))
+        } else {
+            export
+                .pool(video, w, hh)
+                .map(|pool| (pool.generation, pool.handles, None))
+        };
+        let opened = pool.and_then(|(generation, handles, named)| {
             let targets = SharedTargets {
                 width: w,
                 height: hh,
-                handles: pool.handles,
+                handles,
+                named,
             };
             let ok = self
                 .gl_backend()
                 .is_some_and(|mut b| b.share_into(id, Some(targets)));
-            ok.then_some(pool.generation)
+            ok.then_some(generation)
         });
         match opened {
             Some(generation) => {

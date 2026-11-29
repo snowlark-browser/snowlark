@@ -21,7 +21,7 @@ Design of the multi-process browser, and the state of each milestone. Last revis
 |---|---|---|---|
 | **Browser** | Window, shell, session history, profile, navigation decisions, the security policy tables, the network thread (`snowlark-net`), the storage threads (cookies, Web Storage, IndexedDB, blobs) | None | Exists |
 | **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object today; restricted token planned | On by default |
-| **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, canvas (planned) | Planned: medium | Behind `--gpu-process` |
+| **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, WebGL, canvas (planned) | Planned: medium | WebGL by default; the rest behind `--gpu-process` |
 | **Media**, one per renderer that plays media | Media Foundation: demuxing, decoding, audio | Planned: medium | Not started |
 | Network, storage | Threads in the browser process | n/a | Optional, probably never needed for security |
 
@@ -165,12 +165,13 @@ key, into a free pool texture and names it by index; the compositor takes the ne
 drew before. Holding the key around `CopyFrameToVideoSurface` itself makes the call fail. Measured in P0:
 1080p60 for ten minutes with no torn or lost frame.
 
-**WebGL.** On Linux a renderer's contexts run in the GPU process: the page's WebGL client encodes its calls as
-before, and they cross a link (a pipe and a ring each way, made by the browser at the renderer's request) to a
-thread of the GPU process that runs them on its WebGL thread; queries wait for their answer and the drawing buffer
-is read back to the renderer (`docs/webgl.md`). What comes on a link is checked there; a link that breaks its
-rules ends, and the GPU process names it to the browser, which ends that renderer. Windows renderers keep theirs in process until the drawing buffer
-becomes a texture the GPU process's compositor samples.
+**WebGL.** A renderer's contexts run in the GPU process: the page's WebGL client encodes its calls as before, and
+they cross a link (a pipe and a ring each way, made by the browser at the renderer's request) to a thread of the GPU
+process that runs them on its WebGL thread; queries wait for their answer (`docs/webgl.md`). On Linux the drawing
+buffer is read back to the renderer. On Windows a WebGL 2.0 canvas presents into shared textures the compositor's
+device makes, which the browser gives to the GPU process for that renderer's link rather than to the renderer; the
+renderer names them by id. What comes on a link is checked there; a link that breaks its rules ends, and the GPU
+process names it to the browser, which ends that renderer.
 
 **Canvas.** A sandboxed renderer has no D3D device, so canvas falls back to the software backend (tiny-skia) there;
 the planned end state remotes the device-space draw calls into the GPU process, which would also remove the per-frame
@@ -189,7 +190,10 @@ The plan follows the published design of Chromium's Windows sandbox. In order:
    Not started.
 4. Alternate desktop; control-flow guard and CET in Rust (a few percent at most; measure Speedometer).
 5. win32k lockdown. `snowlark-paint::window` links user32, so either delay-load it or build a second renderer
-   executable without the window code; DirectWrite and the imaging components may also touch gdi32.
+   executable without the window code; DirectWrite and the imaging components may also touch gdi32. A Direct3D
+   device needs the kernel's graphics calls, which the lockdown refuses, so a renderer must open none: WebGL runs in
+   the GPU process (done, M7); left are the 2D canvas device each renderer opens at its start (G6: canvas remoted)
+   and the device its media players decode and copy frames on (the media process, or decoding in the GPU process).
 6. AppContainer or LPAC, only if the earlier steps leave a reason.
 
 Open questions that a sandbox prototype must settle: whether DirectWrite's shared factory and system font collection
@@ -318,7 +322,7 @@ implementations, which are today's code behind the traits. Consequences:
 | M4 | Renderer process per tab, job object | Done; default since 2026-11-10 |
 | M5 | Browser-owned navigation, process per site, site lock, opaque response blocking, evil-renderer suite | Done 2026-11-11 |
 | C1 | Cross-origin `Window` and `Location` in process, with V8 access checks | Done 2026-11-06 |
-| M7 | GPU process | Stages G1 to G5 done behind `--gpu-process`; G6 (canvas) not started; not yet the default |
+| M7 | GPU process | Stages G1 to G5 done behind `--gpu-process`; G6 (canvas) not started; compositing in it not yet the default (it runs the renderers' WebGL by default) |
 | M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Not started (the job object and free mitigations from M4 are on) |
 | M8 | win32k lockdown, stricter mitigations | Not started |
 | M9 | Out-of-process iframes, then auxiliary contexts and COOP/COEP | Not started; the in-process groundwork (auxiliary browsing contexts, access checks) is done |
@@ -395,7 +399,13 @@ Staged, each stage verified with the browser working and single-process mode unc
   once, locks itself down with the renderers' system call filter (Chromium's GPU sandbox brokers the driver's
   later file opens instead; there is no broker here, so Mesa keeps no shader cache on disk in it). A link that
   breaks its rules ends its renderer; contexts lost with a GPU process are restored when the page asks for it.
-  Windows: not started (the same link; then the drawing buffer as a texture the compositor samples).
+  Windows: the same link, by default with renderer processes (`SNOWLARK_GPU_PROCESS=0` keeps WebGL in the
+  renderers); without `--gpu-process` the GPU process runs only WebGL and the window composites in the browser.
+  A WebGL 2.0 canvas presents into the browser's shared textures from the GPU process, as it did from the renderer.
+  Measured in the window (cold start, three runs each): a WebGL page's renderer 105-107 MB private against 141-145 MB
+  with its own ANGLE device, the same as a page without WebGL; `getContext` 1 ms against 20 ms and the first frame
+  13 ms against 32 ms after navigation (the GPU process opened WebGL's device at its start); the GPU process itself
+  73-74 MB private while idle, 107-108 MB with a context. What the win32k lockdown still needs: §7, item 5.
 - **G6** canvas remoted: not started. Exit tests: canvas WPT areas equal on and off, the Speedometer canvas suites at
   or above today's, a canvas page surviving a GPU kill through the context-loss steps.
 

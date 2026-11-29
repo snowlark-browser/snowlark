@@ -162,6 +162,60 @@ pub enum UserSelect {
     All,
 }
 
+/// Snowlark patch: the values of `caret-shape`.
+///
+/// https://drafts.csswg.org/css-ui-4/#caret-shape
+#[allow(missing_docs)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromPrimitive,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(u8)]
+pub enum CaretShape {
+    Auto,
+    Bar,
+    Block,
+    Underscore,
+}
+
+/// Snowlark patch: the values of `caret-animation`.
+///
+/// https://drafts.csswg.org/css-ui-4/#caret-animation
+#[allow(missing_docs)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    FromPrimitive,
+    MallocSizeOf,
+    Parse,
+    PartialEq,
+    SpecifiedValueInfo,
+    ToComputedValue,
+    ToCss,
+    ToResolvedValue,
+    ToShmem,
+    ToTyped,
+)]
+#[repr(u8)]
+pub enum CaretAnimation {
+    Auto,
+    Manual,
+}
+
 /// The keywords allowed in the Cursor property.
 ///
 /// https://drafts.csswg.org/css-ui-4/#propdef-cursor
@@ -200,9 +254,9 @@ pub enum CursorKind {
     Move,
     NoDrop,
     NotAllowed,
-    #[parse(aliases = "-moz-grab")]
+    #[parse(aliases = "-moz-grab,-webkit-grab")]
     Grab,
-    #[parse(aliases = "-moz-grabbing")]
+    #[parse(aliases = "-moz-grabbing,-webkit-grabbing")]
     Grabbing,
     EResize,
     NResize,
@@ -219,9 +273,9 @@ pub enum CursorKind {
     ColResize,
     RowResize,
     AllScroll,
-    #[parse(aliases = "-moz-zoom-in")]
+    #[parse(aliases = "-moz-zoom-in,-webkit-zoom-in")]
     ZoomIn,
-    #[parse(aliases = "-moz-zoom-out")]
+    #[parse(aliases = "-moz-zoom-out,-webkit-zoom-out")]
     ZoomOut,
     Auto,
 }

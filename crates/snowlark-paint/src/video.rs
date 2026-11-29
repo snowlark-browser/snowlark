@@ -95,6 +95,12 @@ pub trait VideoExport: Send + Sync {
     /// New shared textures for `width` × `height` frames of video `id` (the previous ones are let
     /// go). `None` when the browser refuses.
     fn pool(&self, id: VideoId, width: u32, height: u32) -> Option<PoolHandles>;
+    /// [`VideoExport::pool`] for a canvas `id` whose WebGL contexts run in the GPU process: the
+    /// browser gives the textures to that process (for this renderer's link to it) instead of to
+    /// this one. The pool's generation, or `None` when the browser refuses.
+    fn pool_for_gpu_process(&self, _id: VideoId, _width: u32, _height: u32) -> Option<u32> {
+        None
+    }
     /// Video `id` has a new frame to show, in texture `index` of pool `generation`.
     fn frame(&self, id: VideoId, generation: u32, index: u32);
     /// Video `id`, which had a pool, is gone.

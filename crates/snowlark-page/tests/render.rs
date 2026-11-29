@@ -100,6 +100,74 @@ fn highlight_pseudo_elements_inherit_from_the_parent_highlight() {
     );
 }
 
+/// The caret rectangles of the page's display list in `color`, with whether each comes before the
+/// first text item (painted behind the text).
+fn caret_rects(page: &mut Page, color: snowlark_paint::Color) -> Vec<(snowlark_paint::Rect, bool)> {
+    page.update_the_rendering();
+    let list = page
+        .engine()
+        .paint(snowlark_paint::Point::ZERO, 1.0)
+        .unwrap();
+    let mut text_seen = false;
+    let mut out = Vec::new();
+    for i in &list.items {
+        match i {
+            snowlark_paint::Item::Text(_) => text_seen = true,
+            snowlark_paint::Item::FillRect { rect, color: c, .. } if *c == color => {
+                out.push((*rect, !text_seen))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// CSS UI 4 §5.2: an editing host's caret is painted in `caret-color`, and `caret-shape` draws a
+/// bar, a block behind the next character (as wide as it, as tall as the text) or an underscore
+/// under it; an empty host's caret is 1ch wide for a block, one line tall.
+#[test]
+fn an_editing_hosts_caret_takes_caret_color_and_caret_shape() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>div { font: 20px/30px monospace; caret-color: rgb(0, 255, 0) }
+         </style><div id=d contenteditable>abc</div><div id=e contenteditable></div>",
+    );
+    let lime = snowlark_paint::Color::rgb(0, 255, 0);
+    let w = eval(
+        &mut page,
+        "const r = document.createRange(); r.setStart(d.firstChild, 0); r.setEnd(d.firstChild, 1);
+         d.focus(); getSelection().collapse(d.firstChild, 0); String(r.getBoundingClientRect().width)",
+    )
+    .parse::<f32>()
+    .unwrap();
+    let bar = caret_rects(&mut page, lime);
+    assert_eq!(bar.len(), 1, "{bar:?}");
+    assert!(bar[0].0.width <= 2.0 && !bar[0].1, "{bar:?}");
+    eval(&mut page, "d.style.caretShape = 'block'; 'ok'");
+    let block = caret_rects(&mut page, lime);
+    assert_eq!(block.len(), 1, "{block:?}");
+    assert!((block[0].0.width - w).abs() < 0.5, "{block:?} {w}");
+    assert!(
+        block[0].0.height > 15.0 && block[0].0.height < 30.0,
+        "{block:?}"
+    );
+    assert!(block[0].1, "a block goes behind the text");
+    eval(&mut page, "d.style.caretShape = 'underscore'; 'ok'");
+    let under = caret_rects(&mut page, lime);
+    assert!(
+        under.len() == 1 && (under[0].0.width - w).abs() < 0.5 && under[0].0.height <= 2.0,
+        "{under:?}"
+    );
+    // The empty host: a block 1ch wide and a line tall.
+    eval(&mut page, "e.style.caretShape = 'block'; e.focus(); 'ok'");
+    let empty = caret_rects(&mut page, lime);
+    assert!(
+        empty.len() == 1 && (empty[0].0.width - w).abs() < 0.5 && empty[0].0.height == 30.0,
+        "{empty:?}"
+    );
+}
+
 #[test]
 fn script_changes_to_controls_show_at_the_next_rendering_update() {
     let net = NetThread::start(NetConfig::default()).unwrap();

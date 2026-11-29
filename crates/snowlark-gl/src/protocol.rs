@@ -396,10 +396,14 @@ pub struct SharedTargets {
     pub width: u32,
     pub height: u32,
     pub handles: Vec<std::os::windows::io::OwnedHandle>,
+    /// For a backend whose contexts run in another process ([`Backend::shares_by_name`]), which
+    /// the browser gave the textures to instead of this one: their name there, the canvas's id
+    /// among this process's videos and the pool's generation (`handles` is empty then).
+    pub named: Option<(u32, u32)>,
 }
 
 /// What [`Backend::present_shared`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SharedPresent {
     /// The drawing buffer is in target `index` (rows bottom to top, as OpenGL stores them; its
     /// alpha as the page wrote it, premultiplied), given up with key 1.
@@ -437,6 +441,13 @@ pub trait Backend {
     /// drawing buffer lets them go.
     #[cfg(windows)]
     fn share_into(&mut self, _id: ContextId, _targets: Option<SharedTargets>) -> bool {
+        false
+    }
+    /// Whether the contexts run in another process, which the browser gives the shared textures
+    /// to: [`Backend::share_into`] then takes them by name ([`SharedTargets::named`]), not by
+    /// handle.
+    #[cfg(windows)]
+    fn shares_by_name(&self) -> bool {
         false
     }
     /// [`Backend::present`] into a free texture of [`Backend::share_into`]'s, with no readback:

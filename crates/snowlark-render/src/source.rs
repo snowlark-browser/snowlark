@@ -963,15 +963,16 @@ impl StyleSource for DocumentStyles<'_> {
         })
     }
 
+    /// A `progress` or `meter` element whose used appearance is `none` (`appearance: none`, or a
+    /// border or background from the page, CSS UI 4 §6.2.1) is drawn by its internal tree.
     fn has_form_parts(&self, element: NodeId) -> bool {
-        use style::values::specified::box_::Appearance;
+        use snowlark_layout::style::ControlKind;
         let dom = self.dom;
         (dom.is_html_element_named(element, &local_name!("progress"))
             || dom.is_html_element_named(element, &local_name!("meter")))
-            && self
-                .data
-                .styles(element)
-                .is_some_and(|s| s.get_box().appearance == Appearance::None)
+            && self.data.styles(element).is_some_and(|s| {
+                !crate::controls::used_appearance(&ControlKind::Progress { fraction: None }, s).0
+            })
     }
 
     /// HTML 15.5.14-15: the internal tree of a `progress` or `meter` element, an inner part holding

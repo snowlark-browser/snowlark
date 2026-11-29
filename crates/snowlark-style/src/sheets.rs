@@ -402,6 +402,9 @@ pub struct FontFace {
     pub stretch: String,
     pub unicode_range: String,
     pub display: String,
+    /// `font-variation-settings` (CSS Fonts 4 §4.8): the axes a variable face is set to before the
+    /// property's settings apply, in order.
+    pub variation_settings: Vec<([u8; 4], f32)>,
 }
 
 /// One entry of an `@font-face` `src` list.
@@ -590,6 +593,15 @@ fn face_of(d: &style::font_face::Descriptors) -> Option<FontFace> {
             })
             .unwrap_or_default(),
         display: css_of(&d.font_display),
+        variation_settings: d
+            .font_variation_settings
+            .as_ref()
+            .map(|s| {
+                s.0.iter()
+                    .filter_map(|v| Some((v.tag.0.to_be_bytes(), v.value.get()?)))
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

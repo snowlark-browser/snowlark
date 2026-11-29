@@ -127,6 +127,7 @@ fn list(engine: &TextEngine, family: &str) -> FontListId {
             weight: 400,
             style: FontStyle::Normal,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .unwrap()
 }

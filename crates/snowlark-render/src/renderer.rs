@@ -1965,7 +1965,7 @@ impl Renderer {
                             &f.face.stretch,
                         ));
                         let family = f.face.family.clone();
-                        Self::rebuild_fonts(&self.fonts, doc);
+                        Self::rebuild_fonts(&self.text, &self.fonts, doc);
                         doc.env = Arc::new(StyleEnv {
                             fonts: self.fonts.read().unwrap().clone(),
                             images: self.image_table.clone(),
@@ -2090,7 +2090,7 @@ impl Renderer {
                 }
             }
             doc.face_order = order;
-            Self::rebuild_fonts(fonts, doc);
+            Self::rebuild_fonts(text, fonts, doc);
             if changed {
                 // Shaping depends on the faces (and their order): measure again.
                 doc.engine.sheets_changed();
@@ -2103,12 +2103,20 @@ impl Renderer {
     }
 
     /// Registers the loaded active faces with the font table in cascade order.
-    fn rebuild_fonts(fonts: &RwLock<FontAliases>, doc: &Doc) {
+    fn rebuild_fonts(text: &TextEngine, fonts: &RwLock<FontAliases>, doc: &Doc) {
         let mut table = FontAliases::default();
         for (position, &i) in doc.face_order.iter().enumerate() {
             let f = &doc.faces[i];
             let family = table.family_mut(&f.face.family);
             if let Some(web) = &f.web {
+                // (what the face's axes are clamped to and set to, CSS Fonts 4 §7.2)
+                let settings: smallvec::SmallVec<[snowlark_paint::FontVariation; 4]> = f
+                    .face
+                    .variation_settings
+                    .iter()
+                    .map(|(tag, value)| snowlark_paint::FontVariation::new(tag, *value))
+                    .collect();
+                text.set_web_face_descriptors(&web.internal, web.ranges, &settings);
                 family.faces.push(WebFace {
                     order: position,
                     ..web.clone()
@@ -4674,8 +4682,11 @@ impl Renderer {
                     }
                 });
                 snowlark_layout::paint_part(root, &self.text, &options, cull, &mut builder);
-                if let Some(b) = doc.selection.as_ref().and_then(|s| s.caret_box) {
-                    builder.fill_rect(b, snowlark_paint::Color::BLACK);
+                if let Some((b, el)) = doc.selection.as_ref().and_then(|s| s.caret_box) {
+                    if let Some(s) = self.element_style(el) {
+                        let (rect, color) = snowlark_layout::empty_caret(&self.text, &s, b);
+                        builder.fill_rect(rect, color);
+                    }
                 }
             }
         }
@@ -5750,7 +5761,7 @@ impl Renderer {
         if in_use {
             doc.face_order.push(id);
         }
-        Self::rebuild_fonts(&self.fonts, doc);
+        Self::rebuild_fonts(&self.text, &self.fonts, doc);
         doc.engine.sheets_changed();
         doc.needs_restyle = true;
         doc.env = Arc::new(StyleEnv {
@@ -5775,12 +5786,13 @@ impl Renderer {
         f.face.stretch = face.stretch;
         f.face.unicode_range = face.unicode_range;
         f.face.display = face.display;
+        f.face.variation_settings = face.variation_settings;
         if let Some(web) = &mut f.web {
             let internal = std::mem::take(&mut web.internal);
             *web = WebFace::described(internal, &f.face.weight, &f.face.style, &f.face.stretch);
         }
         let in_use = f.in_use;
-        Self::rebuild_fonts(&self.fonts, doc);
+        Self::rebuild_fonts(&self.text, &self.fonts, doc);
         if in_use {
             doc.engine.sheets_changed();
             doc.needs_restyle = true;

@@ -738,25 +738,23 @@ impl<'a, S: Style> Cx<'a, S> {
 /// buttons, color wells) that keeps it: its `appearance` is not `none` and the page sets none of its border or
 /// background properties, nor, on a field, a box shadow (CSS UI 4 §6.2.1, devolvable widgets). The
 /// UA style sheet gives such controls a 2px inset (fields) or outset (buttons) border, which only
-/// shows once the page restyles the frame.
+/// shows once the page restyles the frame. A form control's own `Control::frame` says it.
 fn themed_frame<S: Style>(b: &LayoutBox<S>) -> bool {
     let s = &b.style;
-    if s.author_border_background() {
-        return false;
-    }
     match &b.data {
         BoxData::Replaced(content) => content.control.as_deref().is_some_and(|c| {
-            c.native
-                && match c.kind {
+            c.frame
+                && matches!(
+                    c.kind,
                     ControlKind::TextField { .. }
-                    | ControlKind::DateTime { .. }
-                    | ControlKind::TextArea { .. }
-                    | ControlKind::Select { .. } => s.box_shadow_count() == 0,
-                    ControlKind::Button { .. } | ControlKind::Color(_) => true,
-                    _ => false,
-                }
+                        | ControlKind::DateTime { .. }
+                        | ControlKind::TextArea { .. }
+                        | ControlKind::Select { .. }
+                        | ControlKind::Button { .. }
+                        | ControlKind::Color(_)
+                )
         }),
-        _ => b.has(flags::BUTTON) && s.native_appearance(),
+        _ => b.has(flags::BUTTON) && s.native_appearance() && !s.author_border_background(),
     }
 }
 

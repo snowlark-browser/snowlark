@@ -500,6 +500,7 @@ fn control(kind: ControlKind, native: bool) -> ReplacedContent {
             editing: None,
             kind,
             native,
+            frame: native,
             disabled: false,
             readonly: false,
             placeholder_color: Color::rgb(0x75, 0x75, 0x75),

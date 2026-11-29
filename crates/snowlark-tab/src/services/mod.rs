@@ -373,7 +373,7 @@ impl ServiceHost {
                 Up::Video(m) => self.video.serve(m, replier),
                 Up::Cdm(m) => self.cdm.serve(m, replier),
                 Up::ServiceWorker(m) => self.service_workers.serve(m, replier),
-                Up::WebGl(m) => self.webgl.serve(m, replier),
+                Up::WebGl(m) => self.webgl.serve(m, replier, &self.video),
                 Up::Tab(m) => tab(m, replier),
             };
             if let Err(e) = served {

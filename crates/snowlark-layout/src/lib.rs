@@ -67,7 +67,7 @@ pub use fragment::{
 };
 pub use incremental::{BoxDamage, ElementChange, TreeChanges, UpdateStats};
 pub use layout::LayoutStats;
-pub use paint::{HitTestResult, SelectedText, TextSelection};
+pub use paint::{empty_caret, HitTestResult, SelectedText, TextSelection};
 pub use style::{Style, StyleSource};
 pub use testing::{TestDocument, TestStyle, TestStyles};
 

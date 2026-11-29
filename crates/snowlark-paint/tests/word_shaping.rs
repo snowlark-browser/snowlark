@@ -56,6 +56,7 @@ fn word_shaped_text_draws_the_pixels_of_whole_runs() {
                 weight: 400,
                 style: FontStyle::Normal,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             })
             .unwrap();
         let options = ShapeOptions {

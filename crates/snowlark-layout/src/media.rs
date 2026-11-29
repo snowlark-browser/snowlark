@@ -162,6 +162,7 @@ fn shape_in(
             weight: 400,
             style: FontStyle::Normal,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .ok()?;
     let mut out = ShapedText::default();

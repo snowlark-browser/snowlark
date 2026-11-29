@@ -194,6 +194,7 @@ fn text_on_transparent_targets_is_grayscale() {
             weight: 400,
             style: FontStyle::Normal,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .unwrap();
     let mut shaped = ShapedText::default();
@@ -740,6 +741,7 @@ fn text_inside_layers_is_drawn() {
             weight: 400,
             style: FontStyle::Normal,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .unwrap();
     let mut shaped = ShapedText::default();

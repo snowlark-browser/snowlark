@@ -530,6 +530,47 @@ fn form_controls_render_with_the_native_look() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// CSS UI 4 §6.2.1: a devolvable widget whose border or background the page styles has the used
+/// appearance `none` (a meter and a progress bar are drawn by their parts, as with
+/// `appearance: none`), except a drop-down `select`, which becomes `menulist-button`: its arrow
+/// stays, in its CSS box, as `appearance: menulist-button` draws it. A color well keeps its swatch
+/// under any appearance.
+#[test]
+fn widgets_styled_by_the_page_fall_back_to_their_primitive_appearance() {
+    let dir = fixture_dir("widget-fallback");
+    let html = "<!DOCTYPE html><style>
+          body { margin: 0 }
+          meter, progress { display: block; width: 200px; height: 20px; margin: 0 }
+          .bg { background-color: rgb(0, 0, 255) }
+          select { position: absolute; left: 0; width: 100px; height: 30px; margin: 0;
+                   border: 1px solid rgb(0, 0, 0) }
+          input { position: absolute; left: 220px; width: 50px; height: 30px; margin: 0;
+                  appearance: none; border: none; background: white; padding: 0 }
+        </style>
+        <meter value=0.5 class=bg></meter>
+        <progress value=0.5 class=bg></progress>
+        <select style='top: 50px; appearance: menulist-button'><option>a</option></select>
+        <input type=color value=#ff0000 style='top: 0'>";
+    write(&dir, "page.html", html.as_bytes());
+    let url = Url::from_file_path(dir.join("page.html")).unwrap();
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = renderer(&net, 300.0, 120.0);
+    r.load_html(html.as_bytes(), &url, None);
+    r.render_until_settled(Duration::from_secs(10));
+    let viewport = Size::new(300.0, 120.0);
+    r.layout(viewport).unwrap();
+    let px = r.rasterize(viewport, Point::ZERO, 1.0).unwrap();
+    // The meter's own background shows above its bar part (the native look has none), and the
+    // progress bar's value part is no native accent fill.
+    assert_eq!(px.pixel(100, 1), Color::rgb(0, 0, 255));
+    assert_ne!(px.pixel(50, 30), Color::rgb(0x00, 0x75, 0xff));
+    // The menulist-button select: its CSS border's square corner, no native rounded frame.
+    assert_eq!(px.pixel(0, 50), Color::rgb(0, 0, 0));
+    // The color well without appearance: the swatch (a gray frame around the color).
+    assert_eq!(px.pixel(245, 15), Color::rgb(255, 0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// HTML 15.5.14-15, CSS UI 4 §6.2: with `appearance: none`, a `progress` or `meter` element is
 /// drawn by its parts, which pages style through `::-webkit-progress-value` and the others: the
 /// bar fills the element, the value part takes the position's share of it, and it follows the
@@ -539,8 +580,8 @@ fn progress_and_meter_without_native_appearance_draw_their_parts() {
     let dir = fixture_dir("progress-parts");
     let html = "<!DOCTYPE html><style>
           body { margin: 0 }
-          progress, meter { appearance: none; display: block; width: 200px; height: 20px;
-                            border: none; background: blue }
+          progress, meter { appearance: none; display: block; width: 200px; height: 20px }
+          progress:not(#n), meter { border: none; background: blue }
           #p::-webkit-progress-value { background: rgb(255, 0, 0) }
         </style>
         <progress id=p value=50 max=100>fallback text</progress>

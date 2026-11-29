@@ -216,7 +216,10 @@ break-after
 break-before
 break-inside
 caption-side
+caret
+caret-animation
 caret-color
+caret-shape
 clear
 clip
 clip-path

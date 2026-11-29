@@ -138,6 +138,7 @@ fn render(png: &Path, runs: usize) -> Result<(), String> {
             weight: 400,
             style: snowlark_paint::FontStyle::Normal,
             stretch: snowlark_paint::FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .map_err(e)?;
     let mut shaped = ShapedText::default();

@@ -110,6 +110,7 @@ fn bold_font(text: &TextEngine, s: &impl Style) -> Option<FontInfo> {
             weight: 700,
             style: s.font_style(),
             stretch: s.font_stretch(),
+            variation: Default::default(),
         })
         .ok()?;
     let primary = text.primary_font(list);
@@ -817,11 +818,6 @@ pub(crate) fn paint<S: Style>(
                     dim(accent, off),
                 );
             }
-            ControlKind::Color(color) => {
-                let swatch = content.inflate(-2.0, -4.0);
-                out.fill_rect(swatch, dim(Color::rgb(0x77, 0x77, 0x77), off));
-                out.fill_rect(swatch.inflate(-1.0, -1.0), dim(*color, off));
-            }
             ControlKind::Select {
                 list_rows: None, ..
             } => {
@@ -929,6 +925,13 @@ pub(crate) fn paint<S: Style>(
             }
             _ => {}
         }
+    }
+    // A color well's swatch, for any appearance: it is a part inside the control
+    // (`::-webkit-color-swatch` in its wrapper's 4px by 2px padding), not the native look.
+    if let ControlKind::Color(color) = &c.kind {
+        let swatch = content.inflate(-2.0, -4.0);
+        out.fill_rect(swatch, dim(Color::rgb(0x77, 0x77, 0x77), off));
+        out.fill_rect(swatch.inflate(-1.0, -1.0), dim(*color, off));
     }
     // A file input's button (painted for any appearance, as `::file-selector-button` is styled).
     if let Some(b) = layout.and_then(|l| l.button) {
@@ -1061,7 +1064,7 @@ fn paint_selection<S: Style>(
             let x = x_at(t, range, *origin, e.caret);
             out.fill_rect(
                 Rect::new(x + at.x, origin.y - above + at.y, 1.0, above + below),
-                s.color(),
+                s.caret_color().unwrap_or(s.color()),
             );
         }
     }

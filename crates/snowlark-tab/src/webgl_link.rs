@@ -85,6 +85,26 @@ pub enum Request {
     Submit(Vec<(ContextId, Command)>),
     Query(ContextId, Query),
     Present(ContextId),
+    /// The context's frames go into the shared textures the browser gave the GPU process for this
+    /// link (`Backend::share_into`; `None`: no longer). Answered with [`Answer::Shared`].
+    ShareInto {
+        id: ContextId,
+        pool: Option<SharedPool>,
+    },
+    /// `Backend::present_shared`: answered with [`Answer::Presented`].
+    PresentShared(ContextId),
+    /// `Backend::read_presented`: answered with [`Answer::Readback`].
+    ReadPresented(ContextId),
+}
+
+/// Shared textures the browser gave the GPU process for a link's canvas: the canvas's id among the
+/// renderer's videos, the pool's generation, and the size of each texture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPool {
+    pub canvas: u32,
+    pub generation: u32,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Request {
@@ -92,7 +112,12 @@ impl Request {
     fn asks(&self) -> bool {
         matches!(
             self,
-            Request::Create { .. } | Request::Query(..) | Request::Present(_)
+            Request::Create { .. }
+                | Request::Query(..)
+                | Request::Present(_)
+                | Request::ShareInto { .. }
+                | Request::PresentShared(_)
+                | Request::ReadPresented(_)
         )
     }
 }
@@ -102,7 +127,16 @@ pub enum Answer {
     Created(Result<Created, String>),
     Reply(Reply),
     Readback(Option<Readback>),
+    Shared(bool),
+    Presented(gl::SharedPresent),
 }
+
+/// The shared textures' handles in the GPU process (`std::os::windows::io::OwnedHandle` on
+/// Windows; a canvas's frames reach the compositor through them only there).
+#[cfg(windows)]
+pub type TextureHandle = std::os::windows::io::OwnedHandle;
+#[cfg(unix)]
+pub type TextureHandle = std::os::fd::OwnedFd;
 
 impl Validate for GlUp {
     fn validate(self, _policy: &ProcessPolicy) -> Result<GlUp, BadMessage> {
@@ -351,6 +385,57 @@ impl Backend for RemoteGl {
         }
     }
 
+    #[cfg(windows)]
+    fn share_into(&mut self, id: ContextId, targets: Option<gl::SharedTargets>) -> bool {
+        let Some(&g) = self.ids.get(&id) else {
+            return false;
+        };
+        let pool = match targets {
+            None => None,
+            Some(gl::SharedTargets {
+                width,
+                height,
+                named: Some((canvas, generation)),
+                ..
+            }) => Some(SharedPool {
+                canvas,
+                generation,
+                width,
+                height,
+            }),
+            // (handles of this process cannot cross: the browser gives the GPU process its own)
+            Some(_) => return false,
+        };
+        let shared = pool.is_some();
+        match self.link.ask(&Request::ShareInto { id: g, pool }) {
+            Some(Answer::Shared(ok)) => ok && shared,
+            _ => false,
+        }
+    }
+
+    #[cfg(windows)]
+    fn shares_by_name(&self) -> bool {
+        true
+    }
+
+    fn present_shared(&mut self, id: ContextId) -> gl::SharedPresent {
+        let Some(&g) = self.ids.get(&id) else {
+            return gl::SharedPresent::Unavailable;
+        };
+        match self.link.ask(&Request::PresentShared(g)) {
+            Some(Answer::Presented(p)) => p,
+            _ => gl::SharedPresent::Unavailable,
+        }
+    }
+
+    fn read_presented(&mut self, id: ContextId) -> Option<Readback> {
+        let &g = self.ids.get(&id)?;
+        match self.link.ask(&Request::ReadPresented(g))? {
+            Answer::Readback(rb) => rb,
+            _ => None,
+        }
+    }
+
     fn lost(&mut self) -> bool {
         // (the GPU process ended: the contexts on its link are gone, until a new one links again)
         !self.ids.is_empty() && self.link.link.is_closed()
@@ -456,9 +541,12 @@ impl Served {
 
 /// Serves a renderer's link in the GPU process until it ends: each request runs on a backend
 /// `make` makes at the first context (the process's WebGL thread), each asking one is answered. A
-/// request that breaks the protocol ends the link, and `refused` is told why.
+/// request that breaks the protocol ends the link, and `refused` is told why. `pools` takes the
+/// shared textures the browser gave this process for the link's canvas `canvas`, pool `generation`
+/// (`None`: it gave none such).
 pub fn serve(
     link: GlServer,
+    pools: impl Fn(u32, u32) -> Option<Vec<TextureHandle>>,
     make: impl Fn() -> Result<Box<dyn Backend>, String>,
     refused: impl Fn(&str),
 ) {
@@ -514,7 +602,7 @@ pub fn serve(
         }
         let answer = match served.refuse(&request) {
             Some(a) => Some(a),
-            None => run(request, &mut backend, &mut served, &make),
+            None => run(request, &mut backend, &mut served, &make, &pools),
         };
         if let Some(answer) = answer {
             let sent = wire::to_bytes(&answer)
@@ -534,6 +622,7 @@ fn run(
     backend: &mut Option<Box<dyn Backend>>,
     served: &mut Served,
     make: &impl Fn() -> Result<Box<dyn Backend>, String>,
+    pools: &impl Fn(u32, u32) -> Option<Vec<TextureHandle>>,
 ) -> Option<Answer> {
     if backend.is_none() {
         if let Request::Create { .. } = request {
@@ -547,7 +636,9 @@ fn run(
         // (no context was ever made: nothing to run it on)
         return match request {
             Request::Query(..) => Some(Answer::Reply(Reply::None)),
-            Request::Present(_) => Some(Answer::Readback(None)),
+            Request::Present(_) | Request::ReadPresented(_) => Some(Answer::Readback(None)),
+            Request::ShareInto { .. } => Some(Answer::Shared(false)),
+            Request::PresentShared(_) => Some(Answer::Presented(gl::SharedPresent::Unavailable)),
             _ => None,
         };
     };
@@ -583,7 +674,53 @@ fn run(
         }
         Request::Query(id, q) => Some(Answer::Reply(b.query(id, &q))),
         Request::Present(id) => Some(Answer::Readback(b.present(id))),
+        Request::ShareInto { id, pool } => {
+            Some(Answer::Shared(share_into(&mut **b, id, pool, pools)))
+        }
+        Request::PresentShared(id) => Some(Answer::Presented(b.present_shared(id))),
+        Request::ReadPresented(id) => Some(Answer::Readback(b.read_presented(id))),
     }
+}
+
+/// [`Request::ShareInto`]: the textures the browser gave for `pool`, opened for context `id`.
+/// False when it gave none such (or not to this link), or they cannot take the context's frames.
+#[cfg(windows)]
+fn share_into(
+    b: &mut dyn Backend,
+    id: ContextId,
+    pool: Option<SharedPool>,
+    pools: &impl Fn(u32, u32) -> Option<Vec<TextureHandle>>,
+) -> bool {
+    let Some(p) = pool else {
+        b.share_into(id, None);
+        return true;
+    };
+    if p.width > MAX_SIDE || p.height > MAX_SIDE {
+        return false;
+    }
+    let Some(handles) = pools(p.canvas, p.generation) else {
+        return false;
+    };
+    b.share_into(
+        id,
+        Some(gl::SharedTargets {
+            width: p.width,
+            height: p.height,
+            handles,
+            named: None,
+        }),
+    )
+}
+
+/// (only Windows' compositor draws a canvas's shared textures)
+#[cfg(not(windows))]
+fn share_into(
+    _: &mut dyn Backend,
+    _: ContextId,
+    _: Option<SharedPool>,
+    _: &impl Fn(u32, u32) -> Option<Vec<TextureHandle>>,
+) -> bool {
+    false
 }
 
 #[cfg(test)]

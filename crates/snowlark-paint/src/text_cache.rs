@@ -791,6 +791,7 @@ mod tests {
             weight,
             style,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .unwrap()
     }

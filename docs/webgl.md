@@ -29,11 +29,12 @@ recorded first (an object of another context, a deleted object, a wrong typed ar
 
 ## Where the service runs
 
-On Linux, with renderer processes (the window's default), the service runs in the GPU process (`snowlark --type=gpu`,
-which there runs nothing else) and a renderer holds no graphics device; on Windows, in the single-process model and
-in the headless modes it runs in the page's own process. `SNOWLARK_WEBGL=gpu-process` puts a headless mode's WebGL
-in a GPU process of its own, so WPT runs that path (`SNOWLARK_GPU_PROCESS=0` keeps a Linux window's WebGL in its
-renderers).
+With renderer processes (the window's default), the service runs in the GPU process (`snowlark --type=gpu`) and a
+renderer holds no graphics device for WebGL. On Linux, and on Windows without `--gpu-process`, that process runs
+nothing else (the window composites in the browser); with `--gpu-process` on Windows the window's compositor runs
+in it too. In the single-process model and in the headless modes the service runs in the page's own process.
+`SNOWLARK_WEBGL=gpu-process` puts a headless mode's WebGL in a GPU process of its own, so WPT runs that path;
+`SNOWLARK_GPU_PROCESS=0` keeps a window's WebGL in its renderers (and starts no GPU process).
 
 Across processes the protocol crosses a link (`snowlark-tab` `webgl_link.rs`; `snowlark_ipc::link`): a pipe
 between the renderer and the GPU process, made by the browser, with a ring of shared memory each way. The renderer
@@ -44,8 +45,9 @@ go through the rings (longer ones stream through them). The GPU process serves e
 driving its WebGL thread, and checks what comes: a section, a request over its cap or one sent as the other kind
 ends the link; a drawing buffer over 16384 px a side or past 1024 contexts on a link is refused as the device
 would. A link that ends (the GPU process ended or was started again) leaves every context on it reset
-(the backend's `lost`, so the page sees `webglcontextlost`), and the next context asks for a new link. The
-drawing buffer is still read back to the renderer each frame it changes.
+(the backend's `lost`, so the page sees `webglcontextlost`), and the next context asks for a new link. On Linux the
+drawing buffer is read back to the renderer each frame it changes; on Windows a canvas that can present into shared
+textures (The drawing buffer, below) does so in the GPU process.
 Within the process, every context runs on one thread, the WebGL thread (`thread.rs`), whatever page or page thread
 made it. ANGLE opens one display per process for each kind of device, and all its contexts share that display's
 Direct3D 11 device and immediate context, which must not be used from several threads at once: contexts driven
@@ -55,9 +57,9 @@ a GPU process's clients do: batches without waiting, queries and `present` waiti
 renumbered process-wide on the way, so each page still numbers its own from 1. The thread is started by the first
 service and lives as long as the process.
 
-Left for the end state (`docs/process-isolation.md`, M7): Windows renderers on the same link (which the win32k
-lockdown needs), the drawing buffer as a texture the GPU process's compositor samples instead of pixels read back
-(the compositor and the contexts are then in one process, so it is an id, not a shared texture). After a GPU
+Left for the end state (`docs/process-isolation.md`, M7): on Linux the drawing buffer as a texture the compositor
+samples instead of pixels read back; on Windows, with the compositor in the GPU process, the drawing buffer as an id
+it samples in that process rather than a shared texture the browser makes. After a GPU
 process restart the contexts are restored when the page asks for it (Context loss, below). Costs of the link: a round trip per query (tens of microseconds; WebGL pages
 query rarely in their frame loop, and the client answers most `getParameter` reads about bindings itself), and a
 copy of each batch through the ring.
@@ -134,6 +136,16 @@ context's own: a canvas that a paint puts where a quad cannot show it (an opacit
 clip, a rotation) leaves the shared textures and shows that frame as its bitmap, read back once, and reads back
 from then on. WebGL 1.0 contexts (OpenGL ES 2.0 in ANGLE's WebGL mode has no blit), contexts without
 premultiplied alpha, `OffscreenCanvas`, the single process model and the headless modes read back.
+
+Where the contexts run in the GPU process, the renderer has no device to open the textures on, and its handles
+could not cross to that process (the renderer may not duplicate handles into another process). It asks the browser
+for the canvas's textures over its WebGL service (`services/webgl.rs` `Up::Pool`): the browser makes them as for a
+video of the renderer's, under the same limits, and gives a copy of each handle to the GPU process for the
+renderer's newest link (`GpuDown::WebGlPool`, a call the GPU process answers once it holds them), not to the
+renderer. The renderer then names them on its link by the canvas's id and the pool's generation
+(`Request::ShareInto`); the GPU process opens only textures given for that link, each pool once, and closes those
+of a link that ends. Presents (`Request::PresentShared`) and the frame named to the browser are as in the
+renderer.
 
 ## Texture uploads
 

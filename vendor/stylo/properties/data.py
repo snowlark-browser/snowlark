@@ -557,6 +557,8 @@ class Longhand(Property):
             return self.predefined_type in {
                 "BackgroundOrigin",
                 # Snowlark patch: the keyword longhands Snowlark adds.
+                "CaretAnimation",
+                "CaretShape",
                 "ColumnWrap",
                 "InterpolateSize",
                 "WebkitBoxAlign",

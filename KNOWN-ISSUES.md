@@ -98,9 +98,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **CSS images.** Open: `object`/`embed` showing an SVG document under `object-fit`, `image-resolution`,
   `object-fit: contain scale-down`, `image()` orientation tags, and `conic-gradient` stops that mix angles and
   percentages inside `calc()`. (ref 69)
-- **Fonts.** Missing: matching on `font-stretch` and `unicode-range` when selecting faces, `font-variation-settings`
-  descriptors, `size-adjust`, metric override descriptors, `font-display` periods, `FontFaceSet` loading events, and
-  lazy loading of faces nothing uses. Request modifiers on a `src` URL are not parsed. (ref 68)
+- **Fonts.** Missing: matching on `font-stretch` and `unicode-range` when selecting faces, `size-adjust`, metric
+  override descriptors, `font-display` periods, `FontFaceSet` loading events, and lazy loading of faces nothing
+  uses. Request modifiers on a `src` URL are not parsed. (ref 68)
 - **Animations.** After a CSS animation's effect is replaced (`animation.effect = ...`), its events and finished
   state still follow the CSS timing, and later changes to its `animation-*` properties still reach it. Script
   animations on pseudo-elements do not reach the cascade. (ref 115, 33)
@@ -136,6 +136,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 
 - **Ideographic baselines.** OpenType `BASE` tables are not read, which affects `text-box-trim` with ideographic edges
   and vertical text metrics. (ref 37)
+- **Variable fonts with `avar` version 2.** Their axes are mapped as `avar` version 1 describes, so text in them is
+  drawn with the wrong shapes away from the default instance. (ref 963)
+- **Web fonts on Linux.** A variable web font is used as its nearest named instance (no `opsz`, in-between weights or
+  `font-variation-settings`), and `font-synthesis` has no effect. (ref 964)
 
 ## DOM and HTML
 

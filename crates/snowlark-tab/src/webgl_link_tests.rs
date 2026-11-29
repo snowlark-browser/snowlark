@@ -123,6 +123,7 @@ impl EstablishLink for Establish {
             servers.lock().unwrap().push(link.clone());
             serve(
                 link,
+                |_, _| None,
                 move || {
                     Ok(Box::new(Recorder {
                         log: log.clone(),

@@ -2368,6 +2368,16 @@ impl Canvas2D {
                 weight: spec.weight,
                 style: spec.style,
                 stretch: FontStretch::NORMAL,
+                // (a canvas font's `font-optical-sizing` is its initial `auto`)
+                variation: snowlark_paint::FontVariationRequest {
+                    slope: match spec.style {
+                        FontStyle::Normal => 0.0,
+                        _ => 14.0,
+                    },
+                    italic: spec.style == FontStyle::Italic,
+                    optical_size: Some(spec.size),
+                    ..Default::default()
+                },
             };
             let list = engine
                 .font_list(&query)

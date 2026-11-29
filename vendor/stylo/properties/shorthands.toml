@@ -547,6 +547,12 @@ sub_properties = ["text-box-trim", "text-box-edge"]
 spec = "https://drafts.csswg.org/css-inline/#text-box-shorthand"
 gecko_pref = "layout.css.text-box.enabled"
 
+# Snowlark patch (SNOWLARK-PATCHES.md 109): CSS UI 4 §5.2.4.
+[caret]
+engine = "servo"
+sub_properties = ["caret-color", "caret-animation", "caret-shape"]
+spec = "https://drafts.csswg.org/css-ui-4/#caret"
+
 [text-emphasis]
 servo_pref = "layout.css.text-emphasis.enabled"
 sub_properties = ["text-emphasis-style", "text-emphasis-color"]

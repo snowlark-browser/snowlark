@@ -366,6 +366,30 @@ fn supports_and_scope() {
     assert_eq!(p.get("#no", "color"), "rgb(0, 0, 0)");
 }
 
+/// CSS UI 4 §5.2: `caret-shape` and `caret-animation` are inherited, and the `caret` shorthand sets
+/// them with `caret-color`; `cursor` takes the legacy `-webkit-grab` family as the standard
+/// keywords; `@supports selector(::-webkit-date-and-time-value)` holds.
+#[test]
+fn caret_properties_and_legacy_ui_names() {
+    let p = Page::new(
+        "<!DOCTYPE html><style>
+           #a { caret: rgb(1, 2, 3) manual block; }
+           #c { cursor: -webkit-grab; }
+           #d { cursor: -webkit-zoom-out; }
+           @supports selector(::-webkit-date-and-time-value) { #d { width: 1px; } }
+         </style>
+         <div id=a><span id=b></span></div><div id=c></div><div id=d></div>",
+    );
+    assert_eq!(p.get("#a", "caret-color"), "rgb(1, 2, 3)");
+    assert_eq!(p.get("#a", "caret-shape"), "block");
+    assert_eq!(p.get("#b", "caret-shape"), "block");
+    assert_eq!(p.get("#b", "caret-animation"), "manual");
+    assert_eq!(p.get("#c", "caret-shape"), "auto");
+    assert_eq!(p.get("#c", "cursor"), "grab");
+    assert_eq!(p.get("#d", "cursor"), "zoom-out");
+    assert_eq!(p.get("#d", "width"), "1px");
+}
+
 struct Imports {
     requests: Mutex<Vec<String>>,
 }

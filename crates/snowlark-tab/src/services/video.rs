@@ -117,6 +117,19 @@ impl VideoExport for RemoteVideo {
         })
     }
 
+    #[cfg(windows)]
+    fn pool_for_gpu_process(&self, id: VideoId, width: u32, height: u32) -> Option<u32> {
+        let generation: Option<u32> = ask(
+            &self.port,
+            &super::Up::WebGl(super::webgl::Up::Pool {
+                id: id.0,
+                width,
+                height,
+            }),
+        )?;
+        generation
+    }
+
     fn frame(&self, id: VideoId, generation: u32, index: u32) {
         // (a browser that is gone ends this process soon)
         let _ = self.port.send(&super::Up::Video(Up::Frame {
@@ -314,6 +327,21 @@ impl VideoHost {
     /// Makes video `id`'s pool and hands its textures to the renderer. `None` (a refusal, not a
     /// broken rule: a page may play many or large videos) past the limits or without a device.
     fn pool(&self, id: u32, width: u32, height: u32) -> Option<PoolReply> {
+        let pool = self.make_pool(id, width, height)?;
+        let mut handles = Vec::with_capacity(pool.handles.len());
+        for h in &pool.handles {
+            handles.push(self.port.duplicate_to_child(h).ok()?);
+        }
+        Some(PoolReply {
+            generation: pool.generation,
+            handles,
+        })
+    }
+
+    /// Makes video (or canvas) `id`'s pool, counted against the renderer's limits, with its
+    /// textures' handles in this process: for the renderer, or for the GPU process that runs the
+    /// renderer's WebGL (`super::webgl`). `None` past the limits or without a device.
+    pub(super) fn make_pool(&self, id: u32, width: u32, height: u32) -> Option<PoolHandles> {
         let backend = self.backend.as_ref()?;
         if width == 0 || height == 0 || width > MAX_SHARED_SIDE || height > MAX_SHARED_SIDE {
             return None;
@@ -335,14 +363,7 @@ impl VideoHost {
             let had = videos.bytes_of.insert(id, bytes).unwrap_or(0);
             videos.bytes = videos.bytes - had + bytes;
         }
-        let mut handles = Vec::with_capacity(pool.handles.len());
-        for h in &pool.handles {
-            handles.push(self.port.duplicate_to_child(h).ok()?);
-        }
-        Some(PoolReply {
-            generation: pool.generation,
-            handles,
-        })
+        Some(pool)
     }
 
     /// The renderer is gone: so are its videos.

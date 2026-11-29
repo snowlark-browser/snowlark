@@ -858,6 +858,17 @@ impl TextEngine {
         Ok(name)
     }
 
+    /// The `@font-face` descriptors of a web font's face, as the Windows engine takes them to
+    /// resolve its synthesis and variable axes (CSS Fonts 4 §7.1-7.2). This engine uses web fonts
+    /// as their named instances and fontconfig's synthesis, and keeps none of them yet.
+    pub fn set_web_face_descriptors(
+        &self,
+        _name: &str,
+        _ranges: FaceRanges,
+        _settings: &[FontVariation],
+    ) {
+    }
+
     /// Registers a font (TrueType/OpenType bytes) as if it were installed on the system: its family
     /// is then found by its own name, after the system's families. Returns the family name.
     pub fn add_local_font(&self, data: &[u8]) -> Result<String> {
@@ -948,10 +959,15 @@ impl TextEngine {
 
     /// The advance of a face's space glyph at `size` CSS px (0 when it has none).
     pub fn space_advance(&self, font: FontId, size: f32) -> f32 {
+        self.char_advance(font, size, ' ')
+    }
+
+    /// The advance of a face's glyph for `c` at `size` CSS px (0 when it has none).
+    pub fn char_advance(&self, font: FontId, size: f32, c: char) -> f32 {
         let Some(face) = self.face(font) else {
             return 0.0;
         };
-        let Some(g) = face.glyph(' ') else {
+        let Some(g) = face.glyph(c) else {
             return 0.0;
         };
         // SAFETY: an immutable font.

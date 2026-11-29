@@ -1412,6 +1412,15 @@ impl Child {
             GpuDown::Passes { .. } => {}
             // (served by `gpu_process::run_child` itself: no compositor's)
             GpuDown::WebGl { end, .. } => end.close(),
+            // (a call `run_child` answers; sent as a message, its handles are closed)
+            GpuDown::WebGlPool { handles, .. } => {
+                #[cfg(windows)]
+                for h in handles {
+                    drop(self.port.take_handle(h));
+                }
+                #[cfg(not(windows))]
+                drop(handles);
+            }
             GpuDown::Window { window } => {
                 let tx = self.input(window);
                 let Some(rx) = self.waiting.remove(&window) else {

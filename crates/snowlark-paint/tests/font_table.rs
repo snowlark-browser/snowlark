@@ -67,6 +67,7 @@ fn sample(text: &TextEngine, family: &str, weight: u16, style: FontStyle) -> Dis
             weight,
             style,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })
         .unwrap();
     let options = ShapeOptions {

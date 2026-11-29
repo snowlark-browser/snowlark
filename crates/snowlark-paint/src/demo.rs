@@ -56,6 +56,7 @@ impl Writer<'_> {
             weight,
             style,
             stretch: FontStretch::NORMAL,
+            variation: Default::default(),
         })?;
         self.text.shape(
             s,

@@ -397,6 +397,7 @@ mod tests {
                 weight,
                 style,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             })
             .unwrap();
         text.primary_font(list)
@@ -634,6 +635,7 @@ mod tests {
                 weight: 400,
                 style: FontStyle::Normal,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             })
             .unwrap();
         let mut shaped = ShapedText::default();

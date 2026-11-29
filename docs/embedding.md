@@ -215,8 +215,8 @@ like any application, plus that extension.
 
 ### 4.1 Today
 
-The browser runs each tab's renderer in a process of its own by default, and the compositor in a GPU process behind
-`--gpu-process` (`docs/process-isolation.md`). Both children are the running executable, started with
+The browser runs each tab's renderer in a process of its own by default, and their WebGL in a GPU process, where the
+compositor also runs with `--gpu-process` (`docs/process-isolation.md`). Both children are the running executable, started with
 `--type=renderer` or `--type=gpu`; the child connects back over the pipe its environment names
 (`snowlark_ipc::connect_to_browser`) and runs `snowlark_tab::renderer_main::run_renderer` or
 `gpu_process::run_child`. `--process-model=single` keeps every tab on a thread of the browser's process.

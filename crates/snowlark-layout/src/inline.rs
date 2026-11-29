@@ -219,13 +219,15 @@ impl<S: Style> FontCache<S> {
 }
 
 /// A font resolved in the horizontal frame (what does not depend on the writing mode).
-fn resolve_font<S: Style>(text: &TextEngine, style: &S) -> FontInfo {
+pub(crate) fn resolve_font<S: Style>(text: &TextEngine, style: &S) -> FontInfo {
     let families: SmallVec<[&str; 8]> = style.font_family().collect();
+    let mut settings = Vec::new();
     let query = FontQuery {
         families: &families,
         weight: style.font_weight(),
         style: style.font_style(),
         stretch: style.font_stretch(),
+        variation: style.font_variation(&mut settings),
     };
     let size = style.font_size();
     let list = text

@@ -997,6 +997,7 @@ impl Fonts {
                 weight: 400,
                 style: FontStyle::Normal,
                 stretch: FontStretch::NORMAL,
+                variation: Default::default(),
             }
         }
         let ui = text

@@ -19,8 +19,10 @@
 //! `--process-model=single`). `SNOWLARK_GPU_CRASH_LIMIT` sets the limit, for runs that end the GPU
 //! process many times on purpose.
 //!
-//! It is off by default until G5 (restart with the content back): `--gpu-process` or
-//! `SNOWLARK_GPU_PROCESS=1` turn it on with `--process-model=tab`. Headless modes never start one.
+//! With `--process-model=tab` it runs the renderers' WebGL ([`serves_webgl`]; not with
+//! `SNOWLARK_GPU_PROCESS=0`), and the windows composite in it only with `--gpu-process` or
+//! `SNOWLARK_GPU_PROCESS=1` ([`composites`]; never on Linux). Headless modes start one only for
+//! `SNOWLARK_WEBGL=gpu-process` ([`headless_webgl`]).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -171,6 +173,27 @@ pub enum GpuDown {
         link: u32,
         end: snowlark_ipc::LinkEnd,
     },
+    /// A call: shared textures the browser made for canvas `canvas` (an id among the renderer's
+    /// videos) of the renderer on WebGL link `link`, pool `generation`, its handles in this
+    /// process's table; they replace the canvas's earlier pool there, and a context of that link
+    /// takes them when the renderer names them (`snowlark_tab::webgl_link::Request::ShareInto`).
+    /// Answered with a [`PoolTaken`]: false (the handles closed) when the link is not served here.
+    WebGlPool {
+        link: u32,
+        canvas: u32,
+        generation: u32,
+        handles: Vec<snowlark_ipc::RemoteHandle>,
+    },
+}
+
+/// The answer to [`GpuDown::WebGlPool`]: whether the link's canvas has the textures now.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PoolTaken(pub bool);
+
+impl Validate for PoolTaken {
+    fn validate(self, _policy: &ProcessPolicy) -> Result<PoolTaken, BadMessage> {
+        Ok(self)
+    }
 }
 
 /// What the GPU process tells the browser.
@@ -332,6 +355,7 @@ pub fn run_child(port: GpuChildPort) -> i32 {
                 drop(snowlark_tab::webgl_link::gpu_backend())
             });
     }
+    let pools = Arc::new(GivenPools::default());
     let mut child = crate::gpu_compositor::Child::new(gpu.clone(), port.clone());
     // (this thread's passes: each message it handles)
     let mut mark = snowlark_tab::watchdog::PassMark::default();
@@ -353,7 +377,29 @@ pub fn run_child(port: GpuChildPort) -> i32 {
                 }
             }
             Ok(Received::Message(GpuDown::WebGl { link, end })) => {
-                serve_webgl(link, end, port.clone())
+                serve_webgl(link, end, port.clone(), pools.clone())
+            }
+            Ok(Received::Call(
+                GpuDown::WebGlPool {
+                    link,
+                    canvas,
+                    generation,
+                    handles,
+                },
+                replier,
+            )) => {
+                #[cfg(windows)]
+                let taken = {
+                    let handles = handles.into_iter().map(|h| port.take_handle(h)).collect();
+                    pools.give(link, canvas, generation, handles)
+                };
+                // (only Windows' compositor draws a canvas's shared textures)
+                #[cfg(not(windows))]
+                let taken = {
+                    let _ = (link, canvas, generation, handles);
+                    false
+                };
+                let _ = replier.reply(&PoolTaken(taken));
             }
             Ok(Received::Message(m)) => child.handle(m),
             Ok(Received::Call(m, replier)) => child.call(m, replier),
@@ -370,37 +416,111 @@ pub fn run_child(port: GpuChildPort) -> i32 {
     }
 }
 
-/// Whether the browser runs a GPU process: with renderer processes (`tab`) and `--gpu-process` or
-/// `SNOWLARK_GPU_PROCESS=1`; on Linux, where it runs the renderers' WebGL (`serves_webgl`) and
-/// nothing else, whenever that does.
+/// Whether the browser runs a GPU process: with renderer processes (`tab`), where it runs their
+/// WebGL (`serves_webgl`) or the windows composite in it ([`composites`]).
 pub fn wanted(model: crate::ProcessModel, switch: bool) -> bool {
-    if cfg!(target_os = "linux") {
-        return model == crate::ProcessModel::Tab && serves_webgl();
-    }
-    model == crate::ProcessModel::Tab
+    model == crate::ProcessModel::Tab && (serves_webgl() || composites(switch))
+}
+
+/// Whether the windows composite in the GPU process: with `--gpu-process` (`switch`) or
+/// `SNOWLARK_GPU_PROCESS=1`, and never on Linux, whose GPU process runs only the renderers' WebGL.
+/// Otherwise the windows composite in the browser, and a GPU process runs the renderers' WebGL only.
+pub fn composites(switch: bool) -> bool {
+    !cfg!(target_os = "linux")
         && (switch || std::env::var("SNOWLARK_GPU_PROCESS").is_ok_and(|v| v == "1"))
 }
 
-/// The link a window's compositor runs in the GPU process through: none on Linux, whose GPU process
-/// runs only the renderers' WebGL (the window composites in the browser there).
+/// The link a window's compositor runs in the GPU process through: none when the GPU process runs
+/// only the renderers' WebGL ([`GpuHost::webgl_only`]; the window composites in the browser).
 pub fn compositing(host: Option<&std::rc::Rc<GpuHost>>) -> Option<GpuLink> {
-    host.filter(|_| !cfg!(target_os = "linux"))
-        .map(|h| h.link())
+    host.filter(|h| h.composites).map(|h| h.link())
 }
 
 /// Whether the renderers' WebGL runs in the GPU process (`snowlark_tab::webgl_link`), as their
-/// launch then tells them (`SNOWLARK_WEBGL=gpu-process`): on Linux, unless `SNOWLARK_GPU_PROCESS=0`
-/// or `SNOWLARK_WEBGL=off`. Windows renderers keep theirs for now.
+/// launch then tells them (`SNOWLARK_WEBGL=gpu-process`): unless `SNOWLARK_GPU_PROCESS=0` (they
+/// run theirs, and there is no GPU process unless the windows composite in one) or
+/// `SNOWLARK_WEBGL=off`.
 pub fn serves_webgl() -> bool {
-    cfg!(target_os = "linux")
-        && std::env::var_os("SNOWLARK_GPU_PROCESS").is_none_or(|v| v != "0")
+    std::env::var_os("SNOWLARK_GPU_PROCESS").is_none_or(|v| v != "0")
         && std::env::var_os("SNOWLARK_WEBGL").is_none_or(|v| v != "off")
 }
 
+/// The shared textures the browser gave this process for its WebGL links' canvases
+/// ([`GpuDown::WebGlPool`]): each canvas's newest pool, until one of the link's contexts takes it
+/// or the link ends. Only for links served here.
+#[derive(Default)]
+struct GivenPools(Mutex<Given>);
+
+#[derive(Default)]
+struct Given {
+    live: std::collections::HashSet<u32>,
+    /// By link and canvas: the pool's generation and its handles.
+    pools:
+        std::collections::HashMap<(u32, u32), (u32, Vec<snowlark_tab::webgl_link::TextureHandle>)>,
+}
+
+impl GivenPools {
+    fn lock(&self) -> MutexGuard<'_, Given> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Link `link` is served here from now on.
+    fn open(&self, link: u32) {
+        self.lock().live.insert(link);
+    }
+
+    /// Link `link` ended: the textures given for it and not taken are closed.
+    fn close(&self, link: u32) {
+        let mut g = self.lock();
+        g.live.remove(&link);
+        g.pools.retain(|(l, _), _| *l != link);
+    }
+
+    /// Keeps `handles` for canvas `canvas` of link `link` (in place of its earlier pool): false,
+    /// and they are closed, when the link is not served here.
+    #[cfg(windows)]
+    fn give(
+        &self,
+        link: u32,
+        canvas: u32,
+        generation: u32,
+        handles: Vec<snowlark_tab::webgl_link::TextureHandle>,
+    ) -> bool {
+        let mut g = self.lock();
+        if !g.live.contains(&link) {
+            return false;
+        }
+        g.pools.insert((link, canvas), (generation, handles));
+        true
+    }
+
+    /// The handles of pool `generation` of canvas `canvas` of link `link`, once.
+    fn take(
+        &self,
+        link: u32,
+        canvas: u32,
+        generation: u32,
+    ) -> Option<Vec<snowlark_tab::webgl_link::TextureHandle>> {
+        let mut g = self.lock();
+        match g.pools.get(&(link, canvas)) {
+            Some((had, _)) if *had == generation => g.pools.remove(&(link, canvas)).map(|p| p.1),
+            _ => None,
+        }
+    }
+}
+
 /// Serves a renderer's WebGL link on a thread of its own: its contexts run on this process's WebGL
-/// thread. A link that breaks the protocol ends, and the browser is told ([`GpuUp::WebGlRefused`]),
-/// which ends the renderer.
-fn serve_webgl(number: u32, end: snowlark_ipc::LinkEnd, port: GpuChildPort) {
+/// thread, presenting into the shared textures `pools` holds for it. A link that breaks the
+/// protocol ends, and the browser is told ([`GpuUp::WebGlRefused`]), which ends the renderer.
+fn serve_webgl(
+    number: u32,
+    end: snowlark_ipc::LinkEnd,
+    port: GpuChildPort,
+    pools: Arc<GivenPools>,
+) {
+    // (before the browser can give textures for it: they come after this message on the pipe)
+    pools.open(number);
+    let given = pools.clone();
     let spawned = std::thread::Builder::new()
         .name("snowlark gpu webgl link".into())
         .spawn(move || {
@@ -414,17 +534,25 @@ fn serve_webgl(number: u32, end: snowlark_ipc::LinkEnd, port: GpuChildPort) {
                 Ok(link) => link,
                 Err(e) => {
                     eprintln!("[gpu] a renderer's WebGL link: {e}");
+                    given.close(number);
                     return;
                 }
             };
-            webgl_link::serve(link, webgl_link::gpu_backend, |why| {
-                eprintln!("[gpu] a renderer's WebGL link broke a rule: {why}");
-                let why: String = why.chars().take(256).collect();
-                let _ = port.send(&GpuUp::WebGlRefused { link: number, why });
-            });
+            webgl_link::serve(
+                link,
+                |canvas, generation| given.take(number, canvas, generation),
+                webgl_link::gpu_backend,
+                |why| {
+                    eprintln!("[gpu] a renderer's WebGL link broke a rule: {why}");
+                    let why: String = why.chars().take(256).collect();
+                    let _ = port.send(&GpuUp::WebGlRefused { link: number, why });
+                },
+            );
+            given.close(number);
         });
     if let Err(e) = spawned {
         eprintln!("[gpu] no thread for a renderer's WebGL link: {e}");
+        pools.close(number);
     }
 }
 
@@ -468,7 +596,7 @@ struct HeadlessLinks {
 
 impl snowlark_tab::webgl_link::EstablishLink for HeadlessLinks {
     fn establish(&self) -> Option<snowlark_ipc::LinkEnd> {
-        self.link.webgl_link(&self.renderer)
+        self.link.webgl_link(&self.renderer).map(|(_, end)| end)
     }
 }
 
@@ -476,20 +604,54 @@ impl snowlark_tab::services::webgl::WebGlLinks for GpuLink {
     fn link(
         &self,
         renderer: &snowlark_tab::services::BrowserPort,
-    ) -> Option<snowlark_ipc::LinkEnd> {
+    ) -> Option<(u32, snowlark_ipc::LinkEnd)> {
         self.webgl_link(renderer)
+    }
+
+    #[cfg(windows)]
+    fn give_pool(
+        &self,
+        link: u32,
+        canvas: u32,
+        generation: u32,
+        handles: &[std::os::windows::io::OwnedHandle],
+    ) -> bool {
+        // (the GPU process running now: one started since has no such link, and refuses)
+        let Some((port, _, _)) = self.ready(WEBGL_READY_WAIT) else {
+            return false;
+        };
+        let mut given = Vec::with_capacity(handles.len());
+        for h in handles {
+            match port.duplicate_to_child(h) {
+                Ok(h) => given.push(h),
+                Err(e) => {
+                    eprintln!("[gpu] a canvas's texture does not reach the GPU process: {e}");
+                    return false;
+                }
+            }
+        }
+        let ask = GpuDown::WebGlPool {
+            link,
+            canvas,
+            generation,
+            handles: given,
+        };
+        let taken = port
+            .call::<PoolTaken>(&ask, WEBGL_READY_WAIT)
+            .and_then(|t| port.check(t));
+        matches!(taken, Ok(PoolTaken(true)))
     }
 }
 
 impl GpuLink {
     /// A link between the process at `renderer` and the GPU process for its WebGL contexts, once one
-    /// is ready (a while at most), whose end the GPU process is given: the other end, for the process
-    /// at `renderer`. `None` with no GPU process. Should the GPU process find the link breaking its
-    /// rules, the process at `renderer` is ended.
+    /// is ready (a while at most), whose end the GPU process is given: the browser's number for the
+    /// link, and the other end, for the process at `renderer`. `None` with no GPU process. Should
+    /// the GPU process find the link breaking its rules, the process at `renderer` is ended.
     fn webgl_link<O: snowlark_ipc::Wire + 'static, I: snowlark_ipc::Wire + 'static>(
         &self,
         renderer: &snowlark_ipc::BrowserEnd<O, I>,
-    ) -> Option<snowlark_ipc::LinkEnd> {
+    ) -> Option<(u32, snowlark_ipc::LinkEnd)> {
         use snowlark_tab::webgl_link::{RING_DOWN, RING_UP};
         // (under the GPU link's lock: the end goes to the process the link was made for)
         let made = self.with_port(WEBGL_READY_WAIT, |gpu| {
@@ -502,7 +664,7 @@ impl GpuLink {
             // (the GPU process's end goes to it all the same: one that did not get it is ending,
             // and the other's join fails at once)
             let _ = gpu.send(&GpuDown::WebGl { link, end: theirs });
-            Ok::<_, snowlark_ipc::Error>(mine)
+            Ok::<_, snowlark_ipc::Error>((link, mine))
         });
         match made {
             Some(Ok(end)) => Some(end),
@@ -624,6 +786,8 @@ pub enum GpuStatus {
 pub struct GpuHost {
     inner: Arc<Inner>,
     thread: Option<JoinHandle<()>>,
+    /// The windows composite in it ([`compositing`]); otherwise it runs the renderers' WebGL only.
+    composites: bool,
 }
 
 struct Inner {
@@ -705,7 +869,18 @@ impl GpuHost {
             eprintln!("[gpu] no thread for the GPU process's host");
             inner.lock().status = GpuStatus::FellBack;
         }
-        GpuHost { inner, thread }
+        GpuHost {
+            inner,
+            thread,
+            composites: true,
+        }
+    }
+
+    /// The windows do not composite in this GPU process ([`compositing`]): it runs the renderers'
+    /// WebGL only (on Linux always; on Windows without `--gpu-process`).
+    pub fn webgl_only(mut self) -> GpuHost {
+        self.composites = false;
+        self
     }
 
     pub fn status(&self) -> GpuStatus {
@@ -1914,7 +2089,7 @@ mod webgl_tests {
         struct Links(GpuLink, snowlark_ipc::BrowserEnd<(), ()>);
         impl EstablishLink for Links {
             fn establish(&self) -> Option<snowlark_ipc::LinkEnd> {
-                self.0.webgl_link(&self.1)
+                self.0.webgl_link(&self.1).map(|(_, end)| end)
             }
         }
         let host = GpuHost::start(launch);
@@ -1958,7 +2133,7 @@ mod webgl_tests {
         struct Links(GpuLink, snowlark_ipc::BrowserEnd<(), ()>);
         impl EstablishLink for Links {
             fn establish(&self) -> Option<snowlark_ipc::LinkEnd> {
-                self.0.webgl_link(&self.1)
+                self.0.webgl_link(&self.1).map(|(_, end)| end)
             }
         }
         let host = GpuHost::start(|| {
@@ -2002,8 +2177,8 @@ mod webgl_tests {
         let (renderer, _child) = snowlark_ipc::loopback::pair::<(), ()>(0).unwrap();
         let (other, _other_child) = snowlark_ipc::loopback::pair::<(), ()>(0).unwrap();
         let link = host.link();
-        let end = link.webgl_link(&renderer).expect("a WebGL link");
-        let other_end = link.webgl_link(&other).expect("a WebGL link");
+        let (_, end) = link.webgl_link(&renderer).expect("a WebGL link");
+        let (_, other_end) = link.webgl_link(&other).expect("a WebGL link");
         let client =
             snowlark_ipc::connect_link::<GlUp, GlDown, snowlark_ipc::FromHost>(end, CONNECT_WAIT)
                 .unwrap();
@@ -2029,5 +2204,85 @@ mod webgl_tests {
         assert!(renderer.is_closed());
         assert_eq!(other.broke(), None);
         assert!(!other.is_closed());
+    }
+
+    /// A canvas of a renderer's whose WebGL runs in the GPU process presents into shared textures
+    /// the browser's device made and gave the GPU process for the renderer's link, with no readback:
+    /// the renderer names them by the canvas's id and the pool's generation, and the browser's store
+    /// takes the frame named. Textures given for another link, or a pool the GPU process was not
+    /// given, are not opened.
+    #[cfg(windows)]
+    #[test]
+    fn a_canvas_presents_into_textures_the_browser_gave_the_gpu_process() {
+        use snowlark_paint::video::VideoStore;
+        use snowlark_tab::services::webgl::WebGlLinks;
+        use snowlark_tab::webgl_link::gl::{
+            Attributes, Backend, Command, SharedPresent, SharedTargets,
+        };
+        use snowlark_tab::webgl_link::{EstablishLink, WebGlChannel};
+        const W: u32 = 8;
+        const H: u32 = 4;
+        // (WARP on both sides: shared textures open only on the adapter that made them)
+        let Ok(gpu) = Gpu::with_driver(Driver::Warp) else {
+            eprintln!("no WARP device here: nothing to test");
+            return;
+        };
+        struct Once(Mutex<Option<snowlark_ipc::LinkEnd>>);
+        impl EstablishLink for Once {
+            fn establish(&self) -> Option<snowlark_ipc::LinkEnd> {
+                self.0.lock().unwrap().take()
+            }
+        }
+        let host = GpuHost::start(|| launch().env("SNOWLARK_WEBGL", "warp"));
+        assert!(running(&host.wait_until(WAIT, running)));
+        let link = host.link();
+        let (renderer, _child) = snowlark_ipc::loopback::pair::<(), ()>(0).unwrap();
+        let (number, end) = link.webgl_link(&renderer).expect("a WebGL link");
+        let channel = WebGlChannel::new(Arc::new(Once(Mutex::new(Some(end)))));
+        let mut gl = channel.backend().unwrap();
+        let attributes = Attributes {
+            webgl2: true,
+            antialias: false,
+            ..Attributes::default()
+        };
+        gl.create_context(1, &attributes, W, H).unwrap();
+        // The browser's store makes the canvas's textures, as for a renderer's video.
+        let store = VideoStore::new(Some(gpu));
+        let video = store.import();
+        let pool = store.make_pool(video, W, H).unwrap();
+        let canvas = 7;
+        let named = |generation| SharedTargets {
+            width: W,
+            height: H,
+            handles: Vec::new(),
+            named: Some((canvas, generation)),
+        };
+        // (none given yet: nothing to open)
+        assert!(!gl.share_into(1, Some(named(pool.generation))));
+        assert!(
+            !link.give_pool(number + 1, canvas, pool.generation, &pool.handles),
+            "textures for a link the GPU process does not serve"
+        );
+        assert!(link.give_pool(number, canvas, pool.generation, &pool.handles));
+        assert!(!gl.share_into(1, Some(named(pool.generation + 1))));
+        assert!(gl.share_into(1, Some(named(pool.generation))));
+        gl.submit(vec![
+            (1, Command::ClearColor([0.0, 1.0, 0.0, 1.0])),
+            (1, Command::Clear(0x4000)),
+        ]);
+        let SharedPresent::Presented(index) = gl.present_shared(1) else {
+            panic!("not presented into the textures");
+        };
+        assert!(store.imported_frame(video, pool.generation, index));
+        let rb = gl.read_presented(1).expect("the frame presented");
+        assert_eq!((rb.width, rb.height), (W, H));
+        assert!(
+            rb.rgba.chunks(4).all(|p| p == [0, 255, 0, 255]),
+            "{:?}",
+            &rb.rgba[..8]
+        );
+        // (taken once: the same name opens nothing again)
+        gl.create_context(2, &attributes, W, H).unwrap();
+        assert!(!gl.share_into(2, Some(named(pool.generation))));
     }
 }

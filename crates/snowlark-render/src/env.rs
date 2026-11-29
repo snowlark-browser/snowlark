@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use snowlark_layout::style::NaturalSize;
-use snowlark_paint::{FontStyle, ImageId};
+use snowlark_paint::{FaceRanges, FontStyle, ImageId};
 
 /// A loaded image (a decoded bitmap, or an SVG image's placeholder: see [`crate::svg`]) with its
 /// natural dimensions in CSS px (a bitmap's pixels divided by the density the URL was chosen for: a
@@ -237,6 +237,8 @@ pub struct WebFace {
     pub width: (f32, f32),
     /// Declaration order among the family's faces.
     pub order: usize,
+    /// The descriptors as the text engine clamps a variable font's axes to them (`auto` left open).
+    pub ranges: FaceRanges,
 }
 
 /// The faces of one `@font-face` family name.
@@ -369,12 +371,28 @@ impl WebFace {
     /// A face whose `font-weight`, `font-style` and `font-width` descriptors are given as CSS text (as
     /// `@font-face` rules and `FontFace` objects hold them; empty is the initial value).
     pub fn described(internal: String, weight: &str, style: &str, width: &str) -> WebFace {
+        let given = |t: &str| {
+            let t = t.trim();
+            !t.is_empty() && !t.eq_ignore_ascii_case("auto")
+        };
+        let slope = parse_style_descriptor(style);
         WebFace {
             internal,
             weight: parse_weight_descriptor(weight),
-            slope: parse_style_descriptor(style),
+            slope,
             width: parse_width_descriptor(width),
             order: 0,
+            ranges: FaceRanges {
+                weight: given(weight).then(|| {
+                    let (lo, hi) = parse_weight_descriptor(weight);
+                    (lo as f32, hi as f32)
+                }),
+                slope: given(style).then_some(match slope {
+                    FaceSlope::Italic => (14.0, 14.0),
+                    FaceSlope::Oblique(lo, hi) => (lo, hi),
+                }),
+                width: given(width).then(|| parse_width_descriptor(width)),
+            },
         }
     }
 }

@@ -823,7 +823,7 @@ impl Engine {
                         Some(g.content_box.translate(-s.x, -s.y))
                     })
                     .flatten();
-                sel.caret_box = rect.map(|b| Rect::new(b.x, b.y, 1.0, b.height.clamp(8.0, 40.0)));
+                sel.caret_box = rect.map(|b| (b, el));
             }
             return Some(sel);
         }
