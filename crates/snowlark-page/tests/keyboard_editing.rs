@@ -360,3 +360,51 @@ fn composition_in_an_editing_host() {
     assert!(log.contains("compositionend:\u{65e5}\u{672c}"), "{log}");
     assert!(log.contains("input:insertCompositionText"), "{log}");
 }
+
+/// Space typed in an editing host inserts a space and leaves the page where it is, as in a text
+/// field: its key going down is the editor's, not the viewport's scroll. The same holds for a host
+/// in a shadow tree, and Space still scrolls when nothing editable has the focus.
+#[test]
+fn space_in_an_editing_host_does_not_scroll_the_page() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<div style='height:3000px'><div contenteditable id=a>ab</div><p id=p>text</p>\
+         <div id=h></div></div><script>\
+         const root = h.attachShadow({mode: 'open'});\
+         root.innerHTML = '<div contenteditable id=s>xy</div>';\
+         function at(host) { host.focus(); getSelection().collapse(host.firstChild, 2); }\
+         </script>",
+    );
+    let shift = Modifiers {
+        shift: true,
+        ..NONE
+    };
+    eval(&mut page, "at(a)");
+    assert!(!press(&mut page, 0x20, NONE).unhandled, "Space in a host");
+    assert!(
+        !press(&mut page, 0x20, shift).unhandled,
+        "Shift+Space in a host"
+    );
+    type_text(&mut page, " c");
+    assert_eq!(eval(&mut page, "a.textContent"), "ab c");
+    eval(&mut page, "at(root.getElementById('s'))");
+    assert!(
+        !press(&mut page, 0x20, NONE).unhandled,
+        "Space in a host in a shadow tree"
+    );
+    // (`blur()` on the shadow host would not unfocus `s`: HTML's unfocusing steps act on the
+    // focused area itself unless the host delegates focus.)
+    eval(
+        &mut page,
+        "root.getElementById('s').blur(); getSelection().removeAllRanges()",
+    );
+    assert_eq!(
+        eval(&mut page, "document.activeElement == document.body"),
+        "true"
+    );
+    assert!(
+        press(&mut page, 0x20, NONE).unhandled,
+        "Space with nothing editable focused"
+    );
+}

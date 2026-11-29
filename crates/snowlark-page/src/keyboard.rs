@@ -971,6 +971,12 @@ impl Engine {
             if self.editing_key(cx, host, input, out) {
                 return;
             }
+            // Space types a character into the host (UI Events: a keydown's default action is the
+            // key's text input, here through `key_char`), as in a text field: it is not the
+            // viewport's scroll.
+            if input.vk == 0x20 {
+                return;
+            }
         } else if !self.is_text_control(target) {
             let doc = self.dom().node_document(target);
             if self.document_selection_key(cx, doc, input, out) {
