@@ -234,6 +234,17 @@ fn seed_root(device: &Device, root: &Arc<ComputedValues>) {
     }
 }
 
+/// A device of the default configuration with no document (the light colour scheme, no page
+/// `color-scheme`): what computes a value that has no element, such as a system colour set on an
+/// `OffscreenCanvas`.
+pub fn standalone_device() -> Device {
+    make_device(
+        &DeviceConfig::default(),
+        QuirksMode::NoQuirks,
+        ColorSchemeFlags::empty(),
+    )
+}
+
 fn make_device(config: &DeviceConfig, quirks_mode: QuirksMode, page: ColorSchemeFlags) -> Device {
     let viewport = euclid::Size2D::new(config.viewport.0, config.viewport.1);
     let screen = config.screen.unwrap_or(config.viewport);

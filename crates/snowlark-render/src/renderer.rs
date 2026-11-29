@@ -5465,6 +5465,28 @@ impl Renderer {
         })
     }
 
+    /// A colour set on a context of the canvas element `node` (HTML §4.12.5.1.6), computed for the
+    /// element: `currentcolor` is its `color`, system colours follow its `color-scheme`; for an
+    /// element not in this document, as for the initial style with `currentcolor` black.
+    pub fn canvas_element_color(
+        &self,
+        node: NodeId,
+        text: &str,
+    ) -> Option<crate::canvas::CanvasColor> {
+        let doc = self.doc.as_deref()?;
+        let values = {
+            let dom = doc.dom.borrow();
+            doc.engine.computed_style(&dom, &doc.data, node)
+        };
+        let stylist = doc.engine.stylist();
+        crate::canvas::color_for_element(
+            text,
+            stylist.device(),
+            stylist.quirks_mode(),
+            values.as_deref(),
+        )
+    }
+
     /// CSSOM `getComputedStyle(node).getPropertyValue(name)` for a property whose resolved value is
     /// the computed value (`snowlark_style::computed::needs_layout` is false): no layout needed.
     pub fn resolved_style_property(&self, node: NodeId, name: &str) -> Option<String> {

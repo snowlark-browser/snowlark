@@ -546,7 +546,7 @@ impl Engine {
                 g::StringOrCanvasGradientOrCanvasPattern::CanvasPattern(h)
             }
             (Style::Color(c, _), _) => {
-                g::StringOrCanvasGradientOrCanvasPattern::String(cv::serialize_color(*c))
+                g::StringOrCanvasGradientOrCanvasPattern::String(c.serialize())
             }
             _ => g::StringOrCanvasGradientOrCanvasPattern::String("#000000".into()),
         }
@@ -563,15 +563,36 @@ impl Engine {
         }
     }
 
+    /// HTML §4.12.5.1.6: a colour string set on the context `this`, parsed as a CSS `<color>` and
+    /// computed for its canvas element (`currentcolor` is the element's `color`); an
+    /// `OffscreenCanvas` has no element, so its `currentcolor` is opaque black. With whether the
+    /// colour is the same whenever the string is set again (it is not when it depends on the element).
+    fn context_color(&self, this: Handle, text: &str) -> Option<(cv::CanvasColor, bool)> {
+        let c = match cv::parse_canvas_color(text) {
+            cv::ParsedColor::Color(c) => return Some((c, true)),
+            cv::ParsedColor::Invalid => None,
+            cv::ParsedColor::NeedsElement => match self.ctx(this, |c| c.owner) {
+                CanvasOwner::Element(el) => self
+                    .with_style(el, |r| r.canvas_element_color(el, text))
+                    .unwrap_or_else(|| cv::color_without_element(text)),
+                CanvasOwner::Offscreen(_) => cv::color_without_element(text),
+            },
+        };
+        c.map(|c| (c, false))
+    }
+
     /// A style from a `fillStyle`/`strokeStyle` value (`None`: ignored, as an unparsable colour is).
     fn style_from(
         &self,
+        this: Handle,
         value: &g::StringOrCanvasGradientOrCanvasPattern,
     ) -> Option<(Style, Option<Handle>)> {
         match value {
             g::StringOrCanvasGradientOrCanvasPattern::String(s) => {
-                let c = cv::parse_color(s)?;
-                Some((Style::Color(c, s.clone()), None))
+                let (c, fixed) = self.context_color(this, s)?;
+                // (a colour that depends on the element is computed again when set again)
+                let source = if fixed { s.clone() } else { String::new() };
+                Some((Style::Color(c, source), None))
             }
             g::StringOrCanvasGradientOrCanvasPattern::CanvasGradient(h) => match &*self.obj(*h) {
                 Object::CanvasGradient(gr) => {
@@ -1029,7 +1050,7 @@ impl CanvasFillStrokeStylesImpl for Engine {
         if self.ctx(this, |c| Self::same_color(&c.canvas.state.stroke, &value)) {
             return Ok(());
         }
-        if let Some((s, o)) = self.style_from(&value) {
+        if let Some((s, o)) = self.style_from(this, &value) {
             self.taint_by_style(this, &value);
             self.ctx(this, |c| {
                 c.canvas.state.stroke = s;
@@ -1051,7 +1072,7 @@ impl CanvasFillStrokeStylesImpl for Engine {
         if self.ctx(this, |c| Self::same_color(&c.canvas.state.fill, &value)) {
             return Ok(());
         }
-        if let Some((s, o)) = self.style_from(&value) {
+        if let Some((s, o)) = self.style_from(this, &value) {
             self.taint_by_style(this, &value);
             self.ctx(this, |c| {
                 c.canvas.state.fill = s;
@@ -1181,6 +1202,7 @@ impl CanvasGradientImpl for Engine {
                 "The offset is out of range",
             ));
         }
+        // (a gradient has no element: `currentcolor` is opaque black)
         let c = cv::parse_color(color)
             .ok_or_else(|| exception(ExceptionName::SyntaxError, "The colour does not parse"))?;
         if let Object::CanvasGradient(g) = &mut *self.obj_mut(this) {
@@ -1234,10 +1256,8 @@ impl CanvasShadowStylesImpl for Engine {
         DomStr::Owned(self.ctx(this, |c| c.canvas.state.shadow_color.clone()))
     }
     fn set_shadow_color(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
-        if let Some(col) = cv::parse_color(value) {
-            self.ctx(this, |c| {
-                c.canvas.state.shadow_color = cv::serialize_color(col)
-            });
+        if let Some((col, _)) = self.context_color(this, value) {
+            self.ctx(this, |c| c.canvas.state.shadow_color = col.serialize());
         }
         Ok(())
     }

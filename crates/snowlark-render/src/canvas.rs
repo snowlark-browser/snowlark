@@ -109,7 +109,8 @@ pub struct Pattern {
 /// A fill or stroke style.
 #[derive(Clone)]
 pub enum Style {
-    Color(tiny_skia::Color, String),
+    /// A colour, and the string it was set from (setting that string again changes nothing).
+    Color(CanvasColor, String),
     Gradient(Arc<Gradient>),
     Pattern(Arc<Pattern>),
 }
@@ -240,7 +241,13 @@ pub fn parse_filter(text: &str) -> Option<Vec<snowlark_paint::FilterOp>> {
 
 impl Default for State {
     fn default() -> Self {
-        let black = Style::Color(tiny_skia::Color::BLACK, "#000000".into());
+        let black = Style::Color(
+            CanvasColor {
+                rgba: tiny_skia::Color::BLACK,
+                css: None,
+            },
+            "#000000".into(),
+        );
         State {
             transform: Transform::identity(),
             fill: black.clone(),
@@ -269,20 +276,11 @@ impl Default for State {
     }
 }
 
-/// CSS colour syntax for `fillStyle`, `strokeStyle`, `shadowColor`, `addColorStop`.
-pub fn parse_color(text: &str) -> Option<tiny_skia::Color> {
-    let t = text.trim();
-    if let Some(c) = fast_color(t) {
-        return Some(c);
-    }
-    if t.eq_ignore_ascii_case("transparent") {
-        return Some(tiny_skia::Color::TRANSPARENT);
-    }
-    let c: svgtypes::Color = t.parse().ok()?;
-    Some(tiny_skia::Color::from_rgba8(
-        c.red, c.green, c.blue, c.alpha,
-    ))
-}
+mod color;
+pub use color::{
+    color_for_element, color_without_element, parse_canvas_color, parse_color, serialize_color,
+    CanvasColor, ParsedColor,
+};
 
 /// A plain decimal number (`12`, `0.5`, `.25`): exactly what `str::parse::<f64>` gives for it
 /// (a mantissa of up to 15 digits divided by a power of ten is correctly rounded), without its
@@ -305,7 +303,8 @@ fn plain_number(p: &str) -> Option<f64> {
             _ => return None,
         }
     }
-    if digits == 0 {
+    // (a CSS number has digits after its point: `1.` is the number 1 and a `.`)
+    if digits == 0 || scale == Some(0) {
         return None;
     }
     const POW10: [f64; 16] = [
@@ -315,8 +314,8 @@ fn plain_number(p: &str) -> Option<f64> {
 }
 
 /// The common colour forms scripts set thousands of times (`#rrggbb`, `#rgb`, `rgb(r, g, b)` and
-/// `rgba(r, g, b, a)` with plain numbers), parsed as svgtypes parses them; `None` for anything else
-/// (which then goes through svgtypes).
+/// `rgba(r, g, b, a)` with plain numbers), with the value the style system's parser gives them;
+/// `None` for anything else (which then goes through that parser).
 fn fast_color(t: &str) -> Option<tiny_skia::Color> {
     let b = t.as_bytes();
     if let Some(hex) = t.strip_prefix('#') {
@@ -374,23 +373,6 @@ fn fast_color(t: &str) -> Option<tiny_skia::Color> {
         bl.round() as u8,
         a,
     ))
-}
-
-/// HTML "serialization of a color" for the canvas: `#rrggbb` when opaque, `rgba(...)` otherwise.
-pub fn serialize_color(c: tiny_skia::Color) -> String {
-    let c8 = c.to_color_u8();
-    if c8.alpha() == 255 {
-        format!("#{:02x}{:02x}{:02x}", c8.red(), c8.green(), c8.blue())
-    } else {
-        let a = c.alpha();
-        let a = if a == 0.0 {
-            "0".to_string()
-        } else {
-            let s = format!("{a:.3}");
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
-        };
-        format!("rgba({}, {}, {}, {a})", c8.red(), c8.green(), c8.blue())
-    }
 }
 
 /// `globalCompositeOperation` keywords.
@@ -1141,7 +1123,7 @@ fn skia_paint(style: &Style, alpha: f32, blend: BlendMode, t: Transform) -> Opti
     };
     match style {
         Style::Color(c, _) => {
-            let mut c = *c;
+            let mut c = c.rgba;
             c.apply_opacity(alpha);
             paint.set_color(c);
         }
@@ -1267,7 +1249,7 @@ fn gpu_paint<R>(
         return None;
     };
     match style {
-        Style::Color(c, _) => Some(f(g, &CanvasPaint::Solid(rgba(*c)))),
+        Style::Color(c, _) => Some(f(g, &CanvasPaint::Solid(rgba(c.rgba)))),
         // Direct2D's radial gradients start from a point, not a circle, and paint outside the cone,
         // and its gradient textures blur colour stops at one offset: those are rasterized here.
         Style::Gradient(gr) if gradient_on_cpu(gr) => {
@@ -1579,7 +1561,7 @@ impl Canvas2D {
         let PathShape::Circle { x, y, r, closed } = shape else {
             return None;
         };
-        let Style::Color(c, _) = &self.state.stroke else {
+        let Style::Color(CanvasColor { rgba: c, .. }, _) = &self.state.stroke else {
             return None;
         };
         let scale = similarity_scale(&self.state.transform)?;
@@ -2319,7 +2301,7 @@ impl Canvas2D {
 
     fn style_color(style: &Style) -> String {
         match style {
-            Style::Color(c, _) => {
+            Style::Color(CanvasColor { rgba: c, .. }, _) => {
                 let c8 = c.to_color_u8();
                 format!(
                     "rgba({},{},{},{})",
@@ -2333,7 +2315,15 @@ impl Canvas2D {
             Style::Gradient(g) => g
                 .stops
                 .first()
-                .map(|(_, c)| Self::style_color(&Style::Color(*c, String::new())))
+                .map(|(_, c)| {
+                    Self::style_color(&Style::Color(
+                        CanvasColor {
+                            rgba: *c,
+                            css: None,
+                        },
+                        String::new(),
+                    ))
+                })
                 .unwrap_or_else(|| "black".into()),
             Style::Pattern(_) => "black".into(),
         }

@@ -20,6 +20,7 @@ mod block_formatting;
 mod browser_navigation;
 mod cache_storage;
 mod cached_document;
+mod canvas_colors;
 mod channel;
 mod clip_path;
 mod close_watcher;

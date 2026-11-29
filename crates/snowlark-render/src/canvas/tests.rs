@@ -32,7 +32,7 @@ fn fonts() -> Fonts {
 }
 
 fn color(name: &str) -> Style {
-    Style::Color(parse_color(name).unwrap(), name.into())
+    Style::Color(color_without_element(name).unwrap(), name.into())
 }
 
 /// Pixels whose premultiplied channels differ by more than `tolerance` (the colour of an almost
@@ -121,7 +121,7 @@ fn a_canvas_drawn_on_the_device_lands_as_its_pixels_do() {
     let mut src = Canvas2D::with_backend(16, 12, GPU);
     src.state.fill = color("red");
     src.fill_rect(0.0, 0.0, 16.0, 12.0);
-    src.state.fill = Style::Color(parse_color("#0000ff80").unwrap(), String::new());
+    src.state.fill = Style::Color(color_without_element("#0000ff80").unwrap(), String::new());
     src.fill_rect(4.0, 3.0, 8.0, 6.0);
     type Rect = (f32, f32, f32, f32);
     let cases: [(Rect, Rect); 3] = [
@@ -165,7 +165,7 @@ fn rects_paths_and_state() {
         assert_eq!(pixel(&mut c, 15, 15), [0, 0, 0, 0]);
         c.save();
         c.state.transform = c.state.transform.pre_translate(10.0, 10.0);
-        c.state.fill = Style::Color(parse_color("#00ff0080").unwrap(), String::new());
+        c.state.fill = Style::Color(color_without_element("#00ff0080").unwrap(), String::new());
         c.fill_rect(0.0, 0.0, 5.0, 5.0);
         c.restore();
         let p = pixel(&mut c, 12, 12);
@@ -178,7 +178,7 @@ fn rects_paths_and_state() {
         c.path.line_to(&t, 19.0, 19.0);
         c.path.line_to(&t, 19.0, 0.0);
         c.path.close();
-        c.state.fill = Style::Color(tiny_skia::Color::from_rgba8(0, 0, 255, 255), String::new());
+        c.state.fill = Style::Color(color_without_element("#00f").unwrap(), String::new());
         c.fill(None, false);
         assert_eq!(pixel(&mut c, 18, 17), [0, 0, 255, 255], "{backend:?}");
         assert!(c.is_point_in_path(None, 18.0, 17.0, false));
@@ -193,7 +193,7 @@ fn rects_paths_and_state() {
     );
     assert_eq!(
         serialize_color(parse_color("rgba(1, 2, 3, 0.5)").unwrap()),
-        "rgba(1, 2, 3, 0.502)"
+        "rgba(1, 2, 3, 0.5)"
     );
     assert_eq!(font_size("bold 12pt Arial"), 16.0);
 }
@@ -648,7 +648,7 @@ fn images_text_and_shadows_draw_on_the_gpu() {
 }
 
 #[test]
-fn colours_parse_fast_as_svgtypes_parses_them() {
+fn colours_parse_fast_as_the_style_system_parses_them() {
     for text in [
         "#ff6384",
         "#0f8",
@@ -662,14 +662,13 @@ fn colours_parse_fast_as_svgtypes_parses_them() {
         "rgba(10.5, 20.49, 30, 0.333)",
     ] {
         let fast = fast_color(text).expect(text);
-        let c: svgtypes::Color = text.parse().unwrap();
-        assert_eq!(
-            fast.to_color_u8(),
-            tiny_skia::ColorU8::from_rgba(c.red, c.green, c.blue, c.alpha),
-            "{text}"
-        );
+        let ParsedColor::Color(slow) = super::color::parse_css(text) else {
+            panic!("{text}");
+        };
+        assert_eq!(fast.to_color_u8(), slow.rgba.to_color_u8(), "{text}");
+        assert_eq!(slow.css, None, "{text}");
     }
-    // Other forms go through svgtypes.
+    // Other forms go through the style system's parser.
     for text in ["red", "rgb(10%, 20%, 30%)", "hsl(120, 50%, 50%)"] {
         assert!(fast_color(text).is_none(), "{text}");
         assert!(parse_color(text).is_some(), "{text}");
@@ -741,4 +740,53 @@ fn fonts_parse_as_the_shorthand() {
         (&f.families[0], f.size),
         (&FamilyName::Generic("sans-serif".into()), 10.0)
     );
+}
+
+/// HTML §4.12.5.1.6: canvas colours are CSS `<color>`s (CSS Color 4 and 5), serialized back by
+/// HTML's "serialization of a color": `#rrggbb` or `rgba()` in sRGB, CSS's serialization otherwise.
+#[test]
+fn canvas_colours_parse_as_css_colours() {
+    for (text, want) in [
+        ("rgb(255 231 184 / .21)", "rgba(255, 231, 184, 0.21)"),
+        ("rgb(0 255 0)", "#00ff00"),
+        ("rgba(255,255,255,0.5)", "rgba(255, 255, 255, 0.5)"),
+        ("rgba(0,0,0,0)", "rgba(0, 0, 0, 0)"),
+        ("hsl(120deg 100% 50% / 50%)", "rgba(0, 255, 0, 0.5)"),
+        ("hwb(120 0% 0%)", "#00ff00"),
+        ("rebeccapurple", "#663399"),
+        ("transparent", "rgba(0, 0, 0, 0)"),
+        ("#0f08", "rgba(0, 255, 0, 0.533)"),
+        ("  RED\n", "#ff0000"),
+        ("currentcolor", "#000000"),
+        ("color(srgb 0 1 0)", "color(srgb 0 1 0)"),
+        ("color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)"),
+        ("rgb(from red g r b)", "color(srgb 0 1 0)"),
+        ("lab(50 20 30)", "lab(50 20 30)"),
+        ("oklch(0.5 0.1 120 / 0.5)", "oklch(0.5 0.1 120 / 0.5)"),
+    ] {
+        let c = color_without_element(text).unwrap_or_else(|| panic!("{text}"));
+        assert_eq!(c.serialize(), want, "{text}");
+    }
+    for text in [
+        "",
+        "rgb(1, 2)",
+        "red blue",
+        "#ff",
+        "rgb(1 2 3,)",
+        "rgba(255, 0, 0, 1.)",
+        "rgb(1., 0, 0)",
+        "rgb(calc(1em / 1px) 0 0)",
+    ] {
+        assert!(color_without_element(text).is_none(), "{text:?}");
+    }
+    // Drawn in sRGB, clamped to its gamut.
+    let drawn = |t: &str| color_without_element(t).unwrap().rgba.to_color_u8();
+    assert_eq!(
+        drawn("color(srgb 0 1 0)"),
+        tiny_skia::ColorU8::from_rgba(0, 255, 0, 255)
+    );
+    assert_eq!(drawn("color(display-p3 1 0 0)").red(), 255);
+    assert_eq!(drawn("color(display-p3 1 0 0)").green(), 0);
+    // A system colour with no element takes the light colour scheme.
+    assert_ne!(drawn("ThreeDDarkShadow"), drawn("red"));
 }
