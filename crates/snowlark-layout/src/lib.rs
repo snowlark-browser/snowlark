@@ -1263,6 +1263,8 @@ mod tests;
 #[cfg(test)]
 mod tests_api;
 #[cfg(test)]
+mod tests_block;
+#[cfg(test)]
 mod tests_find;
 #[cfg(test)]
 mod tests_first_letter;
@@ -1284,6 +1286,8 @@ mod tests_more;
 mod tests_overflow;
 #[cfg(test)]
 mod tests_position;
+#[cfg(test)]
+mod tests_ratio;
 #[cfg(test)]
 mod tests_wpt;
 #[cfg(test)]

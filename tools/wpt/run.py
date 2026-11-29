@@ -541,7 +541,24 @@ def evaluate_reftest(test, size, shots, shot_dir):
     if root.error:
         return {'status': 'ERROR', 'message': root.error}
     variant = test[len(urllib.parse.urlsplit(test)._replace(query='', fragment='').geturl()):]
-    stack = [((test, ref + variant), rel) for ref, rel in reversed(root.references)]
+    # (as wptrunner builds the graph, a comparison of a relation and pair of files met before is left
+    # out: in a cycle such as A == B, B == A the second comparison is dropped and B ends the path)
+    # Each file's references are taken once, as the graph's nodes are built once.
+    compared, kept = set(), {}
+
+    def references_of(url, node):
+        if url in kept:
+            return kept[url]
+        out = []
+        for ref, rel in node.references:
+            key = (rel,) + tuple(sorted((url, ref + variant)))
+            if key not in compared:
+                compared.add(key)
+                out.append((ref, rel))
+        kept[url] = out
+        return out
+
+    stack = [((test, ref + variant), rel) for ref, rel in reversed(references_of(test, root))]
     seen, last = set(), None
     while stack:
         (lhs, rhs), relation = stack.pop()
@@ -566,9 +583,9 @@ def evaluate_reftest(test, size, shots, shot_dir):
         last = {'pair': (lhs, relation, rhs), 'max_difference': max_channel, 'pixels': pixels,
                 'fuzzy': fuzzy}
         if check_pass(max_channel, pixels, relation, fuzzy):
-            node = ref_node(rhs)
-            if node.references:
-                stack.extend(((rhs, ref + variant), rel) for ref, rel in reversed(node.references))
+            references = references_of(rhs, ref_node(rhs))
+            if references:
+                stack.extend(((rhs, ref + variant), rel) for ref, rel in reversed(references))
             else:
                 return dict(last, status='PASS', message=None)
     last = last or {}

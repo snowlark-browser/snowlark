@@ -150,29 +150,38 @@ pub(crate) fn contribution<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentSi
             max: max + margins,
         };
     }
-    let specified = match style.width() {
+    // css-sizing-4 §5.1: a definite height transfers through `aspect-ratio` into both content
+    // widths; with an indefinite one, `min-height` and `max-height` bound them (§5.2.2)
+    let pbv = edges.pb_v();
+    let ratio = style_ratio(&style);
+    let ratio_width = ratio.and_then(|r| {
+        let h = resolve_height(style.height(), outer_basis, pbv, sizing)?;
+        Some(width_from_ratio(h, r, pb, pbv, ratio_box_sizing(&style)))
+    });
+    let transferred = ratio.map(|r| transferred_width_bounds(&style, r, outer_basis, pb, pbv));
+    let sized = |get: &mut dyn FnMut() -> ContentSizes| match (ratio_width, transferred) {
+        (Some(w), _) => ContentSizes { min: w, max: w },
+        (None, Some(t)) => {
+            let c = get();
+            ContentSizes {
+                min: clamp(c.min + pb, t.0, t.1),
+                max: clamp(c.max + pb, t.0, t.1),
+            }
+        }
+        (None, None) => get().add(pb),
+    };
+    let width = style.width();
+    let specified = match width {
         SizeValue::LengthPercentage(lp) if !lp.has_percent() => {
             Some(to_border_box(lp.length, pb, sizing))
         }
-        SizeValue::MinContent => Some(get().min + pb),
-        SizeValue::MaxContent => Some(get().max + pb),
-        // (a definite height transfers through `aspect-ratio`, css-sizing-4 §5.1)
-        _ => own_basis
-            .zip(style_ratio(&style))
-            .map(|(h, r)| match sizing {
-                BoxSizing::BorderBox => (h + edges.pb_v()) * r,
-                BoxSizing::ContentBox => h * r + pb,
-            }),
+        SizeValue::MinContent => Some(sized(&mut get).min),
+        SizeValue::MaxContent => Some(sized(&mut get).max),
+        _ => ratio_width,
     };
     let mut sizes = match specified {
         Some(w) => ContentSizes { min: w, max: w },
-        None => {
-            let c = get();
-            ContentSizes {
-                min: c.min + pb,
-                max: c.max + pb,
-            }
-        }
+        None => sized(&mut get),
     };
     // A sizing keyword as a min or max width is the box's own min-content or max-content width;
     // `fit-content` is the min-content width in the min-content contribution and the max-content
@@ -181,10 +190,10 @@ pub(crate) fn contribution<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentSi
         SizeValue::LengthPercentage(lp) if !lp.has_percent() => {
             Some(to_border_box(lp.length, pb, sizing))
         }
-        SizeValue::MinContent => Some(get().min + pb),
-        SizeValue::MaxContent => Some(get().max + pb),
-        SizeValue::FitContent(None) if max_contribution => Some(get().max + pb),
-        SizeValue::FitContent(None) => Some(get().min + pb),
+        SizeValue::MinContent => Some(sized(&mut get).min),
+        SizeValue::MaxContent => Some(sized(&mut get).max),
+        SizeValue::FitContent(None) if max_contribution => Some(sized(&mut get).max),
+        SizeValue::FitContent(None) => Some(sized(&mut get).min),
         _ => None,
     };
     let max_width = match style.max_width() {
@@ -199,5 +208,24 @@ pub(crate) fn contribution<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentSi
     sizes.min = clamp(sizes.min, min, max);
     let (min, max) = (bound(min_width, true), bound(max_width, true));
     sizes.max = clamp(sizes.max, min, max);
+    if ratio.is_some() {
+        let (mut min, mut max) = (bound(min_width, false), bound(max_width, false));
+        if let Some(t) = transferred.filter(|_| is_auto_size(width)) {
+            (min, max) = with_transferred((min, max), t);
+        }
+        // css-sizing-4 §5.1.1: the automatic minimum of a width from the ratio is the content's
+        // min-content width (not past the maximum), unless the box scrolls
+        if ratio_width.is_some()
+            && min_width == SizeValue::Auto
+            && !style.overflow_x().is_scroll_container()
+            && !matches!(width, SizeValue::LengthPercentage(lp) if !lp.has_percent())
+        {
+            let m = get().min + pb;
+            let m = max.map_or(m, |x| m.min(x));
+            min = Some(min.map_or(m, |v| v.max(m)));
+        }
+        sizes.min = clamp(sizes.min, min, max);
+        sizes.max = clamp(sizes.max, min, max);
+    }
     sizes.add(margins)
 }

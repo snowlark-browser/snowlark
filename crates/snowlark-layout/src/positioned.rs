@@ -567,13 +567,30 @@ fn place_absolute<S: Style>(
     // The height where it does not depend on the width: an orthogonal flow's width is its block
     // size, what its content takes in that height, and percentages in the content resolve
     // against it (css-sizing-3 §5.2).
+    // css-sizing-4 §5.1, css-position-3 §5.1: with `aspect-ratio`, an automatic block size (here
+    // the height, in a flow that runs as the containing block's) follows the ratio from the width
+    // rather than stretching between the insets, unless only the block axis stretches with an
+    // automatic width; and only a height that is not automatic gives the width through the ratio.
+    // An explicit `stretch` self-alignment stretches its axis whatever the ratio (css-align-3
+    // §6.1.2: the insets alone only stretch an automatic size).
+    let ratio = if replaced { None } else { style_ratio(&style) };
+    let explicit = |a: &AxisInput| a.align == AxisAlign::Stretch && a.stretches(replaced_or_table);
+    let ratio_height = ratio.is_some()
+        && style.height().is_auto()
+        && !across.swaps()
+        && !explicit(&v)
+        && !(v.stretches(replaced_or_table)
+            && is_auto_size(style.width())
+            && !h.stretches(replaced_or_table));
+    // (and the width through the ratio, or its transferred bounds, only when not stretched so)
+    let ratio_width = ratio.filter(|_| !explicit(&h));
     let known_h = if replaced {
         None
     } else {
         let (min_h, max_h) = height_bounds(&style, Some(cbh), pbv, Some(stretch_h));
         match resolve_height(style.height(), Some(cbh), pbv, sizing) {
             Some(hh) => Some(clamp(hh, min_h, max_h)),
-            None if style.height().is_auto() && v.stretches(replaced_or_table) => {
+            None if style.height().is_auto() && v.stretches(replaced_or_table) && !ratio_height => {
                 Some(clamp(stretch_h, min_h, max_h).max(pbv))
             }
             None => None,
@@ -622,30 +639,36 @@ fn place_absolute<S: Style>(
         ),
     };
     let (min_w, max_w) = width_bounds(&style, Some(cbw), pbh, stretch_w, &mut content);
+    // (`min-height` and `max-height` transfer through the ratio to an automatic width, §5.2.2)
+    let (min_w, max_w) = match ratio_width.filter(|_| is_auto_size(style.width())) {
+        Some(r) => with_transferred(
+            (min_w, max_w),
+            transferred_width_bounds(&style, r, Some(cbh), pbh, pbv),
+        ),
+        None => (min_w, max_w),
+    };
     let stretch_width = h.stretches(replaced_or_table) && style.width().is_auto();
     let width = match specified_w {
         Some(_) if control && stretch_width => clamp(stretch_w, min_w, max_w).max(pbh),
         Some(w) if replaced => w,
         Some(w) => clamp(w, min_w, max_w),
-        None if h.stretches(replaced_or_table) => clamp(stretch_w, min_w, max_w).max(pbh),
-        // (through `aspect-ratio` from a height known here, css-sizing-4 §5.1)
-        None if known_h.is_some() && style_ratio(&style).is_some() => {
-            let (hh, r) = (known_h.unwrap_or(0.0), style_ratio(&style).unwrap_or(1.0));
-            let w = match sizing {
-                BoxSizing::BorderBox => hh * r,
-                BoxSizing::ContentBox => (hh - pbv).max(0.0) * r + pbh,
-            };
-            // (the automatic minimum size: its content's, css-sizing-4 §5.1)
+        // (through `aspect-ratio` from a height that is not automatic, css-sizing-4 §5.1)
+        None if known_h.is_some() && ratio_width.is_some() => {
+            let (hh, r) = (known_h.unwrap_or(0.0), ratio_width.unwrap_or(1.0));
+            let w = width_from_ratio(hh, r, pbh, pbv, ratio_box_sizing(&style));
+            // (the automatic minimum size: its content's, not past the maximum, §5.1.1)
             let auto_min = style.min_width().is_auto()
                 && !style.overflow_x().is_scroll_container()
                 && !style.overflow_y().is_scroll_container();
             let w = if auto_min {
-                w.max(content().min + pbh)
+                let m = content().min + pbh;
+                w.max(max_w.map_or(m, |x| m.min(x)))
             } else {
                 w
             };
             clamp(w, min_w, max_w).max(pbh)
         }
+        None if h.stretches(replaced_or_table) => clamp(stretch_w, min_w, max_w).max(pbh),
         None => clamp(
             content().shrink_to_fit((stretch_w - pbh).max(0.0)) + pbh,
             min_w,
@@ -662,7 +685,8 @@ fn place_absolute<S: Style>(
         None => resolve_height(style.height(), Some(cbh), pbv, sizing),
     };
     let (min_h, max_h) = height_bounds(&style, Some(cbh), pbv, Some(stretch_h));
-    let stretch_height = style.height().is_auto() && v.stretches(replaced_or_table);
+    let stretch_height =
+        style.height().is_auto() && v.stretches(replaced_or_table) && !ratio_height;
     let fixed_h = match specified_h {
         Some(_) if control && stretch_height => Some(clamp(stretch_h, min_h, max_h).max(pbv)),
         Some(hh) if replaced => Some(hh),

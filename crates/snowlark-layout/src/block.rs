@@ -32,6 +32,9 @@ pub(crate) struct BlockSizes {
     pub height: Option<f32>,
     pub min_height: Option<f32>,
     pub max_height: Option<f32>,
+    /// `height` is from `aspect-ratio` and grows to the content's height (not past `max_height`):
+    /// the automatic minimum size of css-sizing-4 §5.1.1.
+    pub ratio_min_content: bool,
     /// The space the box's custom scroll bars take ([`crate::gutter`]): between its border and
     /// padding, out of its content box.
     pub gutter: Sides,
@@ -71,59 +74,101 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
     } else {
         None
     };
-    // A shrink-to-fit width through `aspect-ratio` from a definite height (css-sizing-4 §2.2).
-    // (in an orthogonal flow; elsewhere the content's size still counts, css-sizing-4 §5.1)
-    let shrinks = space.edge_basis.is_some();
-    let ratio_width = shrinks
-        .then(|| style_ratio(&style))
-        .flatten()
-        .and_then(|r| {
-            let pbv = edges.pb_v();
-            let sizing = style.box_sizing();
-            let h = space
-                .fixed_height
-                .or_else(|| resolve_height(style.height(), space.cb_height, pbv, sizing))?;
-            Some(match sizing {
-                BoxSizing::BorderBox => (h * r).max(pb),
-                BoxSizing::ContentBox => (h - pbv).max(0.0) * r + pb,
-            })
-        });
+    let pbv = edges.pb_v();
+    let ratio = style_ratio(&style);
+    let ratio_sizing = ratio_box_sizing(&style);
+    // css-sizing-4 §5.1: with a definite height, `aspect-ratio` gives the box its content widths
+    // (both the ratio's width), and an automatic width is their fit-content size rather than the
+    // stretch-fit one.
+    let ratio_width = ratio.and_then(|r| {
+        let h = space
+            .fixed_height
+            .or_else(|| resolve_height(style.height(), space.cb_height, pbv, style.box_sizing()))?;
+        Some(width_from_ratio(h, r, pb, pbv, ratio_sizing))
+    });
     let width_value = used_inline_size(cx, id, style.width());
+    let basis = (!space.inline_pct_auto).then_some(space.cb_width);
+    // (with an indefinite height, the ratio bounds the content widths through `min-height` and
+    // `max-height`, css-sizing-4 §5.2.2)
+    let transferred = ratio
+        .filter(|_| ratio_width.is_none())
+        .map(|r| transferred_width_bounds(&style, r, space.cb_height, pb, pbv));
     let mut sizes_cache: Option<ContentSizes> = None;
-    let mut content = || {
-        if let Some(c) = sizes_cache {
-            return c;
+    // The content-box min/max-content widths: the content's own (`own`), or as the ratio sets them.
+    let mut content = |own: bool| {
+        if let (false, Some(w)) = (own, ratio_width) {
+            let w = (w - pb).max(0.0);
+            return ContentSizes { min: w, max: w };
         }
-        // (an orthogonal flow's definite block size is there for percentages in its content)
-        let c = match space.fixed_height.filter(|_| space.edge_basis.is_some()) {
-            Some(h) => {
-                let saved = cx.pct_height_basis.replace((h - edges.pb_v()).max(0.0));
-                let c = cx.content_sizes(id);
-                cx.pct_height_basis = saved;
+        let c = match sizes_cache {
+            Some(c) => c,
+            None => {
+                // (the box's definite height is there for percentage heights in its content, CSS 2
+                // §10.5, so that they transfer through ratios into its content widths: an
+                // orthogonal flow's given block size, or its own `height`)
+                let own = space
+                    .fixed_height
+                    .filter(|_| space.edge_basis.is_some())
+                    .or_else(|| {
+                        resolve_height(style.height(), space.cb_height, pbv, style.box_sizing())
+                    });
+                let c = match own {
+                    Some(h) => {
+                        let saved = cx.pct_height_basis.replace((h - pbv).max(0.0));
+                        let c = cx.content_sizes(id);
+                        cx.pct_height_basis = saved;
+                        c
+                    }
+                    None => cx.content_sizes(id),
+                };
+                sizes_cache = Some(c);
                 c
             }
-            None => cx.content_sizes(id),
         };
-        sizes_cache = Some(c);
-        c
+        match transferred.filter(|_| !own) {
+            Some(t) => ContentSizes {
+                min: (clamp(c.min + pb, t.0, t.1) - pb).max(0.0),
+                max: (clamp(c.max + pb, t.0, t.1) - pb).max(0.0),
+            },
+            None => c,
+        }
     };
-    let basis = (!space.inline_pct_auto).then_some(space.cb_width);
     let (width, margin_left, margin_right) = if let Some(w) = space.fixed_width {
         (w, edges.ml(), edges.mr())
     } else {
         let sizing = style.box_sizing();
-        let specified = resolve_width(width_value, basis, pb, sizing, stretch, &mut content);
-        let (min, max) = width_bounds(&style, basis, pb, stretch, &mut content);
+        let specified = resolve_width(width_value, basis, pb, sizing, stretch, &mut || {
+            content(false)
+        });
+        let (mut min, mut max) = width_bounds(&style, basis, pb, stretch, &mut || content(false));
+        if let Some(r) = ratio.filter(|_| is_auto_size(width_value)) {
+            let t = transferred_width_bounds(&style, r, space.cb_height, pb, pbv);
+            (min, max) = with_transferred((min, max), t);
+        }
+        // css-sizing-4 §5.1.1: a width the ratio gives has an automatic minimum of the content's
+        // min-content width (not past the maximum), unless the box scrolls
+        if ratio_width.is_some()
+            && style.min_width() == SizeValue::Auto
+            && !style.overflow_x().is_scroll_container()
+            && matches!(
+                width_value,
+                SizeValue::Auto
+                    | SizeValue::MinContent
+                    | SizeValue::MaxContent
+                    | SizeValue::FitContent(_)
+            )
+        {
+            let m = content(true).min + pb;
+            let m = max.map_or(m, |x| m.min(x));
+            min = Some(min.map_or(m, |v| v.max(m)));
+        }
         let auto_width = specified.is_none();
         let w = match specified {
             Some(w) => w,
             None => {
                 let auto = match space.mode {
-                    WidthMode::Fill if justify.is_none() => stretch,
-                    _ => match ratio_width {
-                        Some(w) => w,
-                        None => content().shrink_to_fit((stretch - pb).max(0.0)) + pb,
-                    },
+                    WidthMode::Fill if justify.is_none() && ratio_width.is_none() => stretch,
+                    _ => content(false).shrink_to_fit((stretch - pb).max(0.0)) + pb,
                 };
                 finish_auto(width_value, auto, basis, pb, sizing)
             }
@@ -147,7 +192,6 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
             (w, edges.ml(), edges.mr())
         }
     };
-    let pbv = edges.pb_v();
     let sizing = style.box_sizing();
     let (min_height, max_height) = if space.content_height {
         (None, None)
@@ -165,6 +209,7 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
             .flatten();
         height_bounds(&style, space.cb_height, pbv, stretch)
     };
+    let mut ratio_min_content = false;
     let height = match space.fixed_height {
         Some(h) => Some(h),
         None => (!space.content_height)
@@ -181,8 +226,12 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
             })
             .flatten()
             .or_else(|| {
-                // aspect-ratio with an auto height (css-sizing-4 §2.2)
-                style_ratio(&style).map(|r| width / r)
+                // an automatic height from `aspect-ratio` (css-sizing-4 §5.1), with an automatic
+                // minimum of the content's height unless the box scrolls (§5.1.1)
+                let r = ratio?;
+                ratio_min_content = style.min_height() == SizeValue::Auto
+                    && !style.overflow_y().is_scroll_container();
+                Some(height_from_ratio(width, r, pb, pbv, ratio_sizing))
             })
             .map(|h| clamp(h, min_height, max_height)),
     };
@@ -194,6 +243,7 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
         height,
         min_height,
         max_height,
+        ratio_min_content,
         gutter: crate::gutter::gutter(cx.tree.b(id)),
     }
 }
@@ -632,11 +682,11 @@ pub(crate) fn layout_block_container_box<S: Style>(
     let last_baseline;
     let collapse_top = !independent && border.top == 0.0 && padding.top == 0.0;
     let height_auto = sizes.height.is_none();
-    let collapse_bottom = !independent
-        && border.bottom == 0.0
-        && padding.bottom == 0.0
-        && height_auto
-        && sizes.min_height.is_none_or(|m| m <= edges.pb_v());
+    // (the last child's bottom margin adjoins the box's while its height is `auto`; it collapses
+    // with it only if `min-height` and `max-height` leave the auto height as it is, and is dropped
+    // otherwise: `bottom_strut` below)
+    let collapse_bottom =
+        !independent && border.bottom == 0.0 && padding.bottom == 0.0 && height_auto;
     // A box with no in-flow content whose top and bottom margins adjoin collapses through when its
     // used height is zero, whatever `height`, `min-height` and `max-height` compute to
     // (csswg-drafts issue 8919; CSS 2 §8.3.1 names zero or `auto` heights): `through` is undone
@@ -647,6 +697,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
     let mut end = Strut::of(edges.mb());
     let mut through = false;
     let mut through_bottom: Option<Strut> = None;
+    let mut bottom_strut: Option<Strut> = None;
 
     // The in-flow content's bounds (CSS Overflow 3 §2.2), in the border box's coordinates.
     let mut inflow: Option<Rect> = None;
@@ -740,7 +791,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
                 through_bottom = Some(r.bottom_strut);
             }
         } else if collapse_bottom {
-            end = end.join(r.bottom_strut);
+            bottom_strut = Some(r.bottom_strut);
         }
         r.height
     };
@@ -794,6 +845,10 @@ pub(crate) fn layout_block_container_box<S: Style>(
         auto_content = contained.intrinsic_height.unwrap_or(0.0);
     }
     let used_height = match sizes.height {
+        Some(h) if sizes.ratio_min_content => {
+            let content = auto_content.max(0.0) + edges.pb_v() + legend_shift;
+            h.max(sizes.max_height.map_or(content, |m| content.min(m)))
+        }
         Some(h) => h,
         None => clamp(
             finish_auto(
@@ -915,10 +970,17 @@ pub(crate) fn layout_block_container_box<S: Style>(
     if through && used_height > 0.0 {
         through = false;
     }
-    // A box that does not collapse through keeps its empty children's margins inside unless its
-    // bottom margin collapses with theirs (`height: auto`, no `min-height`: CSS 2 §8.3.1).
+    // CSS 2 §8.3.1: the last child's bottom margin collapses with the box's only while the box's
+    // used height is its auto height; when `min-height` or `max-height` changes that, the margin
+    // is dropped (it is not part of the auto height either). The same for a box that does not
+    // collapse through and its empty children's margins.
+    let at_auto_height =
+        (used_height - (auto_content.max(0.0) + edges.pb_v() + legend_shift)).abs() < 0.01;
+    if let Some(s) = bottom_strut.filter(|_| at_auto_height) {
+        end = end.join(s);
+    }
     if let Some(s) = through_bottom {
-        if through || (collapse_bottom && sizes.min_height.is_none_or(|m| m <= 0.0)) {
+        if through || (collapse_bottom && at_auto_height) {
             end = end.join(s);
         }
     }

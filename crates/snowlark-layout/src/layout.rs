@@ -534,6 +534,7 @@ impl<'a, S: Style> Cx<'a, S> {
                 let b = self.tree.b_mut(id);
                 crate::gutter::set_bars(b, bars);
                 b.cache.intrinsic = None;
+                b.cache.intrinsic_at = None;
                 crate::flex_grid::scrollbars_changed(self, id);
                 self.stats.relaid += 1;
                 r = self.dispatch(id, kind, space, bfc.as_deref_mut(), at);
@@ -597,9 +598,17 @@ impl<'a, S: Style> Cx<'a, S> {
         if self.tree.b(id).style.view() != self.frame {
             return self.content_sizes_across(id);
         }
-        if self.pct_height_basis.is_some() {
-            // (sizes that depend on a height basis are not the box's cached ones)
-            return crate::intrinsic::compute_content_sizes(self, id);
+        if let Some(basis) = self.pct_height_basis {
+            // (sizes that depend on a height basis are cached with it, apart from the box's own)
+            let b = self.tree.b(id);
+            if let Some((pass, at, sizes)) = b.cache.intrinsic_at {
+                if at == basis && (pass == self.pass || !b.is_dirty()) {
+                    return sizes;
+                }
+            }
+            let sizes = crate::intrinsic::compute_content_sizes(self, id);
+            self.tree.b_mut(id).cache.intrinsic_at = Some((self.pass, basis, sizes));
+            return sizes;
         }
         let b = self.tree.b(id);
         if let Some((pass, sizes)) = b.cache.intrinsic {

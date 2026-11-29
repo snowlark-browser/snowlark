@@ -22,6 +22,9 @@ pub(crate) struct CachedLayout<S: Style> {
 pub(crate) struct BoxCache<S: Style> {
     pub layout: Option<Box<CachedLayout<S>>>,
     pub intrinsic: Option<(u32, ContentSizes)>,
+    /// The intrinsic inline sizes computed with a percentage-height basis (`Cx::pct_height_basis`),
+    /// with that basis.
+    pub intrinsic_at: Option<(u32, f32, ContentSizes)>,
     /// The intrinsic inline sizes as an orthogonal flow's parent sees them (its block size,
     /// CSS Writing Modes 4 §7.3.2).
     pub intrinsic_across: Option<(u32, ContentSizes)>,
@@ -45,6 +48,7 @@ impl<S: Style> Default for BoxCache<S> {
         BoxCache {
             layout: None,
             intrinsic: None,
+            intrinsic_at: None,
             intrinsic_across: None,
             inline: None,
             inline_stale: true,
@@ -61,6 +65,7 @@ impl<S: Style> BoxCache<S> {
     pub fn invalidate(&mut self) {
         self.layout = None;
         self.intrinsic = None;
+        self.intrinsic_at = None;
         self.intrinsic_across = None;
         self.height_reaches_width = None;
         if let Some(t) = &mut self.taffy {

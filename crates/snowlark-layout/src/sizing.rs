@@ -298,6 +298,82 @@ pub(crate) fn style_ratio<S: Style>(s: &S) -> Option<f32> {
     r.ratio.filter(|v| *v > 0.0 && v.is_finite())
 }
 
+/// The box `aspect-ratio` sizes: the `box-sizing` one, but always the content box for
+/// `auto && <ratio>` (css-sizing-4 §5.1).
+pub(crate) fn ratio_box_sizing<S: Style>(s: &S) -> BoxSizing {
+    if s.aspect_ratio().auto {
+        BoxSizing::ContentBox
+    } else {
+        s.box_sizing()
+    }
+}
+
+/// The border-box width a preferred aspect ratio `r` (width / height) gives the border-box height
+/// `height` (css-sizing-4 §5.1). `pb`/`pbv`: horizontal/vertical padding and border.
+pub(crate) fn width_from_ratio(height: f32, r: f32, pb: f32, pbv: f32, sizing: BoxSizing) -> f32 {
+    match sizing {
+        BoxSizing::BorderBox => (height * r).max(pb),
+        BoxSizing::ContentBox => (height - pbv).max(0.0) * r + pb,
+    }
+}
+
+/// The border-box height a preferred aspect ratio `r` gives the border-box width `width`.
+pub(crate) fn height_from_ratio(width: f32, r: f32, pb: f32, pbv: f32, sizing: BoxSizing) -> f32 {
+    match sizing {
+        BoxSizing::BorderBox => (width / r).max(pbv),
+        BoxSizing::ContentBox => (width - pb).max(0.0) / r + pbv,
+    }
+}
+
+/// css-sizing-4 §5.2.2 (size transfers): the border-box minimum and maximum widths that a box with
+/// the preferred aspect ratio `r` and an automatic width takes from its `min-height` and
+/// `max-height` (`basis`: their percentage basis). The minimum is never above the maximum.
+pub(crate) fn transferred_width_bounds<S: Style>(
+    s: &S,
+    r: f32,
+    basis: Option<f32>,
+    pb: f32,
+    pbv: f32,
+) -> (Option<f32>, Option<f32>) {
+    let (min_h, max_h) = height_bounds(s, basis, pbv, None);
+    let sizing = ratio_box_sizing(s);
+    let min = min_h
+        .filter(|h| *h > 0.0)
+        .map(|h| width_from_ratio(h, r, pb, pbv, sizing));
+    let max = max_h.map(|h| width_from_ratio(h, r, pb, pbv, sizing));
+    let max = match (min, max) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (_, b) => b,
+    };
+    (min, max)
+}
+
+/// Adds transferred bounds `t` to a box's own min/max widths: the transferred minimum never goes
+/// past the box's own maximum, the transferred maximum only lowers it (css-sizing-4 §5.2.2).
+pub(crate) fn with_transferred(
+    (min, max): (Option<f32>, Option<f32>),
+    t: (Option<f32>, Option<f32>),
+) -> (Option<f32>, Option<f32>) {
+    let mut out = (min, max);
+    if let Some(tmin) = t.0 {
+        let v = max.map_or(tmin, |m| tmin.min(m));
+        out.0 = Some(min.map_or(v, |m| m.max(v)));
+    }
+    if let Some(tmax) = t.1 {
+        out.1 = Some(max.map_or(tmax, |m| m.min(tmax)));
+    }
+    out
+}
+
+/// Whether a `width` (or `height`) value behaves as `auto` for `aspect-ratio`.
+pub(crate) fn is_auto_size(v: SizeValue) -> bool {
+    match v {
+        SizeValue::Auto => true,
+        SizeValue::CalcSize(c) => c.basis == CalcSizeBasis::Auto,
+        _ => false,
+    }
+}
+
 /// Resolves `auto` horizontal margins of a block-level box in normal flow (CSS 2 §10.3.3): with the
 /// border-box width fixed, both auto margins center the box, one takes the remaining space, and an
 /// over-constrained box ignores its end margin, unless its parent aligns descendants (`legacy`,

@@ -243,5 +243,35 @@ class _Unstoppable:
         return self._proc.wait(timeout=timeout)
 
 
+class ReferenceGraph(unittest.TestCase):
+    """evaluate_reftest walks the references as wptrunner builds them: a comparison met before is left out."""
+    BASE = 'http://web-platform.test:8000/'
+
+    def evaluate(self, graph, differing=()):
+        nodes = {}
+        for name, refs in graph.items():
+            node = runner.RefNode(self.BASE + name)
+            node.references = [(self.BASE + r, '==') for r in refs]
+            nodes[self.BASE + name] = node
+        shots = {(url, 'size'): {'status': 'OK', 'png': url} for url in nodes}
+
+        def differences(lhs, rhs):
+            pair = {lhs[len(self.BASE):], rhs[len(self.BASE):]}
+            return (255, 1) if any(set(d) == pair for d in differing) else (0, 0)
+        with mock.patch.object(runner, 'ref_node', lambda u: nodes[u]), \
+                mock.patch.object(runner, 'differences', differences), \
+                mock.patch.object(runner, 'reftest_fuzzy', lambda *a: None):
+            return runner.evaluate_reftest(self.BASE + 't', 'size', shots, '')['status']
+
+    def test_references_that_match_each_other_end_the_path(self):
+        self.assertEqual(self.evaluate({'t': ['a'], 'a': ['b'], 'b': ['a']}), 'PASS')
+        self.assertEqual(self.evaluate({'t': ['a'], 'a': ['b'], 'b': ['a']}, [('a', 'b')]), 'FAIL')
+
+    def test_a_reference_reached_twice_keeps_its_references(self):
+        graph = {'t': ['a', 'b'], 'a': ['c'], 'b': ['c'], 'c': ['d'], 'd': []}
+        self.assertEqual(self.evaluate(graph, [('c', 'd')]), 'FAIL')
+        self.assertEqual(self.evaluate(graph), 'PASS')
+
+
 if __name__ == '__main__':
     unittest.main()
