@@ -688,6 +688,11 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    and `-webkit-zoom-out` as aliases of the standard keywords (beside the `-moz-` ones); and
    `::-webkit-date-and-time-value` among the named `::-webkit-` parts, so that `@supports selector()`
    accepts it.
+110. **`lh` with `line-height: normal`** (`font_metrics.rs`, `device/servo.rs` `calc_line_height`,
+   `device/gecko.rs`): `FontMetrics::normal_line_height`, which the embedder's provider fills with the
+   first available font's ascent, descent and line gap, is what `normal` resolves to for the `lh` and
+   `rlh` units (CSS Values 4 §6.1.1); without it 1.2em. Upstream resolved `normal` to 0, so
+   `height: 1lh` collapsed a box whenever its line height was `normal`.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

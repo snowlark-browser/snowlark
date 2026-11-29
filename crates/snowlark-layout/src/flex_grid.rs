@@ -2185,8 +2185,12 @@ fn build_fragment<S: Style>(
             y + l.size.height + l.margin.bottom,
         );
         inflow = Some(inflow.map_or(margin_box, |a| unite(a, margin_box)));
+        // A container in another writing mode was laid out through `Cx::layout` in its own frame,
+        // like a leaf (see `compute_child_layout`): its result, mapped into this frame with its
+        // out-of-flow boxes' static positions, is the leaf's, not its taffy state's.
+        let foreign = cb.style.view() != cx.frame;
         let frag = match cb.kind {
-            BoxKind::Flex | BoxKind::Grid => {
+            BoxKind::Flex | BoxKind::Grid if !foreign => {
                 let (f, o) = nested_fragment(cx, c);
                 oof.extend(o.into_iter().map(|o| o.shifted(offset.x, offset.y)));
                 f

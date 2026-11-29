@@ -22,6 +22,10 @@ pub struct FontMetrics {
     pub ic_width: Option<Length>,
     /// The ascent of the font (a value is always available for this).
     pub ascent: Length,
+    /// Snowlark patch: the used value of `line-height: normal` for the first available font (its
+    /// ascent, descent and line gap), which the `lh` and `rlh` units resolve against (CSS Values 4
+    /// §6.1.1). `None` when the provider cannot tell.
+    pub normal_line_height: Option<Length>,
     /// Script scale down factor for math-depth 1.
     /// https://w3c.github.io/mathml-core/#dfn-scriptpercentscaledown
     pub script_percent_scale_down: Option<f32>,
@@ -38,6 +42,7 @@ impl Default for FontMetrics {
             cap_height: None,
             ic_width: None,
             ascent: Length::new(0.0),
+            normal_line_height: None,
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }

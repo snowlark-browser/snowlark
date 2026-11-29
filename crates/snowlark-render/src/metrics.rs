@@ -113,6 +113,15 @@ impl FontMetricsProvider for TextMetrics {
             cap_height: (m.cap_height > 0.0).then(|| Length::new(m.cap_height)),
             ic_width: ic,
             ascent: Length::new(m.ascent),
+            // `line-height: normal` as line layout sets it (the primary font's ascent, descent and
+            // line gap, each rounded to a whole pixel: `snowlark-layout`'s `line_metrics`), for `lh`
+            // and `rlh` (CSS Values 4 §6.1.1).
+            normal_line_height: {
+                let round = |v: f32| (v + 0.5).floor();
+                Some(Length::new(
+                    round(m.ascent) + round(m.descent) + round(m.line_gap),
+                ))
+            },
             script_percent_scale_down: None,
             script_script_percent_scale_down: None,
         }

@@ -173,6 +173,7 @@ impl Device {
                 None
             },
             ascent: gecko_metrics.mAscent,
+            normal_line_height: None,
             script_percent_scale_down: if gecko_metrics.mScriptPercentScaleDown > 0. {
                 Some(gecko_metrics.mScriptPercentScaleDown)
             } else {

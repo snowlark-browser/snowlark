@@ -722,21 +722,21 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                 } else {
                     None
                 };
+                // The growth limit becomes the largest of these contributions, even when that is zero: an
+                // empty item in an `auto` track gives it a growth limit of 0, not an infinite one (CSS Grid 2
+                // §12.5 step 2), which later spanning items distribute "up to limits" against (§12.5.1).
+                // Nothing reads this axis's growth limits while the span-1 items are measured.
                 if let Some(planned_increase) = planned_increase {
                     let track = &mut axis_tracks[track_index as usize];
-                    track.growth_limit_planned_increase =
-                        f32_max(track.growth_limit_planned_increase, planned_increase);
+                    track.growth_limit = if track.growth_limit == f32::INFINITY {
+                        planned_increase
+                    } else {
+                        f32_max(track.growth_limit, planned_increase)
+                    };
                 }
             }
 
             for track in axis_tracks.iter_mut() {
-                if track.growth_limit_planned_increase > 0.0 {
-                    track.growth_limit = if track.growth_limit == f32::INFINITY {
-                        track.growth_limit_planned_increase
-                    } else {
-                        f32_max(track.growth_limit, track.growth_limit_planned_increase)
-                    };
-                }
                 track.infinitely_growable = false;
                 track.growth_limit_planned_increase = 0.0;
                 if track.growth_limit < track.base_size {

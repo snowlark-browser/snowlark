@@ -94,6 +94,13 @@ the source; `git log -p vendor/taffy` shows the diff.
     size transferred from a definite cross size through the aspect ratio, so an item `height: 75px;
     aspect-ratio: 1` with a child wider than 75px had 75px as its automatic minimum width instead
     of its content's min-content width.
+17. **A zero contribution sets a track's growth limit** (`compute/grid/track_sizing.rs`,
+    `resolve_intrinsic_track_sizes`, the span-1 step): css-grid-2 §12.5 step 2 sets an intrinsic
+    track's growth limit to the largest max-content (or min-content) contribution of its span-1 items.
+    Upstream applied it only when that was above zero, so a track holding only empty items kept an
+    infinite growth limit and took an equal share of a spanning item's space, which §12.5.1 gives
+    "up to limits" to the tracks that can still grow (rows `auto auto` with an empty item in the
+    first and an item spanning both: 0px and the item's height, not half each).
 
 To move to a newer taffy: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `.\dev.ps1 test --release --package snowlark-layout`.

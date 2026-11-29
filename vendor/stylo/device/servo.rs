@@ -142,8 +142,15 @@ impl Device {
         _element: Option<()>,
     ) -> NonNegativeLength {
         (match font.line_height {
-            // TODO: compute `normal` from the font metrics
-            LineHeight::Normal => CSSPixelLength::new(0.),
+            // Snowlark patch: `normal` from the first available font's metrics, as layout uses it
+            // (CSS Inline 3 §5.1), so `1lh` is one line of text set with `line-height: normal`.
+            // Without metrics, 1.2em: the usual normal line height of a font.
+            LineHeight::Normal => {
+                let size = font.font_size.computed_size();
+                self.query_font_metrics(false, font, size, QueryFontMetricsFlags::empty(), true)
+                    .normal_line_height
+                    .unwrap_or(size * 1.2)
+            },
             LineHeight::Number(number) => font.font_size.computed_size() * number.0,
             LineHeight::Length(length) => length.0,
         })

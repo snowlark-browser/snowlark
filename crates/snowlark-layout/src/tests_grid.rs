@@ -394,3 +394,37 @@ fn aspect_ratio_height_of_a_grid_does_not_go_below_its_content() {
     assert_eq!(rect(&f, grid).height, 100.0);
     assert_eq!(rect(&f, item).y, rect(&f, grid).y);
 }
+
+#[test]
+fn an_empty_item_gives_its_auto_row_a_zero_growth_limit() {
+    // css-grid-2 §12.5 step 2: a track's growth limit is the largest max-content contribution of its
+    // span-1 items, zero for an empty one; §12.5.1 then gives a spanning item's space "up to limits",
+    // so all 40px go to the second `auto` row (which has no item of its own) and the first stays 0px
+    // tall.
+    let mut t = T::new();
+    let r0 = t.root();
+    let auto = || TrackListItem::Track(TrackSize::Breadth(TrackBreadth::Auto));
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.width = SizeValue::px(300.0);
+        s.grid_template_rows = tracks(vec![auto(), auto(), px_track(10.0)]);
+    });
+    let empty = t.doc.block(grid, |s| {
+        s.grid_row_start = GridLine::Line(1);
+        s.grid_row_end = GridLine::Line(2);
+    });
+    let spanning = t.doc.block(grid, |s| {
+        s.grid_row_start = GridLine::Line(1);
+        s.grid_row_end = GridLine::Span(2);
+        s.height = SizeValue::px(40.0);
+    });
+    let last = t.doc.block(grid, |s| {
+        s.grid_row_start = GridLine::Line(3);
+        s.grid_row_end = GridLine::Line(4);
+    });
+    let f = t.run(400.0, 400.0);
+    let g = rect(&f, grid);
+    assert_eq!(rect(&f, empty).height, 0.0);
+    assert_eq!(rect(&f, spanning).height, 40.0);
+    assert_eq!(rect(&f, last).y - g.y, 40.0);
+}

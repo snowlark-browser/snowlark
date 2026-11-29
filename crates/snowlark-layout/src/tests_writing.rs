@@ -715,3 +715,38 @@ fn self_start_of_an_abspos_box_is_in_its_own_writing_mode() {
     assert_eq!(rect(&f, a).x - cx, 0.0);
     assert_eq!(rect(&f, b).x - cx, 80.0);
 }
+
+#[test]
+fn a_vertical_flex_container_in_a_grid_is_laid_out_in_its_own_writing_mode() {
+    // A `vertical-rl` flex container as an item of a horizontal grid: its flex items and the static
+    // position of its absolutely positioned child (css-flexbox-1 §4.1, as if it were the sole item)
+    // start at its block-start edge, the right one (CSS Writing Modes 4 §7.3).
+    let mut t = T::new();
+    let root = t.root();
+    let grid = t.doc.block(root, |s| {
+        s.display = Display::GRID;
+        s.position = Position::Relative;
+    });
+    let flex = t.doc.block(grid, |s| {
+        s.display = Display::FLEX;
+        s.writing_mode = WritingMode::VerticalRl;
+        s.width = px(100.0);
+        s.height = px(100.0);
+    });
+    let item = t.doc.block(flex, |s| {
+        s.writing_mode = WritingMode::VerticalRl;
+        s.width = px(50.0);
+        s.height = px(50.0);
+        s.flex_shrink = 0.0;
+    });
+    let abspos = t.doc.block(flex, |s| {
+        s.writing_mode = WritingMode::VerticalRl;
+        s.position = Position::Absolute;
+        s.width = px(40.0);
+        s.height = px(40.0);
+    });
+    let f = t.run(800.0, 600.0);
+    let c = rect(&f, flex);
+    assert_eq!(rect(&f, item), Rect::new(c.x + 50.0, c.y, 50.0, 50.0));
+    assert_eq!(rect(&f, abspos), Rect::new(c.x + 60.0, c.y, 40.0, 40.0));
+}
