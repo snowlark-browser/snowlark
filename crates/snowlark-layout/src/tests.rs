@@ -1697,6 +1697,93 @@ fn hit_test_finds_the_innermost_box_and_text() {
     assert_eq!(hit.text_offset, Some(3));
 }
 
+/// CSS Transforms 1 §6: an element whose transform is not invertible is not displayed, so neither
+/// it nor its content is hit, and the point goes to what is under it.
+#[test]
+fn hit_test_skips_an_element_with_a_non_invertible_transform() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let under = t.doc.block(r0, |s| s.height = SizeValue::px(200.0));
+    let flat = t.doc.block(under, |s| {
+        s.width = SizeValue::px(100.0);
+        s.height = SizeValue::px(100.0);
+    });
+    let child = t.doc.block(flat, |s| s.height = SizeValue::px(100.0));
+    let f = t.run(400.0, 400.0);
+    assert_eq!(
+        hit_test(&f, Point::new(50.0, 50.0), t.viewport)
+            .unwrap()
+            .node,
+        child
+    );
+    for m in [
+        snowlark_paint::Matrix::scale(0.0, 0.0),
+        snowlark_paint::Matrix::scale(0.0, 1.0),
+        snowlark_paint::Matrix::new(1.0, 1.0, 1.0, 1.0, 0.0, 0.0),
+    ] {
+        t.doc.restyle(flat, |s| s.transform = Some(m));
+        let f = t.run(400.0, 400.0);
+        for point in [Point::new(50.0, 50.0), Point::new(1.0, 1.0)] {
+            let hit = hit_test(&f, point, t.viewport).unwrap();
+            assert_eq!(hit.node, under, "{m:?} at {point:?}");
+        }
+    }
+}
+
+/// CSS Backgrounds 3 §5.3: outside the curve of its border edge a box takes no pointer events (its
+/// replaced content neither), and the point goes to what is under it.
+#[test]
+fn hit_test_follows_the_border_radius_curve() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let under = t.doc.block(r0, |s| s.height = SizeValue::px(200.0));
+    let round = t.doc.block(under, |s| {
+        s.width = SizeValue::px(200.0);
+        s.height = SizeValue::px(100.0);
+        // (50% of each side: an ellipse)
+        s.border_radius = [(
+            LengthPercentage::percent(50.0),
+            LengthPercentage::percent(50.0),
+        ); 4];
+    });
+    let f = t.run(400.0, 400.0);
+    let at = |x, y| hit_test(&f, Point::new(x, y), t.viewport).unwrap().node;
+    assert_eq!(at(100.0, 50.0), round);
+    assert_eq!(at(5.0, 50.0), round);
+    // (20,15): (80/100)² + (35/50)² > 1, outside the ellipse; each corner alike
+    assert_eq!(at(20.0, 15.0), under);
+    assert_eq!(at(180.0, 15.0), under);
+    assert_eq!(at(20.0, 85.0), under);
+    assert_eq!(at(180.0, 85.0), under);
+}
+
+/// The point is mapped through transforms in single precision; an edge it reaches in exact
+/// arithmetic stays the edge (the left and top edges are in the box, the right and bottom ones not).
+#[test]
+fn hit_test_maps_a_point_onto_a_scaled_edge() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let under = t.doc.block(r0, |s| s.height = SizeValue::px(100.0));
+    let wrap = t.doc.block(under, |s| s.padding_px(200.0));
+    let small = t.doc.block(wrap, |s| {
+        s.width = SizeValue::px(10.0);
+        s.height = SizeValue::px(10.0);
+        s.transform = Some(snowlark_paint::Matrix::scale(0.2, 0.2));
+    });
+    // (and a box whose edges are off the 1/64 px grid, after it at 0.34, 410.34)
+    let wrap2 = t.doc.block(under, |s| s.padding_px(0.34));
+    let fraction = t.doc.block(wrap2, |s| s.height = SizeValue::px(10.0));
+    let f = t.run(800.0, 800.0);
+    // the 10px box at 200,200 is scaled about its centre (205,205) to 204..206
+    let at = |x, y| hit_test(&f, Point::new(x, y), t.viewport).unwrap().node;
+    assert_eq!(at(204.0, 204.0), small);
+    assert_eq!(at(205.0, 205.0), small);
+    assert_ne!(at(206.0, 206.0), small);
+    assert_ne!(at(203.9, 205.0), small);
+    assert_eq!(at(0.34, 410.34), fraction);
+    assert_ne!(at(0.33, 412.0), fraction);
+}
+
 /// A generated box is hit as its originating element (CSSOM View §5 `elementFromPoint()`, UI
 /// Events §3.1: pseudo-elements are not event targets, the element they belong to is). An absolutely
 /// positioned `::before` is laid out in its containing block, not inside the link, so the fragment

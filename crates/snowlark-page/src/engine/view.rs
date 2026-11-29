@@ -79,6 +79,18 @@ fn svg_hit(r: &Renderer, svg: NodeId, p: Point) -> Option<NodeId> {
     q.hit(svg, kurbo::Point::new(p.x as f64, p.y as f64))
 }
 
+/// [`svg_hit`] for `elementsFromPoint()`: every element under the point inside the outermost `svg`
+/// element `svg`, topmost first.
+fn svg_hit_all(r: &Renderer, svg: NodeId, p: Point) -> Vec<NodeId> {
+    let Some(q) = r.svg_query() else {
+        return Vec::new();
+    };
+    if !snowlark_render::svg_geometry::is_outermost_svg(q.dom(), svg) {
+        return Vec::new();
+    }
+    q.hit_all(svg, kurbo::Point::new(p.x as f64, p.y as f64))
+}
+
 /// Whether `el` is an HTML element whose box stays replaced with `display: inline` (an atomic
 /// inline, not an inline box), for the scroll and client sizes.
 fn inline_replaced(dom: &Dom, el: NodeId) -> bool {
@@ -1587,9 +1599,12 @@ impl Engine {
                     Point::new(x as f32, y as f32),
                     &options,
                 );
+                // Each node counts once, by its topmost box (a pseudo-element's boxes apart from
+                // its element's), and gives its element: a text node its parent, an element in a
+                // shadow tree its host in the scope's tree. An element right after itself (a
+                // `::before` over its own element) is not repeated, as browsers list them.
                 let push = |n: NodeId, out: &mut Vec<NodeId>| {
                     let mut n = Some(n);
-                    // Text: its parent element; shadow trees: retargeted to the host.
                     while let Some(id) = n {
                         if dom.is_element(id) {
                             break;
@@ -1597,25 +1612,22 @@ impl Engine {
                         n = layout_parent(&dom, id);
                     }
                     if let Some(e) = n.map(retargeted) {
-                        if !out.contains(&e) {
+                        if out.last() != Some(&e) {
                             out.push(e);
                         }
                     }
                 };
+                let mut seen: Vec<(NodeId, bool)> = Vec::new();
                 for hit in &hits {
-                    // SVG 2 §16.5: in an outermost `svg` element, the graphics element hit and its
-                    // ancestors up to it come first.
-                    if let Some(p) = hit.content_point {
-                        if let Some(target) = svg_hit(r, hit.node, p) {
-                            let mut c = Some(target);
-                            while let Some(id) = c {
-                                if id == hit.node {
-                                    break;
-                                }
-                                push(id, &mut out);
-                                // (out of a `use` element's tree, on through the `use`)
-                                c = dom.parent_element(id).or_else(|| dom.host(dom.root(id)));
-                            }
+                    let key = (hit.node, hit.generated);
+                    if seen.contains(&key) {
+                        continue;
+                    }
+                    seen.push(key);
+                    // SVG 2 §16.5: in an outermost `svg` element, what is hit inside it first.
+                    if let Some(p) = hit.content_point.filter(|_| !hit.generated) {
+                        for id in svg_hit_all(r, hit.node, p) {
+                            push(id, &mut out);
                         }
                     }
                     push(hit.node, &mut out);
@@ -1623,7 +1635,6 @@ impl Engine {
             }
             if let Some(root) = dom.document_element(doc) {
                 if out.last() != Some(&root) {
-                    out.retain(|&e| e != root);
                     out.push(root);
                 }
             }

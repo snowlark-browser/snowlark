@@ -4793,22 +4793,28 @@ pub struct HitTestResult {
     /// The point is on the default summary of a `details` element without a `summary` child (the
     /// hit node is then that element).
     pub default_summary: bool,
+    /// The fragment hit is a generated box (`::before`, `::after`, `::marker`, ...) or its text:
+    /// `node` is then its originating element (CSSOM View §5 lists a pseudo-element's box apart
+    /// from its element's boxes).
+    pub generated: bool,
 }
 
 /// Finds the topmost fragment under a point. Fragments come in painting order, so the last one that
 /// contains the point is the answer: each is tested as it comes and only the latest hit is kept (no
 /// allocation per fragment).
 pub(crate) struct HitSink {
-    /// The transforms in effect, each with its inverse (identity when not invertible).
-    transforms: Vec<(Matrix, Matrix)>,
+    /// The transforms in effect, each with its inverse: `None` when it is not invertible (CSS
+    /// Transforms 1 §6: such an element and its content are not displayed, so nothing under it is
+    /// hit).
+    transforms: Vec<(Matrix, Option<Matrix>)>,
     /// The clips in effect, each with its radii (CSS Backgrounds 3 §5.3: overflow clips follow the
     /// padding box curve) and the inverse transform of the coordinates it was set in: a clip
     /// applies in the space of the box that sets it (CSS Overflow 3 §3, CSS Transforms 1 §3), so
     /// clips across a transform cannot be intersected as rectangles, and each is tested on its own.
-    clips: Vec<(Rect, Radii, Matrix)>,
+    clips: Vec<(Rect, Radii, Option<Matrix>)>,
     /// The `clip-path` paths in effect (CSS Masking 1 §5: what they clip out takes no pointer
     /// events), each with its fill rule and the inverse transform of its coordinates.
-    paths: Vec<(Vec<Vec<Point>>, bool, Matrix)>,
+    paths: Vec<(Vec<Vec<Point>>, bool, Option<Matrix>)>,
     path: Vec<Option<NodeId>>,
     point: Point,
     best: Option<HitTestResult>,
@@ -4816,12 +4822,14 @@ pub(crate) struct HitSink {
     all: Option<Vec<HitTestResult>>,
     /// The border box of the last default summary painted (in the coordinates it was painted in).
     summary_rect: Option<Rect>,
+    /// Whether what is being recorded is generated content (see [`HitTestResult::generated`]).
+    generated: bool,
 }
 
 impl HitSink {
     pub fn new(point: Point) -> HitSink {
         HitSink {
-            transforms: vec![(Matrix::IDENTITY, Matrix::IDENTITY)],
+            transforms: vec![(Matrix::IDENTITY, Some(Matrix::IDENTITY))],
             clips: Vec::new(),
             paths: Vec::new(),
             path: Vec::new(),
@@ -4829,6 +4837,7 @@ impl HitSink {
             best: None,
             all: None,
             summary_rect: None,
+            generated: false,
         }
     }
 
@@ -4847,37 +4856,69 @@ impl HitSink {
         all
     }
 
-    /// The point in the coordinates of what is being painted.
-    fn local_point(&self) -> Point {
-        self.transforms.last().unwrap().1.apply(self.point)
+    /// The point mapped by `inverse` into the coordinates it was set in: `None` in the space of a
+    /// transform that is not invertible. A coordinate within single precision error of the 1/64 px
+    /// grid is put on it, so that a point an edge maps to in exact arithmetic (a scaled box's edge
+    /// under the point that maps to it) is not moved off the edge by the matrices' rounding.
+    fn mapped(&self, inverse: Option<Matrix>) -> Option<Point> {
+        const NEAR: f32 = 1.0 / 4096.0;
+        let snap = |v: f32| {
+            let g = (v * 64.0).round() / 64.0;
+            if (v - g).abs() <= NEAR {
+                g
+            } else {
+                v
+            }
+        };
+        let p = inverse?.apply(self.point);
+        Some(Point::new(snap(p.x), snap(p.y)))
     }
 
-    /// Whether `rect` (in the current coordinates) is under the point, inside the clips.
-    fn hits(&self, rect: Rect) -> Option<Point> {
-        let p = self.local_point();
-        if !rect.contains(p) {
+    /// The point in the coordinates of what is being painted.
+    fn local_point(&self) -> Option<Point> {
+        self.mapped(self.transforms.last().unwrap().1)
+    }
+
+    /// Whether `rect` (in the current coordinates; with rounded corners `radii`) is under the
+    /// point, inside the clips.
+    fn hits(&self, rect: Rect, radii: &Radii) -> Option<Point> {
+        let p = self.local_point()?;
+        let inside = if radii.is_zero() {
+            rect.contains(p)
+        } else {
+            rounded_rect_contains(rect, radii, p)
+        };
+        if !inside {
             return None;
         }
         let in_clips = self.clips.iter().all(|(r, radii, inverse)| {
-            let q = inverse.apply(self.point);
-            if radii.is_zero() {
-                r.contains(q)
-            } else {
-                rounded_rect_contains(*r, radii, q)
-            }
+            self.mapped(*inverse).is_some_and(|q| {
+                if radii.is_zero() {
+                    r.contains(q)
+                } else {
+                    rounded_rect_contains(*r, radii, q)
+                }
+            })
         });
         let in_paths = self.paths.iter().all(|(contours, even_odd, inverse)| {
-            crate::clip::path_contains(contours, *even_odd, inverse.apply(self.point))
+            self.mapped(*inverse)
+                .is_some_and(|q| crate::clip::path_contains(contours, *even_odd, q))
         });
         (in_clips && in_paths).then_some(p)
     }
 
     fn record(&mut self, rect: Rect, text_offset: Option<u32>) {
-        self.record_with(rect, text_offset, None);
+        self.record_with(rect, &Radii::ZERO, text_offset, None);
     }
 
-    fn record_with(&mut self, rect: Rect, text_offset: Option<u32>, content: Option<Point>) {
-        let Some(p) = self.hits(rect) else {
+    fn record_with(
+        &mut self,
+        rect: Rect,
+        radii: &Radii,
+        text_offset: Option<u32>,
+        content: Option<Point>,
+    ) {
+        let Some(p) = self.hits(rect, radii) else {
             return;
         };
         let chain: Vec<NodeId> = self.path.iter().rev().flatten().copied().collect();
@@ -4890,6 +4931,7 @@ impl HitSink {
             text_offset,
             content_point: content.map(|c| Point::new(p.x - c.x, p.y - c.y)),
             default_summary: self.summary_rect.is_some_and(|r| r.contains(p)),
+            generated: self.generated,
         };
         if let Some(all) = &mut self.all {
             all.push(hit);
@@ -4932,7 +4974,13 @@ impl<S: Style> Sink<S> for HitSink {
         ) {
             return;
         }
-        self.record(Rect::new(at.x, at.y, f.size.width, f.size.height), None);
+        self.generated = b.node.is_none() && b.pseudo_of.is_some();
+        self.record_with(
+            Rect::new(at.x, at.y, f.size.width, f.size.height),
+            &hit_radii(f, b),
+            None,
+            None,
+        );
     }
 
     fn text(&mut self, size: Size, t: &TextFragment<S>, at: Point) {
@@ -4940,11 +4988,13 @@ impl<S: Style> Sink<S> for HitSink {
             return;
         }
         let rect = Rect::new(at.x, at.y, size.width, size.height);
-        let Some(local) = self.hits(rect) else {
+        let Some(local) = self.hits(rect, &Radii::ZERO) else {
             return;
         };
         // The cluster under the point (ltr runs).
         let offset = t.dom_offset(cluster_boundary_at(t, local.x - at.x));
+        // (text without a node of its own is generated: a pseudo-element's `content`)
+        self.generated = t.node.is_none();
         self.path.push(t.node);
         self.record(rect, Some(offset));
         self.path.pop();
@@ -4970,8 +5020,10 @@ impl<S: Style> Sink<S> for HitSink {
         if !svg_root && (!b.style.pointer_events() || b.style.visibility() != Visibility::Visible) {
             return;
         }
+        self.generated = b.node.is_none() && b.pseudo_of.is_some();
         self.record_with(
             Rect::new(at.x, at.y, f.size.width, f.size.height),
+            &hit_radii(f, b),
             None,
             content,
         );
@@ -5001,8 +5053,7 @@ impl<S: Style> Sink<S> for HitSink {
 
     fn push_transform(&mut self, m: Matrix) {
         let t = m.then(&self.transforms.last().unwrap().0);
-        self.transforms
-            .push((t, t.inverse().unwrap_or(Matrix::IDENTITY)));
+        self.transforms.push((t, t.inverse()));
     }
 
     fn pop_transform(&mut self) {
@@ -5022,8 +5073,18 @@ impl<S: Style> Sink<S> for HitSink {
     }
 
     fn wants(&self, overflow: Rect) -> bool {
-        overflow.contains(self.local_point())
+        self.local_point().is_some_and(|p| overflow.contains(p))
     }
+}
+
+/// The corners of a box's border edge for hit testing (CSS Backgrounds 3 §5.3: the area outside
+/// the curve of the border edge does not take pointer events on the element's behalf). An inline
+/// box's pieces on several lines keep their corners at its ends only: they are tested square.
+fn hit_radii<S: Style>(f: &Fragment<S>, b: &BoxFragment<S>) -> Radii {
+    if b.flags & fragment_flags::INLINE_BOX != 0 {
+        return Radii::ZERO;
+    }
+    radii(&b.style, f.size)
 }
 
 #[cfg(test)]

@@ -965,6 +965,80 @@ impl SvgQuery<'_> {
         self.hit_children(svg, m, p)
     }
 
+    /// Every element of the SVG fragment `svg` (outermost) under `p` (as for [`SvgQuery::hit`]),
+    /// topmost first, for `elementsFromPoint()` (CSSOM View §5): each graphics element hit per
+    /// `pointer-events` (SVG 2 §16.5, §16.6), and after what it contains each container something
+    /// in which is hit (or that is hit by `pointer-events: bounding-box`). A `text` element is one
+    /// only where its own characters are hit.
+    pub fn hit_all(&self, svg: NodeId, p: Point) -> Vec<NodeId> {
+        let m = self.local_transform(svg);
+        let mut out = Vec::new();
+        self.hit_children_all(svg, m, p, &mut out);
+        out
+    }
+
+    fn hit_children_all(&self, parent: NodeId, m: Matrix, p: Point, out: &mut Vec<NodeId>) {
+        let children: Vec<NodeId> = self.dom.children(parent).collect();
+        for &c in children.iter().rev() {
+            if !is_svg(&self.dom, c)
+                || !self.displayed(c)
+                || !self.passes_conditions(c)
+                || !self.switch_chooses(c)
+                || never_rendered(local(&self.dom, c))
+            {
+                continue;
+            }
+            let cm = m * self.local_transform(c);
+            self.hit_element_all(c, cm, p, out);
+        }
+    }
+
+    fn hit_element_all(&self, n: NodeId, m: Matrix, p: Point, out: &mut Vec<NodeId>) {
+        let name = local(&self.dom, n);
+        let containing = is_rendered_container(name) && name != "use";
+        // (`pointer-events: bounding-box` makes a text element a target by its box, as one hit)
+        let bbox_text =
+            name == "text" && self.prop(n, "pointer-events").as_deref() == Some("bounding-box");
+        if (!containing && name != "text") || bbox_text {
+            out.extend(self.hit_element(n, m, p));
+            return;
+        }
+        if self.prop(n, "pointer-events").as_deref() == Some("none")
+            || m.determinant().abs() < 1e-12
+        {
+            return;
+        }
+        let q = m.inverse() * p;
+        if name == "text" {
+            let Some(layout) = self.text_layout(n) else {
+                return;
+            };
+            for c in layout.chars.iter().rev() {
+                if c.hidden || out.contains(&c.owner) {
+                    continue;
+                }
+                if self.char_hit(c, q) {
+                    out.push(c.owner);
+                }
+            }
+            return;
+        }
+        // (a container is listed after what it holds, and only when something in it is hit: over
+        // its bounding box alone the point is on no graphics element, SVG 2 §16.4, and goes to
+        // what is under the `svg`, or the `svg` itself)
+        let before = out.len();
+        self.hit_children_all(n, m, p, out);
+        if out.len() > before
+            || (name != "svg"
+                && self.prop(n, "pointer-events").as_deref() == Some("bounding-box")
+                && self
+                    .bbox(n, BBoxOptions::default())
+                    .is_some_and(|r| r.contains(q)))
+        {
+            out.push(n);
+        }
+    }
+
     fn hit_children(&self, parent: NodeId, m: Matrix, p: Point) -> Option<NodeId> {
         let children: Vec<NodeId> = self.dom.children(parent).collect();
         for &c in children.iter().rev() {
@@ -1089,23 +1163,25 @@ impl SvgQuery<'_> {
     /// element each character is in (its `tspan`, `textPath`, `a` or the `text` itself).
     fn hit_text(&self, text_el: NodeId, q: Point) -> Option<NodeId> {
         let layout = self.text_layout(text_el)?;
-        for c in layout.chars.iter().rev() {
-            if c.hidden {
-                continue;
-            }
-            let Some((fill, stroke)) = self.hit_areas(c.owner) else {
-                continue;
-            };
-            // (SVG 2 §16.6: text hits by character cell, so that a point in a cell is over its
-            // fill and its stroke alike; a stroke reaches beyond the cell too)
-            let cell = c.cell();
-            if ((fill || stroke) && geom::contains_fill(&cell, q, false))
-                || (stroke && geom::contains_stroke(&cell, q, &self.stroke_style(c.owner)))
-            {
-                return Some(c.owner);
-            }
-        }
-        None
+        layout
+            .chars
+            .iter()
+            .rev()
+            .find(|c| !c.hidden && self.char_hit(c, q))
+            .map(|c| c.owner)
+    }
+
+    /// Whether `q` hits character `c` of a text layout, by the pointer events of the element it is
+    /// in.
+    fn char_hit(&self, c: &crate::svg_text::TextChar, q: Point) -> bool {
+        let Some((fill, stroke)) = self.hit_areas(c.owner) else {
+            return false;
+        };
+        // (SVG 2 §16.6: text hits by character cell, so that a point in a cell is over its fill
+        // and its stroke alike; a stroke reaches beyond the cell too)
+        let cell = c.cell();
+        ((fill || stroke) && geom::contains_fill(&cell, q, false))
+            || (stroke && geom::contains_stroke(&cell, q, &self.stroke_style(c.owner)))
     }
 
     /// Whether `r` (in `svg`'s user space) intersects `n`'s bounding box or encloses it (SVG 2

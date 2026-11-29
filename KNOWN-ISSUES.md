@@ -257,8 +257,15 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 ## Editing and input
 
 - **Pointer and focus path.** Touch and pen input are not implemented. Autofocus, `inert` on non-HTML elements and in
-  iframes, and `:focus-visible` after a click are partly missing, and `elementsFromPoint()` order is wrong for some
-  SVG, table and margin cases. (ref 126)
+  iframes, and `:focus-visible` after a click are partly missing, and `elementsFromPoint()` does not list the HTML
+  content of an SVG `foreignObject`. (ref 126)
+- **Wheel scrolling picks its box by geometry.** The box a wheel turn scrolls is the smallest scroll container
+  under the pointer, not the nearest scrollable ancestor of the element hit there: a scroller with
+  `pointer-events: none`, or one covered by another element, still scrolls. (ref 979)
+- **3D transforms are flattened.** `perspective`, `translateZ()` and `transform-style: preserve-3d` are drawn and
+  hit tested as 2D transforms. (ref 980)
+- **Hover after a layout change.** When content moves under a pointer that stays still, the new element's
+  `mouseover` comes before its `:hover` style applies. (ref 981)
 
 ## Browser UI
 
