@@ -5498,6 +5498,28 @@ impl Renderer {
         )
     }
 
+    /// A `font` set on a context of the canvas element `node` (HTML §4.12.5.1.5), computed against
+    /// the element's font (against `10px sans-serif` when it has no style: not in this document,
+    /// or not rendered). The inner `None`: not a CSS `font` value; the outer: no document.
+    pub fn canvas_element_font(
+        &self,
+        node: NodeId,
+        text: &str,
+    ) -> Option<Option<crate::canvas::CanvasFont>> {
+        let doc = self.doc.as_deref()?;
+        let values = {
+            let dom = doc.dom.borrow();
+            doc.engine.computed_style(&dom, &doc.data, node)
+        };
+        let stylist = doc.engine.stylist();
+        Some(crate::canvas::font_for_element(
+            text,
+            stylist.device(),
+            stylist.quirks_mode(),
+            values.as_deref(),
+        ))
+    }
+
     /// CSSOM `getComputedStyle(node).getPropertyValue(name)` for a property whose resolved value is
     /// the computed value (`snowlark_style::computed::needs_layout` is false): no layout needed.
     pub fn resolved_style_property(&self, node: NodeId, name: &str) -> Option<String> {

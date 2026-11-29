@@ -141,10 +141,19 @@ pub struct State {
     pub shadow_offset: (f32, f32),
     pub shadow_blur: f32,
     pub shadow_color: String,
-    pub font: String,
+    pub font: CanvasFont,
     pub text_align: String,
     pub text_baseline: String,
     pub direction: String,
+    /// HTML "Text styles": `lang` as set, and the keyword attributes as their IDL values.
+    pub lang: String,
+    pub font_kerning: String,
+    pub font_stretch: String,
+    pub font_variant_caps: String,
+    pub text_rendering: String,
+    /// `letterSpacing` and `wordSpacing`: CSS `<length>`s, serialized as set.
+    pub letter_spacing: String,
+    pub word_spacing: String,
     pub image_smoothing: bool,
     /// `filter` as set ([`State::set_filter`]), and its functions (`None`: no filtering).
     pub filter: String,
@@ -153,6 +162,22 @@ pub struct State {
 }
 
 impl State {
+    /// The `font` setter's effect: the font, and `fontStretch` and `fontVariantCaps` become the
+    /// font's own width and caps (they are its `font-stretch` and `font-variant-caps`, which the
+    /// shorthand sets; setting them afterwards changes them alone).
+    pub fn set_font(&mut self, font: CanvasFont) {
+        self.font_variant_caps = if font.spec.small_caps {
+            "small-caps"
+        } else {
+            "normal"
+        }
+        .into();
+        self.font_stretch = font::width_keyword(font.spec.stretch)
+            .unwrap_or("normal")
+            .into();
+        self.font = font;
+    }
+
     /// HTML "Filters", the `filter` setter: `none`, or a CSS `<filter-value-list>`; any other value
     /// (a CSS-wide keyword among them) is ignored (`false`).
     pub fn set_filter(&mut self, value: &str) -> bool {
@@ -264,10 +289,17 @@ impl Default for State {
             shadow_offset: (0.0, 0.0),
             shadow_blur: 0.0,
             shadow_color: "rgba(0, 0, 0, 0)".into(),
-            font: "10px sans-serif".into(),
+            font: CanvasFont::default(),
             text_align: "start".into(),
             text_baseline: "alphabetic".into(),
             direction: "inherit".into(),
+            lang: "inherit".into(),
+            font_kerning: "auto".into(),
+            font_stretch: "normal".into(),
+            font_variant_caps: "normal".into(),
+            text_rendering: "auto".into(),
+            letter_spacing: "0px".into(),
+            word_spacing: "0px".into(),
             image_smoothing: true,
             filter: "none".into(),
             filter_ops: None,
@@ -275,6 +307,9 @@ impl Default for State {
         }
     }
 }
+
+mod font;
+pub use font::{font_for_element, font_without_element, parse_spacing, CanvasFont};
 
 mod color;
 pub use color::{
@@ -727,6 +762,67 @@ impl CanvasPath {
         };
     }
 
+    /// `roundRect()` (HTML §4.12.5.1.14) once its radii are normalized: `radii` is upper left,
+    /// upper right, lower right, lower left, each `[x, y]`, non-negative, finite and already scaled
+    /// so that no two corners on one edge overlap. A negative `w` flips the rectangle horizontally
+    /// (the left radii are drawn on the right) and a negative `h` vertically, which also turns the
+    /// winding counterclockwise when exactly one of them is negative. Each corner is a quarter
+    /// ellipse as one cubic Bézier; the subpath is closed and a new one starts at (x, y).
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect(
+        &mut self,
+        t: &Transform,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [[f32; 2]; 4],
+    ) {
+        if !finite(&[x, y, w, h]) {
+            return;
+        }
+        if radii.iter().all(|r| r[0] == 0.0 && r[1] == 0.0) {
+            self.rect(t, x, y, w, h);
+            return;
+        }
+        let sx = if w < 0.0 { -1.0 } else { 1.0 };
+        let sy = if h < 0.0 { -1.0 } else { 1.0 };
+        let [ul, ur, lr, ll] = radii.map(|[rx, ry]| [rx * sx, ry * sy]);
+        // A quarter ellipse from `from` to `to` around the rectangle corner `c`.
+        const K: f32 = 0.552_284_8;
+        let corner = |p: &mut Self, from: (f32, f32), c: (f32, f32), to: (f32, f32)| {
+            if from == c && c == to {
+                return;
+            }
+            p.cubic_to(
+                t,
+                from.0 + K * (c.0 - from.0),
+                from.1 + K * (c.1 - from.1),
+                to.0 + K * (c.0 - to.0),
+                to.1 + K * (c.1 - to.1),
+                to.0,
+                to.1,
+            );
+        };
+        self.move_to(t, x + ul[0], y);
+        self.line_to(t, x + w - ur[0], y);
+        corner(self, (x + w - ur[0], y), (x + w, y), (x + w, y + ur[1]));
+        self.line_to(t, x + w, y + h - lr[1]);
+        corner(
+            self,
+            (x + w, y + h - lr[1]),
+            (x + w, y + h),
+            (x + w - lr[0], y + h),
+        );
+        self.line_to(t, x + ll[0], y + h);
+        corner(self, (x + ll[0], y + h), (x, y + h), (x, y + h - ll[1]));
+        self.line_to(t, x, y + ul[1]);
+        corner(self, (x, y + ul[1]), (x, y), (x + ul[0], y));
+        self.close();
+        self.move_to(t, x, y);
+        self.shape = PathShape::Other;
+    }
+
     /// `ellipse()`/`arc()`: the arc in user space as cubic Béziers (each up to a quarter turn). One
     /// full circle on an otherwise empty path (a current point exactly at its start draws no line)
     /// is a circle primitive: its segments are only added when something needs them.
@@ -948,7 +1044,9 @@ pub struct Canvas2D {
 
 /// A canvas `font` value resolved against a document's fonts.
 struct ResolvedFont {
+    /// The serialized `font`, and the `fontStretch` and caps the faces were chosen for.
     value: String,
+    stretch: FontStretch,
     /// The text engine and font environment it was resolved with (by address: a web font arriving
     /// makes a new environment).
     engine: usize,
@@ -2294,7 +2392,7 @@ impl Canvas2D {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\"><text x=\"{x}\" y=\"{y}\" text-anchor=\"{anchor}\" dominant-baseline=\"{baseline}\" style=\"font: {font}; white-space: pre\" {paint}>{text}</text></svg>",
             w = self.width.max(1),
             h = self.height.max(1),
-            font = escape(&self.state.font),
+            font = escape(&self.state.font.css),
             text = escape(text),
         )
     }
@@ -2335,11 +2433,19 @@ impl Canvas2D {
         let engine: &TextEngine = &fonts.text;
         let engine_id = Arc::as_ptr(&fonts.text) as usize;
         let env_id = Arc::as_ptr(&fonts.env) as usize;
+        // (`fontStretch` and `fontVariantCaps`, which setting `font` sets to its own, are part of
+        // what the resolved font is for)
+        let stretch = keyword_stretch(&self.state.font_stretch).unwrap_or(FontStretch::NORMAL);
+        let small_caps = self.state.font_variant_caps == "small-caps";
         let current = self.font.as_ref().is_some_and(|f| {
-            f.value == self.state.font && f.engine == engine_id && f.env == env_id
+            f.value == self.state.font.css
+                && f.stretch == stretch
+                && f.small_caps == small_caps
+                && f.engine == engine_id
+                && f.env == env_id
         });
         if !current {
-            let spec = parse_font(&self.state.font);
+            let spec = &self.state.font.spec;
             // CSS Fonts 4 §4.1: an @font-face family stands for its loaded faces, best match first.
             let mut names: Vec<&str> = Vec::new();
             for family in &spec.families {
@@ -2367,7 +2473,7 @@ impl Canvas2D {
                 families: &names,
                 weight: spec.weight,
                 style: spec.style,
-                stretch: FontStretch::NORMAL,
+                stretch,
                 // (a canvas font's `font-optical-sizing` is its initial `auto`)
                 variation: snowlark_paint::FontVariationRequest {
                     slope: match spec.style {
@@ -2390,12 +2496,13 @@ impl Canvas2D {
                 .ok()?;
             let m = engine.metrics(engine.primary_font(list), spec.size);
             self.font = Some(ResolvedFont {
-                value: self.state.font.clone(),
+                value: self.state.font.css.clone(),
+                stretch,
                 engine: engine_id,
                 env: env_id,
                 list,
                 size: spec.size,
-                small_caps: spec.small_caps,
+                small_caps,
                 ascent: m.ascent,
                 descent: m.descent,
             });
@@ -2564,7 +2671,7 @@ impl Canvas2D {
 
     /// `measureText(text).width` and the font's ascent and descent, in CSS px.
     pub fn measure_text(&mut self, fonts: &Fonts, text: &str) -> (f32, f32, f32) {
-        let size = font_size(&self.state.font);
+        let size = self.state.font.spec.size;
         if text.is_empty() {
             return (0.0, size * 0.8, size * 0.2);
         }
@@ -2580,7 +2687,7 @@ impl Canvas2D {
         }
         let svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100000\" height=\"1000\"><text x=\"0\" y=\"500\" style=\"font: {}; white-space: pre\">{}</text></svg>",
-            self.state.font.replace('"', "&quot;").replace('<', "&lt;"),
+            self.state.font.css.replace('"', "&quot;").replace('<', "&lt;"),
             text.replace('&', "&amp;").replace('<', "&lt;")
         );
         let options = usvg::Options {
@@ -2708,12 +2815,14 @@ fn gpu_frame(width: u32, height: u32, pixels: Option<Vec<u8>>) -> Option<Frame> 
     })
 }
 
-/// A canvas `font` value (CSS Fonts 4 `font` shorthand): the family list, weight, style and size in
-/// px. Values that do not parse give the canvas default, `10px sans-serif`.
+/// A computed canvas `font` ([`CanvasFont`]): the family list, weight, style, stretch (a
+/// percentage) and size in px.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FontSpec {
     pub families: Vec<FamilyName>,
     pub weight: u16,
     pub style: FontStyle,
+    pub stretch: f32,
     pub size: f32,
     /// `font-variant: small-caps`.
     pub small_caps: bool,
@@ -2791,120 +2900,20 @@ fn shape_small_caps(
     Some(())
 }
 
-/// Parses the `font` shorthand: `[style] [variant] [weight] [stretch] size[/line-height] family,
-/// ...`.
-pub fn parse_font(font: &str) -> FontSpec {
-    let default = || FontSpec {
-        families: vec![FamilyName::Generic("sans-serif".into())],
-        weight: 400,
-        style: FontStyle::Normal,
-        size: 10.0,
-        small_caps: false,
+/// The width class `fontStretch` asks for; `None` for `normal`, which leaves the font's own.
+fn keyword_stretch(keyword: &str) -> Option<FontStretch> {
+    let class = match keyword {
+        "ultra-condensed" => 1,
+        "extra-condensed" => 2,
+        "condensed" => 3,
+        "semi-condensed" => 4,
+        "semi-expanded" => 6,
+        "expanded" => 7,
+        "extra-expanded" => 8,
+        "ultra-expanded" => 9,
+        _ => return None,
     };
-    let mut weight = 400;
-    let mut style = FontStyle::Normal;
-    let mut small_caps = false;
-    let mut rest = font.trim();
-    loop {
-        let (word, after) = match rest.find(char::is_whitespace) {
-            Some(i) => (&rest[..i], rest[i..].trim_start()),
-            None => (rest, ""),
-        };
-        let lower = word.to_ascii_lowercase();
-        match lower.as_str() {
-            "small-caps" => small_caps = true,
-            "normal" | "ultra-condensed" | "extra-condensed" | "condensed" | "semi-condensed"
-            | "semi-expanded" | "expanded" | "extra-expanded" | "ultra-expanded" => {}
-            "italic" => style = FontStyle::Italic,
-            "oblique" => style = FontStyle::Oblique,
-            "bold" | "bolder" => weight = 700,
-            "lighter" => weight = 300,
-            w if w.len() == 3 && w.parse::<u16>().is_ok_and(|n| (1..=1000).contains(&n)) => {
-                weight = w.parse().unwrap()
-            }
-            _ => break,
-        }
-        if after.is_empty() {
-            return default();
-        }
-        rest = after;
-    }
-    // The size, maybe with a line height.
-    let (size_word, families) = match rest.find(char::is_whitespace) {
-        Some(i) => (&rest[..i], rest[i..].trim()),
-        None => return default(),
-    };
-    let size_part = size_word.split('/').next().unwrap_or(size_word);
-    let Some(size) = css_font_size(size_part) else {
-        return default();
-    };
-    let families: Vec<FamilyName> = families
-        .split(',')
-        .filter_map(|f| {
-            let f = f.trim();
-            let quoted = f.len() >= 2
-                && (f.starts_with('"') && f.ends_with('"')
-                    || f.starts_with('\'') && f.ends_with('\''));
-            if quoted {
-                Some(FamilyName::Named(f[1..f.len() - 1].to_string()))
-            } else if f.is_empty() {
-                None
-            } else if is_generic_keyword(f) {
-                Some(FamilyName::Generic(f.to_ascii_lowercase()))
-            } else {
-                // Unquoted names are identifiers separated by single spaces.
-                Some(FamilyName::Named(
-                    f.split_whitespace().collect::<Vec<_>>().join(" "),
-                ))
-            }
-        })
-        .collect();
-    if families.is_empty() {
-        return default();
-    }
-    FontSpec {
-        families,
-        weight,
-        style,
-        size,
-        small_caps,
-    }
-}
-
-/// A `font-size` value in px (absolute units, em/rem against 16 px, the absolute-size keywords).
-fn css_font_size(s: &str) -> Option<f32> {
-    let lower = s.to_ascii_lowercase();
-    let keyword = match lower.as_str() {
-        "xx-small" => Some(9.0),
-        "x-small" => Some(10.0),
-        "small" => Some(13.0),
-        "medium" => Some(16.0),
-        "large" => Some(18.0),
-        "x-large" => Some(24.0),
-        "xx-large" => Some(32.0),
-        "xxx-large" => Some(48.0),
-        _ => None,
-    };
-    if keyword.is_some() {
-        return keyword;
-    }
-    for (unit, k) in [
-        ("px", 1.0),
-        ("pt", 4.0 / 3.0),
-        ("pc", 16.0),
-        ("in", 96.0),
-        ("cm", 96.0 / 2.54),
-        ("mm", 96.0 / 25.4),
-        ("rem", 16.0),
-        ("em", 16.0),
-        ("%", 0.16),
-    ] {
-        if let Some(n) = lower.strip_suffix(unit) {
-            let v: f32 = n.parse().ok()?;
-            return (v.is_finite() && v >= 0.0).then_some(v * k);
-        }
-    }
-    None
+    Some(FontStretch(class))
 }
 
 /// The system fonts for the CPU backend's text: the renderer's, or (when it gave none, because
@@ -2914,21 +2923,6 @@ fn cpu_fonts(given: &Fonts) -> Arc<usvg::fontdb::Database> {
         Some(db) => db.clone(),
         None => given.text.font_database(),
     }
-}
-
-/// The `font-size` of a canvas `font` value in px (CSS px, pt and em/rem against 16 px).
-pub fn font_size(font: &str) -> f32 {
-    for part in font.split_whitespace() {
-        let part = part.split('/').next().unwrap_or(part);
-        for (unit, k) in [("px", 1.0), ("pt", 4.0 / 3.0), ("rem", 16.0), ("em", 16.0)] {
-            if let Some(n) = part.strip_suffix(unit) {
-                if let Ok(v) = n.parse::<f32>() {
-                    return v * k;
-                }
-            }
-        }
-    }
-    10.0
 }
 
 /// Converts a page image (premultiplied BGRA) to a tiny-skia pixmap (premultiplied RGBA).

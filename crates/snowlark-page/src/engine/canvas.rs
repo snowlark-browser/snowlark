@@ -1515,7 +1515,7 @@ impl CanvasTextImpl for Engine {
         let (width, ascent, descent) = match self.fonts() {
             Some(fonts) => self.ctx(this, |c| c.canvas.measure_text(&fonts, text)),
             None => {
-                let size = self.ctx(this, |c| cv::font_size(&c.canvas.state.font));
+                let size = self.ctx(this, |c| c.canvas.state.font.spec.size);
                 (
                     text.chars().count() as f32 * size * 0.5,
                     size * 0.8,
@@ -1545,28 +1545,41 @@ macro_rules! text_keyword {
 }
 
 impl CanvasTextDrawingStylesImpl for Engine {
-    fn lang(&self, _this: Handle) -> DomStr<'_> {
-        DomStr::Borrowed("inherit")
+    fn lang(&self, this: Handle) -> DomStr<'_> {
+        DomStr::Owned(self.ctx(this, |c| c.canvas.state.lang.clone()))
     }
-    fn set_lang(&self, _cx: &mut Cx, _this: Handle, _value: &str) -> rt::Result<()> {
+    fn set_lang(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
+        // (a BCP 47 tag, the empty string or `inherit`: kept as set)
+        self.ctx(this, |c| c.canvas.state.lang = value.to_owned());
         Ok(())
     }
     fn font(&self, this: Handle) -> DomStr<'_> {
-        DomStr::Owned(self.ctx(this, |c| c.canvas.state.font.clone()))
+        DomStr::Owned(self.ctx(this, |c| c.canvas.state.font.css.clone()))
     }
     fn set_font(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
-        // A value that is not a CSS `font` (no size) is ignored.
-        if value.split_whitespace().any(|p| {
-            let p = p.split('/').next().unwrap_or(p);
-            ["px", "pt", "em", "rem", "%"]
-                .iter()
-                .any(|u| p.strip_suffix(u).is_some_and(|n| n.parse::<f32>().is_ok()))
-                || matches!(
-                    p,
-                    "small" | "medium" | "large" | "x-large" | "x-small" | "larger" | "smaller"
-                )
-        }) {
-            self.ctx(this, |c| c.canvas.state.font = value.trim().to_owned());
+        // HTML "Text styles": the CSS `font` shorthand, computed for the canvas element (with
+        // none, against 10px sans-serif); anything else is ignored. (The serialization of a font
+        // is in px, so setting it back computes the same font.)
+        let same = self.ctx(this, |c| {
+            let same = c.canvas.state.font.css == value;
+            if same {
+                let font = c.canvas.state.font.clone();
+                c.canvas.state.set_font(font);
+            }
+            same
+        });
+        if same {
+            return Ok(());
+        }
+        let font = match self.ctx(this, |c| c.owner) {
+            CanvasOwner::Element(el) => self
+                .with_style(el, |r| r.canvas_element_font(el, value))
+                .flatten()
+                .unwrap_or_else(|| cv::font_without_element(value)),
+            CanvasOwner::Offscreen(_) => cv::font_without_element(value),
+        };
+        if let Some(font) = font {
+            self.ctx(this, |c| c.canvas.state.set_font(font));
         }
         Ok(())
     }
@@ -1591,60 +1604,51 @@ impl CanvasTextDrawingStylesImpl for Engine {
         direction,
         g::CanvasDirection::Inherit
     );
-    fn letter_spacing(&self, _this: Handle) -> DomStr<'_> {
-        DomStr::Borrowed("0px")
-    }
-    fn set_letter_spacing(&self, _cx: &mut Cx, _this: Handle, _value: &str) -> rt::Result<()> {
-        Ok(())
-    }
-    fn font_kerning(&self, _this: Handle) -> g::CanvasFontKerning {
+    text_keyword!(
+        font_kerning,
+        set_font_kerning,
+        CanvasFontKerning,
+        font_kerning,
         g::CanvasFontKerning::Auto
-    }
-    fn set_font_kerning(
-        &self,
-        _cx: &mut Cx,
-        _this: Handle,
-        _value: g::CanvasFontKerning,
-    ) -> rt::Result<()> {
-        Ok(())
-    }
-    fn font_stretch(&self, _this: Handle) -> g::CanvasFontStretch {
+    );
+    text_keyword!(
+        font_stretch,
+        set_font_stretch,
+        CanvasFontStretch,
+        font_stretch,
         g::CanvasFontStretch::Normal
-    }
-    fn set_font_stretch(
-        &self,
-        _cx: &mut Cx,
-        _this: Handle,
-        _value: g::CanvasFontStretch,
-    ) -> rt::Result<()> {
-        Ok(())
-    }
-    fn font_variant_caps(&self, _this: Handle) -> g::CanvasFontVariantCaps {
+    );
+    text_keyword!(
+        font_variant_caps,
+        set_font_variant_caps,
+        CanvasFontVariantCaps,
+        font_variant_caps,
         g::CanvasFontVariantCaps::Normal
-    }
-    fn set_font_variant_caps(
-        &self,
-        _cx: &mut Cx,
-        _this: Handle,
-        _value: g::CanvasFontVariantCaps,
-    ) -> rt::Result<()> {
-        Ok(())
-    }
-    fn text_rendering(&self, _this: Handle) -> g::CanvasTextRendering {
+    );
+    text_keyword!(
+        text_rendering,
+        set_text_rendering,
+        CanvasTextRendering,
+        text_rendering,
         g::CanvasTextRendering::Auto
+    );
+    fn letter_spacing(&self, this: Handle) -> DomStr<'_> {
+        DomStr::Owned(self.ctx(this, |c| c.canvas.state.letter_spacing.clone()))
     }
-    fn set_text_rendering(
-        &self,
-        _cx: &mut Cx,
-        _this: Handle,
-        _value: g::CanvasTextRendering,
-    ) -> rt::Result<()> {
+    fn set_letter_spacing(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
+        // (a CSS `<length>`; anything else, a percentage among them, is ignored)
+        if let Some(v) = cv::parse_spacing(value) {
+            self.ctx(this, |c| c.canvas.state.letter_spacing = v);
+        }
         Ok(())
     }
-    fn word_spacing(&self, _this: Handle) -> DomStr<'_> {
-        DomStr::Borrowed("0px")
+    fn word_spacing(&self, this: Handle) -> DomStr<'_> {
+        DomStr::Owned(self.ctx(this, |c| c.canvas.state.word_spacing.clone()))
     }
-    fn set_word_spacing(&self, _cx: &mut Cx, _this: Handle, _value: &str) -> rt::Result<()> {
+    fn set_word_spacing(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
+        if let Some(v) = cv::parse_spacing(value) {
+            self.ctx(this, |c| c.canvas.state.word_spacing = v);
+        }
         Ok(())
     }
 }
@@ -1812,40 +1816,61 @@ impl CanvasPathImpl for Engine {
         h: f64,
         radii: g::UnrestrictedDoubleOrDOMPointInitOrUnrestrictedDoubleOrDOMPointInitSequence,
     ) -> rt::Result<()> {
+        // HTML §4.12.5.1.14, the roundRect() steps.
+        use g::UnrestrictedDoubleOrDOMPointInit as E;
         use g::UnrestrictedDoubleOrDOMPointInitOrUnrestrictedDoubleOrDOMPointInitSequence as R;
-        let r = match radii {
-            R::UnrestrictedDouble(v) => v,
-            R::DOMPointInit(p) => p.x,
-            R::UnrestrictedDoubleOrDOMPointInitSequence(v) => match v.first() {
-                Some(g::UnrestrictedDoubleOrDOMPointInit::UnrestrictedDouble(d)) => *d,
-                Some(g::UnrestrictedDoubleOrDOMPointInit::DOMPointInit(p)) => p.x,
-                None => 0.0,
-            },
-        };
-        if r < 0.0 {
-            return Err(rt::Error::Range("A radius is negative".into()));
+        if ![x, y, w, h].iter().all(|v| v.is_finite()) {
+            return Ok(());
         }
-        let r = (r as f32)
-            .min((w.abs() as f32) / 2.0)
-            .min((h.abs() as f32) / 2.0);
-        let (x, y, w, h) = (f(x), f(y), f(w), f(h));
-        self.with_path(this, |p, t| {
-            if r <= 0.0 {
-                p.rect(t, x, y, w, h);
-                return;
+        let radii = match radii {
+            R::UnrestrictedDouble(v) => vec![E::UnrestrictedDouble(v)],
+            R::DOMPointInit(p) => vec![E::DOMPointInit(p)],
+            R::UnrestrictedDoubleOrDOMPointInitSequence(v) => v,
+        };
+        if !(1..=4).contains(&radii.len()) {
+            return Err(rt::Error::Range("roundRect() takes 1 to 4 radii".into()));
+        }
+        let mut normalized = [[0.0f64; 2]; 4];
+        for (i, radius) in radii.iter().enumerate() {
+            let (rx, ry) = match radius {
+                E::UnrestrictedDouble(d) => (*d, *d),
+                E::DOMPointInit(p) => (p.x, p.y),
+            };
+            if !rx.is_finite() || !ry.is_finite() {
+                return Ok(());
             }
-            use std::f32::consts::{FRAC_PI_2, PI};
-            p.move_to(t, x + r, y);
-            p.line_to(t, x + w - r, y);
-            p.ellipse(t, x + w - r, y + r, r, r, 0.0, -FRAC_PI_2, 0.0, false);
-            p.line_to(t, x + w, y + h - r);
-            p.ellipse(t, x + w - r, y + h - r, r, r, 0.0, 0.0, FRAC_PI_2, false);
-            p.line_to(t, x + r, y + h);
-            p.ellipse(t, x + r, y + h - r, r, r, 0.0, FRAC_PI_2, PI, false);
-            p.line_to(t, x, y + r);
-            p.ellipse(t, x + r, y + r, r, r, 0.0, PI, PI + FRAC_PI_2, false);
-            p.close();
-        });
+            if rx < 0.0 || ry < 0.0 {
+                return Err(rt::Error::Range("A radius is negative".into()));
+            }
+            normalized[i] = [rx, ry];
+        }
+        let n = normalized;
+        let [mut ul, mut ur, mut lr, mut ll] = match radii.len() {
+            4 => [n[0], n[1], n[2], n[3]],
+            3 => [n[0], n[1], n[2], n[1]],
+            2 => [n[0], n[1], n[0], n[1]],
+            _ => [n[0]; 4],
+        };
+        // Corners on one edge must not overlap: every radius is scaled by the smallest edge
+        // length over the sum of its two radii, when that is below 1. (A negative `w` or `h`
+        // flips the rectangle, so an edge is as long as its magnitude.)
+        let top = ul[0] + ur[0];
+        let right = ur[1] + lr[1];
+        let bottom = lr[0] + ll[0];
+        let left = ul[1] + ll[1];
+        let scale = (w.abs() / top)
+            .min(h.abs() / right)
+            .min(w.abs() / bottom)
+            .min(h.abs() / left);
+        if scale < 1.0 {
+            for c in [&mut ul, &mut ur, &mut lr, &mut ll] {
+                c[0] *= scale;
+                c[1] *= scale;
+            }
+        }
+        let radii = [ul, ur, lr, ll].map(|[a, b]| [a as f32, b as f32]);
+        let (x, y, w, h) = (f(x), f(y), f(w), f(h));
+        self.with_path(this, |p, t| p.round_rect(t, x, y, w, h, radii));
         Ok(())
     }
     #[allow(clippy::too_many_arguments)]

@@ -709,6 +709,12 @@ pub struct GpuCanvas {
     /// the canvas for the blend modes.
     scratch: Option<ID2D1Bitmap1>,
     copy: Option<ID2D1Bitmap1>,
+    /// The scratch a shadow is made from: the canvas's size plus the blur's reach on each side,
+    /// covering the area the shadow reaches the canvas from (see [`GpuCanvas::operation`]).
+    shadow_scratch: Option<(u32, u32, ID2D1Bitmap1)>,
+    /// Added to the translation of every transform an operation's drawing sets
+    /// ([`GpuCanvas::set_transform`]): non-zero while it draws into `shadow_scratch`.
+    shift: (f32, f32),
     /// A CPU-readable bitmap for read-back.
     staging: Option<ID2D1Bitmap1>,
     /// `staging` holds a copy of the whole bitmap queued by [`GpuCanvas::start_read_all`], not
@@ -783,6 +789,8 @@ impl GpuCanvas {
             },
             scratch: None,
             copy: None,
+            shadow_scratch: None,
+            shift: (0.0, 0.0),
             staging: parts.staging,
             staged: false,
             strokes: HashMap::new(),
@@ -1258,12 +1266,74 @@ impl GpuCanvas {
             });
         }
         let scratch = self.scratch.clone().unwrap();
+        self.in_target(&scratch, f)
+    }
+
+    /// Sets the context's transform to `m`, moved by [`GpuCanvas::shift`]: every transform an
+    /// operation's drawing sets goes through here.
+    fn set_transform(&self, m: &Matrix3x2) {
+        let mut m = *m;
+        m.M31 += self.shift.0;
+        m.M32 += self.shift.1;
+        // SAFETY: a state change on the canvas's own context.
+        unsafe { self.ctx.SetTransform(&m) };
+    }
+
+    /// The image a shadow is made from: `draw` into a scratch of the canvas's size plus `reach`
+    /// pixels on each side, placed so that it covers the canvas moved back by the shadow's offset
+    /// (rounded down to whole pixels). A shape the canvas does not show can still cast a shadow
+    /// onto it (HTML "Shadows": the shadow is made from the drawn image, not from the part the
+    /// bitmap keeps). Returns the image and the canvas position of its top-left pixel.
+    fn shadow_source(
+        &mut self,
+        offset: (f32, f32),
+        reach: u32,
+        draw: &impl Fn(&mut GpuCanvas) -> Result<()>,
+    ) -> Result<(ID2D1Image, (f32, f32))> {
+        let (w, h) = (self.width + 2 * reach, self.height + 2 * reach);
+        let bitmap = match &self.shadow_scratch {
+            Some((sw, sh, b)) if (*sw, *sh) == (w, h) => b.clone(),
+            _ => {
+                // SAFETY: plain bitmap creation.
+                let b = unsafe {
+                    self.ctx.CreateBitmap(
+                        D2D_SIZE_U {
+                            width: w,
+                            height: h,
+                        },
+                        None,
+                        0,
+                        &bitmap_props(D2D1_BITMAP_OPTIONS_TARGET),
+                    )?
+                };
+                self.shadow_scratch = Some((w, h, b.clone()));
+                b
+            }
+        };
+        let origin = (
+            (-offset.0).floor() - reach as f32,
+            (-offset.1).floor() - reach as f32,
+        );
+        self.shift = (-origin.0, -origin.1);
+        let r = self.in_target(&bitmap, draw);
+        self.shift = (0.0, 0.0);
+        r?;
+        Ok((bitmap.cast()?, origin))
+    }
+
+    /// `target`, cleared, as the context's target while `f` runs; then the canvas again.
+    fn in_target(
+        &mut self,
+        target: &ID2D1Bitmap1,
+        f: impl FnOnce(&mut GpuCanvas) -> Result<()>,
+    ) -> Result<()> {
+        let scratch = target;
         // The clip belongs to the canvas, not to the scratch.
         self.flush_sprites();
         self.pop_clip();
         // SAFETY: switching the target of a context in drawing; nothing is pushed on it.
         unsafe {
-            self.ctx.SetTarget(&scratch);
+            self.ctx.SetTarget(scratch);
             self.ctx.SetTransform(&Matrix3x2::identity());
             self.ctx.Clear(Some(&D2D1_COLOR_F::default()));
         }
@@ -1294,15 +1364,31 @@ impl GpuCanvas {
         let mut scratch: ID2D1Image = self.scratch.clone().unwrap().cast()?;
         // HTML "Filters": the image goes through the filter before its shadow is made from it and
         // before it is composited; the filter's lengths are canvas pixels, not the transform's.
-        if let Some(ops) = p.filter {
-            // SAFETY: the context is in drawing on this thread, and the scratch image is of its
-            // device.
-            scratch = unsafe {
-                crate::effects::apply(&self.ctx, ops, &scratch, &Matrix::IDENTITY, &mut |_| None)?
-            };
-        }
+        let filtered = |c: &GpuCanvas, image: ID2D1Image| -> Result<ID2D1Image> {
+            match p.filter {
+                // SAFETY: the context is in drawing on this thread, and the image is of its
+                // device.
+                Some(ops) => unsafe {
+                    crate::effects::apply(&c.ctx, ops, &image, &Matrix::IDENTITY, &mut |_| None)
+                },
+                None => Ok(image),
+            }
+        };
+        scratch = filtered(self, scratch)?;
+        // The shadow is made from a drawing of its own, of the area it reaches the canvas from:
+        // the canvas-sized scratch keeps only what lands on the canvas. Its blur reaches three
+        // standard deviations (half `shadowBlur` each) and a pixel of rounding.
         let shadow = match p.shadow {
-            Some(s) => Some(self.shadow_image(&scratch, &s)?),
+            Some(s) => {
+                let reach = ((1.5 * s.blur).ceil().clamp(0.0, 2048.0) as u32) + 2;
+                let (source, origin) = self.shadow_source(s.offset, reach, &draw)?;
+                let source = filtered(self, source)?;
+                let placed = Shadow {
+                    offset: (s.offset.0 + origin.0, s.offset.1 + origin.1),
+                    ..s
+                };
+                Some(self.shadow_image(&source, &placed)?)
+            }
             None => None,
         };
         let geometric = p.clip.filter(|c| c.rect.is_none());
@@ -1536,7 +1622,7 @@ impl GpuCanvas {
             let brush = c.brush(paint, p.alpha, &transform, &Matrix::IDENTITY)?;
             // SAFETY: drawing on a live context in drawing, device-space coordinates.
             unsafe {
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
                 match shape {
                     FillShape::Rect(r) => c.ctx.FillRectangle(&rect_f(&r), &brush),
                     FillShape::Circle(center, r) => c.ctx.FillEllipse(
@@ -1580,10 +1666,10 @@ impl GpuCanvas {
             let brush = c.brush(paint, p.alpha, &Matrix::IDENTITY, &inverse)?;
             // SAFETY: drawing on a live context in drawing.
             unsafe {
-                c.ctx.SetTransform(&matrix_3x2(&transform));
+                c.set_transform(&matrix_3x2(&transform));
                 c.ctx
                     .DrawGeometry(&geometry, &brush, stroke.width, style.as_ref());
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
             }
             Ok(())
         })
@@ -1617,7 +1703,7 @@ impl GpuCanvas {
             )?;
             // SAFETY: drawing on a live context in drawing.
             unsafe {
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
                 c.ctx.DrawEllipse(
                     &D2D1_ELLIPSE {
                         point: v2(center),
@@ -1695,7 +1781,7 @@ impl GpuCanvas {
             c.flush_sprites();
             // SAFETY: drawing on a live context in drawing; the bitmap is a resource of this device.
             unsafe {
-                c.ctx.SetTransform(&matrix_3x2(&transform));
+                c.set_transform(&matrix_3x2(&transform));
                 let mode = c.ctx.GetAntialiasMode();
                 if aliased {
                     c.ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
@@ -1711,7 +1797,7 @@ impl GpuCanvas {
                 if aliased {
                     c.ctx.SetAntialiasMode(mode);
                 }
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
             }
             Ok(())
         })
@@ -1753,7 +1839,7 @@ impl GpuCanvas {
             // SAFETY: drawing on a live context in drawing. Each glyph run borrows its face (never
             // released: ManuallyDrop through transmute_copy) while `face` lives.
             unsafe {
-                c.ctx.SetTransform(&matrix_3x2(&local));
+                c.set_transform(&matrix_3x2(&local));
                 let mut x = 0.0f32;
                 for run in &shaped.runs {
                     let Some((face, _)) = text.face(run.font) else {
@@ -1802,16 +1888,16 @@ impl GpuCanvas {
                                 &sink,
                             )?;
                             sink.Close()?;
-                            c.ctx.SetTransform(&matrix_3x2(
+                            c.set_transform(&matrix_3x2(
                                 &Matrix::translation(at, 0.0).then(&local),
                             ));
                             c.ctx.DrawGeometry(&g, &brush, s.width, style.as_ref());
-                            c.ctx.SetTransform(&matrix_3x2(&local));
+                            c.set_transform(&matrix_3x2(&local));
                         }
                     }
                     x += width;
                 }
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
             }
             Ok(())
         })
@@ -1824,7 +1910,7 @@ impl GpuCanvas {
             c.flush_sprites();
             // SAFETY: drawing on a live context in drawing; the bitmap is of this device.
             unsafe {
-                c.ctx.SetTransform(&Matrix3x2::identity());
+                c.set_transform(&Matrix3x2::identity());
                 c.ctx.DrawBitmap(
                     &image.bitmap,
                     None,

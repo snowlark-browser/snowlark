@@ -90,7 +90,7 @@ fn text_through_a_layer_lands_where_direct_text_does() {
     for backend in backends() {
         let draw = |alpha: f32| {
             let mut c = Canvas2D::with_backend(120, 40, backend);
-            c.state.font = "24px sans-serif".into();
+            c.state.font = font_without_element("24px sans-serif").unwrap();
             c.state.transform = Transform::from_translate(7.0, 3.0);
             c.state.global_alpha = alpha;
             c.draw_text(&fonts, "MWg", 10.0, 28.0, false);
@@ -195,7 +195,10 @@ fn rects_paths_and_state() {
         serialize_color(parse_color("rgba(1, 2, 3, 0.5)").unwrap()),
         "rgba(1, 2, 3, 0.5)"
     );
-    assert_eq!(font_size("bold 12pt Arial"), 16.0);
+    assert_eq!(
+        font_without_element("bold 12pt Arial").unwrap().spec.size,
+        16.0
+    );
 }
 
 #[test]
@@ -594,6 +597,55 @@ fn the_filter_applies_to_each_operation() {
     assert_eq!(pixel(&mut c, 95, 12)[3], 0);
 }
 
+/// HTML "Shadows": the shadow is made from the drawn image, so a shape the bitmap does not show
+/// (entirely outside the canvas) still casts its shadow onto it, offset or blurred.
+#[test]
+#[cfg_attr(
+    not(windows),
+    ignore = "needs the GPU canvas: Windows only until Linux stage 5"
+)]
+fn shapes_outside_the_canvas_cast_shadows_onto_it() {
+    let mut c = Canvas2D::with_backend(100, 50, GPU);
+    c.state.fill = color("red");
+    c.fill_rect(0.0, 0.0, 100.0, 50.0);
+    // Above the canvas, its shadow moved down onto it, half transparent.
+    c.state.shadow_color = "rgba(0, 0, 255, 0.5)".into();
+    c.state.shadow_offset = (0.0, 50.0);
+    c.fill_rect(0.0, -50.0, 100.0, 50.0);
+    let p = pixel(&mut c, 50, 25);
+    assert!(
+        (126..=129).contains(&p[0]) && p[1] == 0 && (126..=129).contains(&p[2]) && p[3] == 255,
+        "{p:?}"
+    );
+    // Left of the canvas, no offset: only the blur reaches in.
+    let mut c = Canvas2D::with_backend(100, 50, GPU);
+    c.state.fill = color("red");
+    c.state.shadow_color = "#00f".into();
+    c.state.shadow_blur = 10.0;
+    c.fill_rect(-30.0, 0.0, 30.0, 50.0);
+    let near = pixel(&mut c, 0, 25);
+    assert!(near[2] > 0 && near[3] > 40 && near[0] == 0, "{near:?}");
+    assert_eq!(
+        pixel(&mut c, 30, 25)[3],
+        0,
+        "the blur reaches 15 px, not 30"
+    );
+    // Far away (a large offset), stroked.
+    let mut c = Canvas2D::with_backend(100, 50, GPU);
+    c.state.stroke = color("red");
+    c.state.line_width = 10.0;
+    c.state.shadow_color = "#0f0".into();
+    c.state.shadow_blur = 0.0;
+    c.state.shadow_offset = (5000.0, 0.0);
+    let mut path = CanvasPath::new();
+    let t = Transform::identity();
+    path.move_to(&t, -4950.0, 25.0);
+    path.line_to(&t, -4900.0, 25.0);
+    c.stroke(Some(&path));
+    assert_eq!(pixel(&mut c, 75, 25), [0, 255, 0, 255]);
+    assert_eq!(pixel(&mut c, 20, 25)[3], 0);
+}
+
 #[test]
 #[cfg_attr(
     not(windows),
@@ -616,7 +668,7 @@ fn images_text_and_shadows_draw_on_the_gpu() {
     assert_eq!(pixel(&mut c, 65, 15), [0, 255, 0, 255]);
     assert_eq!(pixel(&mut c, 95, 15), [0, 0, 0, 0]);
     // Text, centred, with a shadow below it.
-    c.state.font = "bold 20px Arial, sans-serif".into();
+    c.state.font = font_without_element("bold 20px Arial, sans-serif").unwrap();
     c.state.text_align = "center".into();
     c.state.text_baseline = "middle".into();
     c.state.fill = color("black");
@@ -690,13 +742,13 @@ fn canvas_text_shaped_before_is_found_in_the_shared_cache() {
     let text = "\u{2708} Lisbon (LIS) \u{2192} Oslo (OSL): 2771 km";
     let font = "12px 'Helvetica Neue', 'Helvetica', 'Arial', sans-serif";
     let mut a = Canvas2D::with_backend(100, 50, GPU);
-    a.state.font = font.into();
+    a.state.font = font_without_element(font).unwrap();
     let first = a.measure_text(&fonts, text);
     let hits = fonts.cache.lock().unwrap().runs.hits;
     a.state.fill = color("black");
     a.draw_text(&fonts, text, 0.0, 20.0, false);
     let mut b = Canvas2D::with_backend(100, 50, GPU);
-    b.state.font = font.into();
+    b.state.font = font_without_element(font).unwrap();
     let again = b.measure_text(&fonts, text);
     assert_eq!(fonts.cache.lock().unwrap().runs.hits, hits + 2);
     assert_eq!(first, again);
@@ -706,13 +758,48 @@ fn canvas_text_shaped_before_is_found_in_the_shared_cache() {
         ..fonts.clone()
     };
     let mut c = Canvas2D::with_backend(100, 50, GPU);
-    c.state.font = font.into();
+    c.state.font = font_without_element(font).unwrap();
     assert_eq!(c.measure_text(&fresh, text), first);
     assert!(first.0 > 100.0, "{first:?}");
 }
 
+/// HTML "Text styles": `font` is the CSS shorthand, computed (relative values against 10px
+/// sans-serif with no element) and serialized with no line height and the size in px; anything
+/// else, CSS-wide keywords and `var()` among them, is refused.
 #[test]
 fn fonts_parse_as_the_shorthand() {
+    let css = |s: &str| font_without_element(s).map(|f| f.css);
+    for (value, read) in [
+        ("20PX   SERIF", "20px serif"),
+        ("italic 400 12px serif", "italic 12px serif"),
+        ("italic 300 12px serif", "italic 300 12px serif"),
+        ("bold 10px serif", "bold 10px serif"),
+        (
+            "small-caps italic 400 12px/2 \"Unknown Font #2\", sans-serif",
+            "italic small-caps 12px \"Unknown Font #2\", sans-serif",
+        ),
+        ("1000% serif", "100px serif"),
+        ("1em sans-serif", "10px sans-serif"),
+        ("larger serif", "12px serif"),
+        ("condensed 12pt Arial", "condensed 16px Arial"),
+        ("oblique 10px x", "oblique 10px x"),
+    ] {
+        assert_eq!(css(value).as_deref(), Some(read), "{value}");
+    }
+    for refused in [
+        "",
+        "bogus",
+        "inherit",
+        "10px {bogus}",
+        "10px initial",
+        "10px default",
+        "10px inherit",
+        "var(--x)",
+        "1em serif; background: green",
+    ] {
+        assert_eq!(css(refused), None, "{refused}");
+    }
+    let parse_font = |s: &str| font_without_element(s).unwrap().spec;
     let f = parse_font("italic small-caps bold 12pt/1.5 \"Helvetica Neue\", Arial, sans-serif");
     assert_eq!(
         f.families,
@@ -734,11 +821,18 @@ fn fonts_parse_as_the_shorthand() {
     );
     assert_eq!((f.weight, f.style, f.size), (700, FontStyle::Italic, 16.0));
     let f = parse_font("600 2em serif");
-    assert_eq!((f.weight, f.size), (600, 32.0));
-    let f = parse_font("nonsense");
+    assert_eq!((f.weight, f.size), (600, 20.0));
+    let f = parse_font("bolder ultra-expanded 10px serif");
+    assert_eq!((f.weight, f.stretch), (700, 200.0));
+    // Generic keywords the style system keeps as names are generic families unquoted only.
+    let f = parse_font("10px math, \"ui-monospace\", UI-Rounded");
     assert_eq!(
-        (&f.families[0], f.size),
-        (&FamilyName::Generic("sans-serif".into()), 10.0)
+        f.families,
+        [
+            FamilyName::Generic("math".into()),
+            FamilyName::Named("ui-monospace".into()),
+            FamilyName::Generic("ui-rounded".into())
+        ]
     );
 }
 
