@@ -890,6 +890,7 @@ impl<'a> TElement for StyleElement<'a> {
                 crate::web_animations::effects::animation_block(
                     script,
                     self.node_id(),
+                    None,
                     css,
                     &self.view().data.lock,
                 )
@@ -925,7 +926,44 @@ impl<'a> TElement for StyleElement<'a> {
             *self,
             context,
             new_style,
+            None,
         )
+    }
+
+    fn script_animation_rule_for_pseudo(
+        &self,
+        context: &mut style::context::StyleContext<Self>,
+        pseudo: &PseudoElement,
+        style: &Arc<style::properties::ComputedValues>,
+        primary: &style::style_resolver::PrimaryStyle,
+    ) -> Option<Option<Arc<Locked<PropertyDeclarationBlock>>>> {
+        let script = self.view().script?;
+        if !script
+            .read()
+            .is_ok_and(|s| s.has_pseudo_target(self.node_id(), pseudo))
+        {
+            return None;
+        }
+        crate::web_animations::effects::resolve_for_element(
+            script,
+            self.node_id(),
+            *self,
+            context,
+            style,
+            Some((pseudo, primary)),
+        );
+        let shared = context.shared;
+        let key = AnimationSetKey::new_for_pseudo(opaque_node(self.node_id()), *pseudo);
+        let css = shared.animations.sets.read().get(&key).and_then(|set| {
+            set.get_value_map_for_active_animations(shared.current_time_for_animations)
+        });
+        Some(crate::web_animations::effects::animation_block(
+            script,
+            self.node_id(),
+            Some(pseudo),
+            css,
+            &self.view().data.lock,
+        ))
     }
 
     fn transition_rule(
@@ -1092,10 +1130,10 @@ impl<'a> TElement for StyleElement<'a> {
             let key = AnimationSetKey::new_for_non_pseudo(opaque_node(self.node_id()));
             context.animations.has_active_animations(&key)
                 || context.animations.has_active_transitions(&key)
-                || self
-                    .view()
-                    .script
-                    .is_some_and(|s| s.read().is_ok_and(|s| s.has_target(self.node_id())))
+                || self.view().script.is_some_and(|s| {
+                    s.read()
+                        .is_ok_and(|s| s.has_target_or_pseudo_target(self.node_id()))
+                })
         }
     }
 

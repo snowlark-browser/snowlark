@@ -3899,7 +3899,7 @@ impl StyleEngine {
         out.clear();
         pseudos.clear();
         if let Ok(script) = self.script_animations.read() {
-            script.targets_animating(&crate::animations::composited_property, out);
+            script.targets_animating(&crate::animations::composited_property, out, pseudos);
         }
         for (key, set) in self.animations.sets.read().iter() {
             let Some(id) = node_from_opaque(key.node) else {
@@ -3914,6 +3914,8 @@ impl StyleEngine {
         }
         out.sort_unstable_by_key(|n| n.to_bits());
         out.dedup();
+        pseudos.sort_unstable_by_key(|(n, p)| (n.to_bits(), p.index()));
+        pseudos.dedup();
     }
 
     /// What the animations of `element` that are current or in effect animate, as
@@ -3931,8 +3933,7 @@ impl StyleEngine {
             .unwrap_or(0)
     }
 
-    /// [`StyleEngine::animation_flags`] of a pseudo-element of `element` (CSS animations and
-    /// transitions; script animations of pseudo-elements are left out).
+    /// [`StyleEngine::animation_flags`] of a pseudo-element of `element`.
     pub fn pseudo_animation_flags(&self, element: NodeId, pseudo: &PseudoElement) -> u8 {
         if self.animation_flags.is_empty() {
             return 0;
@@ -3950,10 +3951,10 @@ impl StyleEngine {
     fn update_animation_flags(&mut self, data: &mut StyleData) {
         let mut flags: FxHashMap<(NodeId, Option<PseudoElement>), u8> = FxHashMap::default();
         if let Ok(script) = self.script_animations.read() {
-            script.each_animated(&mut |target, id| {
+            script.each_animated(&mut |target, pseudo, id| {
                 let f = crate::animations::animation_flag(id);
                 if f != 0 {
-                    *flags.entry((target, None)).or_default() |= f;
+                    *flags.entry((target, pseudo)).or_default() |= f;
                 }
             });
         }

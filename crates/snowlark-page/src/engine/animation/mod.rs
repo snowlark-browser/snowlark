@@ -1316,11 +1316,14 @@ impl Engine {
             return None;
         }
         let mut sample = self.effect(effect, |e| {
-            if e.pseudo.is_some() {
-                return None;
-            }
+            // (an effect on another pseudo-element applies nothing)
+            let pseudo = match e.pseudo.as_deref() {
+                None => None,
+                Some(p) => Some(snowlark_style::web_animations::cascaded_pseudo_element(p)?),
+            };
             Some(EffectSample {
                 target: e.target?,
+                pseudo,
                 id: effect.get(),
                 keyframes: e.keyframes.clone(),
                 composite: e.composite,
@@ -1330,7 +1333,10 @@ impl Engine {
                 compositor: None,
             })
         })?;
-        sample.compositor = self.compositor_timing(effect, sample.target);
+        // (a compositor runs only an element's own effects)
+        if sample.pseudo.is_none() {
+            sample.compositor = self.compositor_timing(effect, sample.target);
+        }
         Some(sample)
     }
 
@@ -1509,12 +1515,14 @@ impl Engine {
     // ----- the pseudo-element argument -----------------------------------------------------------------
 
     /// "Pseudo-element parsing" (§6.6 `pseudoElement`): the legacy single-colon forms become two-colon
-    /// ones; a selector that is not a supported pseudo-element is a SyntaxError.
+    /// ones; a selector that is not a supported pseudo-element is a SyntaxError. Pseudo-element names
+    /// are ASCII case-insensitive (Selectors 4 §4.1), so the result is the lowercase form.
     pub(crate) fn parse_pseudo_element(value: Option<&str>) -> rt::Result<Option<String>> {
         let Some(v) = value else {
             return Ok(None);
         };
-        let v = match v {
+        let v = v.to_ascii_lowercase();
+        let v = match v.as_str() {
             ":before" | ":after" | ":first-letter" | ":first-line" => format!(":{v}"),
             _ => v.to_owned(),
         };

@@ -643,11 +643,22 @@ trait PrivateMatchMethods: TElement {
             Some(pseudo_element.clone()),
         );
 
-        let declarations = context.shared.animations.get_all_declarations(
+        // Snowlark patch: script animations targeting the pseudo-element composite over its CSS
+        // animations.
+        let script = self.script_animation_rule_for_pseudo(
+            context,
+            &pseudo_element,
+            &style,
+            &new_resolved_styles.primary,
+        );
+        let mut declarations = context.shared.animations.get_all_declarations(
             &key,
             context.shared.current_time_for_animations,
             self.as_node().owner_doc().shared_lock(),
         );
+        if let Some(script) = script {
+            declarations.animations = script;
+        }
         if declarations.is_empty() {
             return;
         }

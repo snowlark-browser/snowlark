@@ -707,3 +707,53 @@ fn replacing_the_effect_of_a_css_animation_replaces_its_values() {
         "0.7"
     );
 }
+
+/// Web Animations 1 §5.4: a keyframe effect whose target is a `::before` or `::after`
+/// pseudo-element animates that pseudo-element's style (composited over its CSS animations), not
+/// its originating element's; changing the target pseudo-selector moves the values.
+#[test]
+fn script_animations_on_pseudo_elements_reach_their_style() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = Page::new(PageOptions {
+        net: Some(net.client()),
+        viewport: (800, 600),
+        render: Some(RenderSetup::new().unwrap()),
+        ..Default::default()
+    });
+    page.load_html(
+        "<!doctype html><style>
+           @keyframes k { from, to { height: 30px } }
+           #t::before, #t::after { content: ''; display: block; width: 10px; height: 10px }
+           #t::after { animation: k 100s }
+         </style><div id=t></div>",
+        &url::Url::parse("http://example.test/").unwrap(),
+    );
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
+    page.update_the_rendering();
+    let style = |page: &mut Page, js: &str| {
+        eval(
+            page,
+            &format!(
+                "(() => {{ const t = document.getElementById('t'); {js};
+                   const b = getComputedStyle(t, '::before'), a = getComputedStyle(t, '::after');
+                   return [b.width, a.width, a.height, getComputedStyle(t).opacity].join(' ') }})()"
+            ),
+        )
+    };
+    assert_eq!(style(&mut page, ""), "10px 10px 30px 1");
+    let animate = "window.anim = t.animate([{ width: '50px', opacity: 0.5 }, { width: '50px', opacity: 0.5 }], \
+                   { duration: 100000, pseudoElement: '::before' })";
+    assert_eq!(style(&mut page, animate), "50px 10px 30px 1");
+    page.update_the_rendering();
+    assert_eq!(
+        style(&mut page, ""),
+        "50px 10px 30px 1",
+        "after a rendering update"
+    );
+    // (over the pseudo-element's CSS animation, which keeps its height)
+    assert_eq!(
+        style(&mut page, "anim.effect.pseudoElement = '::after'"),
+        "10px 50px 30px 1"
+    );
+    assert_eq!(style(&mut page, "anim.cancel()"), "10px 10px 30px 1");
+}

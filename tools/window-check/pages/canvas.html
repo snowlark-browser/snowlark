@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WC canvas</title>
+<!-- 2D canvases redrawn in every animation frame. The first one carries the frame code (the
+     animation frame's number), so the screen shows which of the page's frames it presents.
+     ?canvases=N (2), ?shapes=N circles per canvas per frame (60), ?gradients=1 (each circle a radial
+     gradient), ?text=N lines of text per canvas per frame (0), ?work=MS more script time per frame (0), ?scale=S bitmap pixels per CSS pixel (2, as a page drawing for a high-density display
+     does). -->
+<style>
+  body { margin: 0; background: #888; }
+  canvas { margin-bottom: 4px; }
+</style>
+<script src="code.js"></script>
+<body>
+<script>
+const q = new URLSearchParams(location.search);
+const count = +(q.get("canvases") || 2), shapes = +(q.get("shapes") || 60), scale = +(q.get("scale") || 2);
+const gradients = q.get("gradients") === "1", text = +(q.get("text") || 0);
+const work = +(q.get("work") || 0);
+const ctxs = [];
+for (let i = 0; i < count; i++) {
+  const c = WC.canvas(900, 300, scale);
+  document.body.appendChild(c);
+  ctxs.push(c.getContext("2d"));
+}
+let n = 0;
+function frame() {
+  n++;
+  ctxs.forEach((ctx, i) => {
+    const w = ctx.canvas.width, h = ctx.canvas.height;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, w, h);
+    for (let k = 0; k < shapes; k++) {
+      const a = (n * 0.02 + k * 0.37 + i) % (2 * Math.PI);
+      const x = w / 2 + Math.cos(a * 3 + k) * w * 0.4, y = h / 2 + Math.sin(a * 2 + k) * h * 0.4;
+      const colour = `hsl(${(k * 7 + n) % 360} 80% 50%)`;
+      if (gradients) {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, 12 * scale);
+        g.addColorStop(0, colour);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+      } else {
+        ctx.fillStyle = colour;
+      }
+      ctx.beginPath();
+      ctx.arc(x, y, 12 * scale, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#000";
+    ctx.font = `${12 * scale}px sans-serif`;
+    for (let k = 0; k < text; k++) {
+      ctx.fillText(`label ${k} at frame ${n}`, ((k * 97 + n) % 800) * scale, (40 + (k * 31) % 250) * scale);
+    }
+    if (i === 0) {
+      // (a clear border round the code, so nothing drawn bleeds into its cells)
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(4 * scale, 4 * scale, (18 * WC.C + 8) * scale, (2 * WC.C + 8) * scale);
+      WC.draw2d(ctx, n, 8 * scale, 8 * scale, WC.C * scale);
+    }
+  });
+  // (script time beyond the drawing, as a busy page has)
+  for (const until = performance.now() + work; performance.now() < until;) {}
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+WC.report(() => ({ raf: n }));
+</script>

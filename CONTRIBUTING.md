@@ -64,7 +64,7 @@ All optional. Set them in the environment, or as `KEY=VALUE` lines in a file `de
 | `SNOWLARK_WPT_STATE` | Where WPT results and baselines are kept. | `<dev dir>\wpt` |
 | `SNOWLARK_WPT_WORK` | Scratch space of a WPT run (profiles, screenshots). | `<dev dir>\wpt-work` |
 | `SNOWLARK_SPEEDOMETER` | A local copy of Speedometer 3.1. | `<dev dir>\speedometer-3.1` |
-| `SNOWLARK_TEST_WINDOW_POS` | Where the tools that drive a real window (`window_ab.py`, `tools/scroll-ab`, `tools/scrub`) open it, as `x,y`: a monitor you are not working on. | `100,100` |
+| `SNOWLARK_TEST_WINDOW_POS` | Where the tools that drive a real window (`window_ab.py`, `tools/scroll-ab`, `tools/scrub`, `tools/window-check`) open it, as `x,y`: a monitor you are not working on. | `100,100` |
 
 ## Tests
 
@@ -176,6 +176,13 @@ More tools locate conformance problems:
   refuses, layout-diff root causes by layout feature, and repaints and blank rows while scrolling.
 - `tools/payoff/` joins the census, the sweep and WPT results into one list of spec areas and features, scored by
   the sites each breaks, reported issues and failing WPT subtests, per size.
+
+WPT runs headless, so the window's way to the screen (the tab's paint, tiles, the compositor,
+presentation) needs its own check. `tools/window-check/run.py` opens animated pages (a 2D canvas,
+compositor transform and opacity animations, a scroll under a fixed header, a video, WebGL) in the
+real window. It reads back from the screen which of each page's frames are shown, and reports frames
+drawn against frames shown and the longest hold. Run it on changes to painting, raster, the
+compositor or the window ([tools/window-check/README.md](tools/window-check/README.md)).
 
 ## Performance
 

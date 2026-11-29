@@ -549,6 +549,22 @@ pub trait TElement:
         false
     }
 
+    /// Snowlark patch: the Animations-level declarations of this element's pseudo-element `pseudo`
+    /// (its new style `style`; the originating element's new style `primary`) when a script
+    /// animation (Web Animations) targets it: the CSS animations' values with the script effects
+    /// composited over them, their keyframes computed against `style`. `None` when no script
+    /// animation targets the pseudo-element (its CSS animations' declarations apply as they are).
+    #[cfg(feature = "servo")]
+    fn script_animation_rule_for_pseudo(
+        &self,
+        _context: &mut crate::context::StyleContext<Self>,
+        _pseudo: &crate::selector_parser::PseudoElement,
+        _style: &Arc<ComputedValues>,
+        _primary: &crate::style_resolver::PrimaryStyle,
+    ) -> Option<Option<Arc<Locked<PropertyDeclarationBlock>>>> {
+        None
+    }
+
     /// Get this element's state, for non-tree-structural pseudos.
     fn state(&self) -> ElementState;
 

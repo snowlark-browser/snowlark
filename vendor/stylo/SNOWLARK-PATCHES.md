@@ -704,6 +704,11 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    `:host-context()` at the top level of the selector counts (not one inside `:is()` or `:not()`); it is not put in a
    rule bucket. `CascadeData::any_host_has_rule` (a `:host` and a `:has()` in a selector) is for the embedder, which restyles
    the host when its shadow tree changes.
+112. **Script animations on `::before` and `::after`** (Web Animations 1 §5.4, `dom.rs`, `matching.rs`):
+   `TElement::script_animation_rule_for_pseudo` (default `None`) is called from the servo
+   `process_animations_for_pseudo`; when it returns a block, that block (the CSS animations' values with
+   the script effects composited over them) takes the place of the pseudo-element's CSS animation
+   declarations at the Animations level.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

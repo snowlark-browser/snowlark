@@ -101,9 +101,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Fonts.** Missing: matching on `font-stretch` and `unicode-range` when selecting faces, `size-adjust`, metric
   override descriptors, `font-display` periods, `FontFaceSet` loading events, and lazy loading of faces nothing
   uses. Request modifiers on a `src` URL are not parsed. (ref 68)
-- **Animations.** After a CSS animation's effect is replaced (`animation.effect = ...`), its events and finished
-  state still follow the CSS timing, and later changes to its `animation-*` properties still reach it. Script
-  animations on pseudo-elements do not reach the cascade. (ref 115, 33)
+- **Animations.** Once script replaces a CSS animation's effect or drives it (`effect`, `cancel()`, seeking), its
+  events and finished state still follow the CSS timing, and a later `animation-play-state` no longer reaches it.
+  Script animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
 - **Highlight pseudo-elements.** A `text-decoration` declared on `::selection` is not painted, and a selected
   image or other replaced element that is positioned gets no highlight.
   `::highlight()` and `::search-text` are not parsed. (ref 502)
@@ -125,6 +125,11 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Canvas 2D.** `ctx.filter` applies filter functions, but a `url()` to an SVG `<filter>` filters nothing and
   a length in `em` is refused. (ref 499) Text drawn on an `OffscreenCanvas`
   inside a worker does not appear, and `getContext('bitmaprenderer')` is not supported. (ref 735)
+- **Canvas animations can show every other frame.** When a page's frames take longer than one refresh of the
+  display, or its canvas takes long to draw, the window shows only about half of the frames a 2D canvas draws.
+  (ref 1007)
+- **Radial gradients on a 2D canvas are slow.** Each fill with a radial gradient costs about 5 ms, whatever its
+  size, so a few per frame are enough to slow an animation. (ref 1008)
 - **Pixel snapping inside transforms.** Box edges inside a scale or rotate transform are not snapped to device pixels.
   (ref 34)
 - **Unpainted areas while scrolling fast.** A page whose main thread is busy can show its background where the view

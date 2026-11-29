@@ -1117,6 +1117,7 @@ impl Engine {
                         order,
                         EffectSample {
                             target,
+                            pseudo: None,
                             id: e.id,
                             keyframes: e.keyframes.clone(),
                             composite: e.composite,

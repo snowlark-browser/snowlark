@@ -29,8 +29,9 @@ use style::properties::{
     PropertyDeclarationId,
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
+use style::selector_parser::PseudoElement;
 use style::shared_lock::{Locked, SharedRwLock};
-use style::style_resolver::{PseudoElementResolution, StyleResolverForElement};
+use style::style_resolver::{PrimaryStyle, PseudoElementResolution, StyleResolverForElement};
 use style::stylesheets::layer_rule::LayerOrder;
 use style::stylist::RuleInclusion;
 use style::values::animated::{Animate, Procedure};
@@ -71,6 +72,9 @@ pub struct ScriptCandidate<'a> {
 #[derive(Clone, Debug)]
 pub struct EffectSample {
     pub target: NodeId,
+    /// The target pseudo-element of `target` (§4.5.2 "target pseudo-selector"), `None` for the
+    /// element itself. Only `::before` and `::after` reach the cascade.
+    pub pseudo: Option<PseudoElement>,
     /// A stable id of the effect (its keyframes' computed values are kept under it).
     pub id: u64,
     pub keyframes: StdArc<Vec<Keyframe>>,
@@ -91,6 +95,7 @@ pub struct EffectSample {
 impl EffectSample {
     fn same_as(&self, other: &EffectSample) -> bool {
         self.target == other.target
+            && self.pseudo == other.pseudo
             && self.id == other.id
             && StdArc::ptr_eq(&self.keyframes, &other.keyframes)
             && self.composite == other.composite
@@ -100,6 +105,15 @@ impl EffectSample {
             // (a compositor gets the timing with a frame: a change needs one)
             && self.compositor == other.compositor
     }
+}
+
+/// Where a sample sorts: by target, the element's own samples before its pseudo-elements'.
+fn sort_key(s: &EffectSample) -> (u64, usize) {
+    (s.target.to_bits(), pseudo_rank(s.pseudo.as_ref()))
+}
+
+fn pseudo_rank(pseudo: Option<&PseudoElement>) -> usize {
+    pseudo.map_or(0, |p| p.index() + 1)
 }
 
 /// One property of a resolved effect: its keyframes that set it (the §5.3.4 "property-specific
@@ -148,15 +162,33 @@ impl ScriptAnimations {
         self.samples.is_empty()
     }
 
+    /// The samples of `target` itself (not of its pseudo-elements).
     fn range(&self, target: NodeId) -> &[EffectSample] {
-        let key = target.to_bits();
-        let start = self.samples.partition_point(|s| s.target.to_bits() < key);
+        self.range_for(target, None)
+    }
+
+    /// The samples of `target`'s pseudo-element `pseudo` (`None`: the element itself).
+    fn range_for(&self, target: NodeId, pseudo: Option<&PseudoElement>) -> &[EffectSample] {
+        let key = (target.to_bits(), pseudo_rank(pseudo));
+        let start = self.samples.partition_point(|s| sort_key(s) < key);
         let end = start
             + self.samples[start..]
                 .iter()
-                .take_while(|s| s.target == target)
+                .take_while(|s| sort_key(s) == key)
                 .count();
         &self.samples[start..end]
+    }
+
+    /// Whether `target` or one of its pseudo-elements has an effect current or in effect.
+    pub fn has_target_or_pseudo_target(&self, target: NodeId) -> bool {
+        let key = target.to_bits();
+        let i = self.samples.partition_point(|s| s.target.to_bits() < key);
+        self.samples.get(i).is_some_and(|s| s.target == target)
+    }
+
+    /// Whether `target`'s pseudo-element `pseudo` has an effect current or in effect.
+    pub fn has_pseudo_target(&self, target: NodeId, pseudo: &PseudoElement) -> bool {
+        !self.range_for(target, Some(pseudo)).is_empty()
     }
 
     /// Whether an effect in effect on `target` declares `property` in a keyframe.
@@ -173,14 +205,19 @@ impl ScriptAnimations {
     }
 
     /// The targets of effects current or in effect that declare a property `wanted` accepts, into
-    /// `out` (each once, by id).
+    /// `out` (each once, by id), and the pseudo-elements among them into `pseudos`.
     pub fn targets_animating(
         &self,
         wanted: &dyn Fn(PropertyDeclarationId) -> bool,
         out: &mut Vec<NodeId>,
+        pseudos: &mut Vec<(NodeId, PseudoElement)>,
     ) {
         for s in &self.samples {
-            if out.last() == Some(&s.target) {
+            let seen = match &s.pseudo {
+                None => out.last() == Some(&s.target),
+                Some(p) => pseudos.last() == Some(&(s.target, *p)),
+            };
+            if seen {
                 continue;
             }
             let animates = s.keyframes.iter().any(|k| {
@@ -190,7 +227,10 @@ impl ScriptAnimations {
                     .any(|d| wanted(d.id()))
             });
             if animates {
-                out.push(s.target);
+                match s.pseudo {
+                    None => out.push(s.target),
+                    Some(p) => pseudos.push((s.target, p)),
+                }
             }
         }
     }
@@ -308,7 +348,7 @@ impl ScriptAnimations {
         mut new: Vec<EffectSample>,
     ) -> (Vec<EffectSample>, Vec<NodeId>) {
         // (a stable sort keeps each target's composite order)
-        new.sort_by_key(|s| s.target.to_bits());
+        new.sort_by_key(sort_key);
         let mut changed: Vec<NodeId> = Vec::new();
         {
             let (old, new) = (&self.samples, &new);
@@ -316,26 +356,28 @@ impl ScriptAnimations {
             let mut j = 0;
             while i < old.len() || j < new.len() {
                 let t = match (old.get(i), new.get(j)) {
-                    (Some(a), Some(b)) => {
-                        if a.target.to_bits() <= b.target.to_bits() {
-                            a.target
-                        } else {
-                            b.target
-                        }
-                    }
-                    (Some(a), None) => a.target,
-                    (None, Some(b)) => b.target,
+                    (Some(a), Some(b)) => sort_key(a).min(sort_key(b)),
+                    (Some(a), None) => sort_key(a),
+                    (None, Some(b)) => sort_key(b),
                     (None, None) => break,
                 };
-                let a_end = i + old[i..].iter().take_while(|s| s.target == t).count();
-                let b_end = j + new[j..].iter().take_while(|s| s.target == t).count();
+                let a_end = i + old[i..].iter().take_while(|s| sort_key(s) == t).count();
+                let b_end = j + new[j..].iter().take_while(|s| sort_key(s) == t).count();
                 let same = a_end - i == b_end - j
                     && old[i..a_end]
                         .iter()
                         .zip(&new[j..b_end])
                         .all(|(a, b)| a.same_as(b));
                 if !same {
-                    changed.push(t);
+                    // (a pseudo-element's style is the originating element's to restyle)
+                    let target = old
+                        .get(i)
+                        .filter(|_| a_end > i)
+                        .unwrap_or_else(|| &new[j])
+                        .target;
+                    if changed.last() != Some(&target) {
+                        changed.push(target);
+                    }
                 }
                 i = a_end;
                 j = b_end;
@@ -353,8 +395,13 @@ impl ScriptAnimations {
 
     /// Composites the effects targeting `target` onto `map` (the CSS animations' values) in composite
     /// order (§5.4.3). Effects whose keyframes are not computed yet contribute nothing.
-    pub(crate) fn composite_into(&self, target: NodeId, map: &mut AnimationValueMap) {
-        for sample in self.range(target) {
+    pub(crate) fn composite_into(
+        &self,
+        target: NodeId,
+        pseudo: Option<&PseudoElement>,
+        map: &mut AnimationValueMap,
+    ) {
+        for sample in self.range_for(target, pseudo) {
             let Some(r) = self.resolved.get(&sample.id) else {
                 continue;
             };
@@ -378,10 +425,11 @@ impl ScriptAnimations {
     fn stale(
         &self,
         target: NodeId,
+        pseudo: Option<&PseudoElement>,
         base_rules: &StrongRuleNode,
         parent: usize,
     ) -> SmallVec<[(u64, StdArc<Vec<Keyframe>>); 2]> {
-        self.range(target)
+        self.range_for(target, pseudo)
             .iter()
             .filter(|s| {
                 !self.resolved.get(&s.id).is_some_and(|r| {
@@ -397,11 +445,14 @@ impl ScriptAnimations {
 
 impl ScriptAnimations {
     /// Calls `f` with each target and property its effects current or in effect declare.
-    pub(crate) fn each_animated(&self, f: &mut dyn FnMut(NodeId, PropertyDeclarationId)) {
+    pub(crate) fn each_animated(
+        &self,
+        f: &mut dyn FnMut(NodeId, Option<PseudoElement>, PropertyDeclarationId),
+    ) {
         for s in &self.samples {
             for k in s.keyframes.iter() {
                 for d in k.declarations().declarations() {
-                    f(s.target, d.id());
+                    f(s.target, s.pseudo, d.id());
                 }
             }
         }
@@ -511,12 +562,15 @@ fn physical_block(
 /// changed (or were never computed): §5.3.3 "computed keyframes", with each keyframe's declarations
 /// cascaded over the element's rules without animations (§5.3.2 "compute a property value"). Returns
 /// whether some effect's computed keyframes changed (its animation rule must be recascaded).
+/// With `pseudo` (the pseudo-element and its originating element's new style), the effects
+/// targeting that pseudo-element of `element`, computed against its style `new_style`.
 pub(crate) fn resolve_for_element<E: TElement>(
     store: &RwLock<ScriptAnimations>,
     target: NodeId,
     element: E,
     context: &mut StyleContext<E>,
     new_style: &Arc<ComputedValues>,
+    pseudo: Option<(&PseudoElement, &PrimaryStyle)>,
 ) -> bool {
     let Some(rules) = new_style.rules.as_ref() else {
         return false;
@@ -526,18 +580,22 @@ pub(crate) fn resolve_for_element<E: TElement>(
         .stylist
         .rule_tree()
         .remove_animation_rules(rules);
-    let parent = element
-        .inheritance_parent()
-        .and_then(|p| {
-            p.borrow_data()
-                .map(|d| &**d.styles.primary() as *const ComputedValues as usize)
-        })
-        .unwrap_or(0);
+    let parent = match pseudo {
+        // (a pseudo-element inherits from its originating element)
+        Some((_, primary)) => primary.style() as *const ComputedValues as usize,
+        None => element
+            .inheritance_parent()
+            .and_then(|p| {
+                p.borrow_data()
+                    .map(|d| &**d.styles.primary() as *const ComputedValues as usize)
+            })
+            .unwrap_or(0),
+    };
     let stale = {
         let Ok(store) = store.read() else {
             return false;
         };
-        store.stale(target, &base_rules, parent)
+        store.stale(target, pseudo.map(|(p, _)| p), &base_rules, parent)
     };
     if stale.is_empty() {
         return false;
@@ -552,14 +610,24 @@ pub(crate) fn resolve_for_element<E: TElement>(
         PseudoElementResolution::IfApplicable,
     );
     let cascade = |resolver: &mut StyleResolverForElement<E>, rules: StrongRuleNode| {
-        resolver
-            .cascade_style_and_visited_with_default_parents(CascadeInputs {
-                rules: Some(rules),
-                visited_rules: None,
-                flags: new_style.flags.for_cascade_inputs(),
-                included_cascade_flags: RuleCascadeFlags::empty(),
-            })
-            .0
+        let inputs = CascadeInputs {
+            rules: Some(rules),
+            visited_rules: None,
+            flags: new_style.flags.for_cascade_inputs(),
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        match pseudo {
+            Some((p, primary)) => {
+                resolver
+                    .cascade_style_and_visited_for_pseudo_with_default_parents(inputs, p, primary)
+                    .0
+            }
+            None => {
+                resolver
+                    .cascade_style_and_visited_with_default_parents(inputs)
+                    .0
+            }
+        }
     };
     let base_style = cascade(&mut resolver, base_rules.clone());
     let wm = base_style.writing_mode;
@@ -669,17 +737,18 @@ pub(crate) fn resolve_for_element<E: TElement>(
     true
 }
 
-/// The animation declarations of `target`: the CSS animations' values (`css`) with the script
-/// effects composited over them, as a block for the Animations level.
+/// The animation declarations of `target` (or of its pseudo-element `pseudo`): the CSS animations'
+/// values (`css`) with the script effects composited over them, as a block for the Animations level.
 pub(crate) fn animation_block(
     store: &RwLock<ScriptAnimations>,
     target: NodeId,
+    pseudo: Option<&PseudoElement>,
     css: Option<AnimationValueMap>,
     lock: &SharedRwLock,
 ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
     let mut map = css.unwrap_or_default();
     if let Ok(store) = store.read() {
-        store.composite_into(target, &mut map);
+        store.composite_into(target, pseudo, &mut map);
     }
     if map.is_empty() {
         return None;

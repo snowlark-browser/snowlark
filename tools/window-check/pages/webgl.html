@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WC webgl</title>
+<!-- A WebGL canvas cleared to a new colour in every animation frame, the frame code drawn into it
+     with scissored clears, so the screen shows which of the page's frames it presents. -->
+<style>
+  body { margin: 0; background: #888; }
+</style>
+<script src="code.js"></script>
+<body>
+<script>
+const s = devicePixelRatio || 1;
+const c = WC.canvas(600, 300, s);
+document.body.appendChild(c);
+const gl = c.getContext("webgl");
+let n = 0;
+function frame() {
+  n++;
+  const h = (n * 2) % 360 / 60, x = 1 - Math.abs(h % 2 - 1);
+  const rgb = [[1, x, 0], [x, 1, 0], [0, 1, x], [0, x, 1], [x, 0, 1], [1, 0, x]][Math.floor(h)];
+  gl.clearColor(rgb[0] * 0.6, rgb[1] * 0.6, rgb[2] * 0.6, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  WC.drawGL(gl, n, Math.round(8 * s), Math.round(8 * s), Math.round(WC.C * s));
+  requestAnimationFrame(frame);
+}
+if (gl) requestAnimationFrame(frame);
+WC.report(() => ({ raf: n, gl: gl ? 1 : 0 }));
+</script>

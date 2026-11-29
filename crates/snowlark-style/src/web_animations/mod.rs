@@ -18,3 +18,14 @@ pub use easing::Easing;
 pub use effects::{CompositorTiming, EffectSample, ScriptAnimations, ScriptCandidate};
 pub use keyframes::{process_sequence, CompositeOperation, Keyframe, PropertyIndexed, RawKeyframe};
 pub use timing::{ComputedTiming, FillMode, Phase, PlaybackDirection, Timing};
+
+/// The pseudo-element an effect's target pseudo-selector names (§4.5.2, already parsed to its
+/// two-colon form), when its animated values reach the cascade: `::before` and `::after`.
+pub fn cascaded_pseudo_element(selector: &str) -> Option<style::selector_parser::PseudoElement> {
+    use style::selector_parser::PseudoElement;
+    match selector {
+        "::before" => Some(PseudoElement::Before),
+        "::after" => Some(PseudoElement::After),
+        _ => None,
+    }
+}

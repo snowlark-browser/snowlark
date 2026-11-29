@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WC css</title>
+<!-- Animations the compositor runs: a transform and an opacity animation, nothing redrawn by the
+     page. A column of frame codes 0..179 moves up one code per step (steps(180) over 2 s: 90 a
+     second) behind a window one code high, so the screen shows which step the compositor drew. Below
+     it a black box fades in and out in 45 steps a second (steps(45) over 1 s, alternating); its grey
+     level names the step. -->
+<style>
+  body { margin: 0; background: #fff; }
+  #win { position: absolute; left: 8px; top: 8px; width: 144px; height: 16px; overflow: hidden; }
+  #roll { will-change: transform; animation: roll 2s steps(180) infinite; }
+  @keyframes roll { to { transform: translateY(-2880px); } }
+  #fade { position: absolute; left: 8px; top: 40px; width: 144px; height: 32px; background: #000;
+          will-change: opacity; animation: fade 1s steps(45) infinite alternate; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  p { position: absolute; top: 90px; left: 8px; font: 14px sans-serif; }
+</style>
+<script src="code.js"></script>
+<div id="win"><div id="roll"></div></div>
+<div id="fade"></div>
+<p>A transform animation (the codes) and an opacity animation (the box), both on the compositor.</p>
+<script>
+const s = devicePixelRatio || 1;
+const c = WC.canvas(18 * WC.C, 2 * WC.C * 180, s);
+const ctx = c.getContext("2d");
+for (let k = 0; k < 180; k++) WC.draw2d(ctx, k, 0, k * 2 * WC.C * s, WC.C * s);
+document.getElementById("roll").appendChild(c);
+WC.report(() => ({ ready: 1 }));
+</script>

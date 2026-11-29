@@ -967,6 +967,7 @@ fn the_compositor_samples_script_animations_as_the_page_paints_them() {
                 let t = e.timing.compute(Some(local), e.rate < 0.0);
                 Some(EffectSample {
                     target,
+                    pseudo: None,
                     id: e.id,
                     keyframes: e.keyframes.clone(),
                     composite: e.composite,

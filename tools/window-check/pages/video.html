@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WC video</title>
+<!-- A looping video (?src=, default the WPT checkout's /media/counting.mp4, served by the check)
+     below a still frame code that marks where it is. The screen's picture changes in the video's
+     box are the frames presented; the page counts the frames it was told of
+     (requestVideoFrameCallback) and the decoder's (getVideoPlaybackQuality). -->
+<style>
+  body { margin: 0; background: #fff; }
+  #anchor { position: absolute; left: 8px; top: 8px; }
+  video { position: absolute; left: 8px; top: 32px; width: 320px; height: 240px; background: #000; }
+</style>
+<script src="code.js"></script>
+<body>
+<video muted loop autoplay playsinline></video>
+<script>
+const q = new URLSearchParams(location.search);
+const a = WC.canvas(18 * WC.C, 2 * WC.C, devicePixelRatio || 1);
+a.id = "anchor";
+WC.draw2d(a.getContext("2d"), 0, 0, 0, WC.C * (devicePixelRatio || 1));
+document.body.appendChild(a);
+const v = document.querySelector("video");
+v.src = q.get("src") || "/media/counting.mp4";
+let callbacks = 0, presented = 0;
+function onFrame(now, m) {
+  callbacks++;
+  presented = m.presentedFrames;
+  v.requestVideoFrameCallback(onFrame);
+}
+if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(onFrame);
+v.play().catch(() => {});
+WC.report(() => {
+  const pq = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+  return {
+    rvfc: callbacks,
+    presented,
+    decoded: pq ? pq.totalVideoFrames : -1,
+    dropped: pq ? pq.droppedVideoFrames : -1,
+    t: v.currentTime.toFixed(2),
+  };
+});
+</script>

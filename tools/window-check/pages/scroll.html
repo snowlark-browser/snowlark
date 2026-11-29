@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WC scroll</title>
+<!-- A page scrolled by script one band (16 CSS px) per animation frame under a fixed header. Each
+     band of the content is the frame code of its own index, so the band the screen shows below the
+     header names the scroll position presented. The header must cover the top 48 px in every
+     frame. -->
+<style>
+  body { margin: 0; background: #fff; }
+  header { position: fixed; left: 0; top: 0; right: 0; height: 48px; background: #0066cc; color: #fff;
+           font: 20px sans-serif; line-height: 48px; padding-left: 200px; z-index: 1; }
+  #content canvas { margin-left: 8px; }
+</style>
+<script src="code.js"></script>
+<header>A fixed header over scrolled content</header>
+<div id="content"></div>
+<script>
+const s = devicePixelRatio || 1, band = 2 * WC.C, perCanvas = 250, canvases = 12;
+const content = document.getElementById("content");
+for (let j = 0; j < canvases; j++) {
+  const c = WC.canvas(18 * WC.C, band * perCanvas, s);
+  const ctx = c.getContext("2d");
+  for (let k = 0; k < perCanvas; k++) WC.draw2d(ctx, j * perCanvas + k, 0, k * band * s, WC.C * s);
+  content.appendChild(c);
+}
+const bands = perCanvas * canvases;
+let n = 0;
+function frame() {
+  n++;
+  const max = (bands - 100) * band;
+  window.scrollTo(0, (n * band) % max);
+  requestAnimationFrame(frame);
+}
+addEventListener("load", () => requestAnimationFrame(frame));
+WC.report(() => ({ raf: n, y: Math.round(scrollY) }));
+</script>
