@@ -2860,6 +2860,39 @@ impl ls::Style for RenderStyle {
         }
     }
 
+    fn text_decoration_thickness(&self) -> ls::DecorationThickness {
+        use style::values::generics::text::GenericTextDecorationLength as T;
+        match &self.values.get_text().text_decoration_thickness {
+            // (the UA's choice: a tenth of the font size)
+            T::Auto => ls::DecorationThickness::Em(0.1),
+            T::FromFont => ls::DecorationThickness::FromFont,
+            T::LengthPercentage(l) => {
+                let (px, em) = px_and_em(l);
+                ls::DecorationThickness::Length { px, em }
+            }
+        }
+    }
+
+    fn text_underline_offset(&self) -> Option<(f32, f32)> {
+        use style::values::generics::length::GenericLengthPercentageOrAuto as L;
+        match &self.values.get_inherited_text().text_underline_offset {
+            L::Auto => None,
+            L::LengthPercentage(l) => Some(px_and_em(l)),
+        }
+    }
+
+    fn text_underline_position(&self) -> ls::UnderlinePosition {
+        use style::values::computed::TextUnderlinePosition as P;
+        let p = self.values.get_inherited_text().text_underline_position;
+        if p.contains(P::UNDER) {
+            ls::UnderlinePosition::Under
+        } else if p.contains(P::FROM_FONT) {
+            ls::UnderlinePosition::FromFont
+        } else {
+            ls::UnderlinePosition::Auto
+        }
+    }
+
     fn text_fill_color(&self) -> Color {
         self.color_of(&self.values.get_inherited_text()._webkit_text_fill_color)
     }
@@ -3936,6 +3969,13 @@ fn basic_shape(shape: &c::basic_shape::BasicShape, zoom: f32) -> ls::ClipShape {
             }
         }
     }
+}
+
+/// A `<length-percentage>` whose percentage is of the font size, as px plus that fraction of it
+/// (`calc()` mixes both).
+fn px_and_em(l: &c::LengthPercentage) -> (f32, f32) {
+    let px = l.resolve(Length::new(0.0)).px();
+    (px, l.resolve(Length::new(1.0)).px() - px)
 }
 
 #[cfg(test)]

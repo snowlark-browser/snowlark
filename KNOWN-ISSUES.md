@@ -140,6 +140,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   drawn with the wrong shapes away from the default instance. (ref 963)
 - **Web fonts on Linux.** A variable web font is used as its nearest named instance (no `opsz`, in-between weights or
   `font-variation-settings`), and `font-synthesis` has no effect. (ref 964)
+- **Text emphasis marks.** `text-emphasis` and its longhands (and their `-webkit-` names) are not supported: no
+  emphasis marks are drawn. (ref 971)
 
 ## DOM and HTML
 

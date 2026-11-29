@@ -608,10 +608,24 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
         };
         let line = style.text_decoration_line();
         if !line.is_none() {
+            // The thickness and the underline's place are the decorating box's (CSS Text
+            // Decoration 4 §2.4, §2.6, §2.7), and their font-relative parts relative to its font
+            // when it is an inline box; under a block they take the size of the text they run
+            // under, as the engine family draws them.
+            let mut thickness = style.text_decoration_thickness();
+            let mut underline_offset = style.text_underline_offset();
+            if !atomic && style.display() == Display::INLINE {
+                let size = style.font_size();
+                thickness = thickness.at_size(size);
+                underline_offset = underline_offset.map(|(px, em)| (px + em * size, 0.0));
+            }
             d.push(Decoration {
                 line,
                 color: style.text_decoration_color(),
                 style: style.text_decoration_style(),
+                thickness,
+                underline_offset,
+                underline_position: style.text_underline_position(),
             });
         }
         d

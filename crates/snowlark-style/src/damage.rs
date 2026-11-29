@@ -296,13 +296,21 @@ pub fn classify(old: &ComputedValues, new: &ComputedValues) -> Classification {
     let regenerate = differs(oc, nc)
         || differs(ol, nl)
         || !std::ptr::eq(oit, nit) && oit.white_space_collapse != nit.white_space_collapse;
-    // The box tree stores the decorations its text inherits (line, style and colour, which
-    // resolves `currentcolor`): updated in place, for painting only (`Paint`).
+    // The box tree stores the decorations its text inherits (line, style, colour, which
+    // resolves `currentcolor`, thickness and the underline's place, the decorating box's):
+    // updated in place, for painting only (`Paint`).
     let decorations = !std::ptr::eq(ot, nt)
         && (ot.text_decoration_line != nt.text_decoration_line
             || ot.text_decoration_style != nt.text_decoration_style
-            || ot.text_decoration_color != nt.text_decoration_color)
-        || decorated && !std::ptr::eq(oit, nit) && oit.color != nit.color;
+            || ot.text_decoration_color != nt.text_decoration_color
+            || decorated && ot.text_decoration_thickness != nt.text_decoration_thickness)
+        || decorated
+            && !std::ptr::eq(oit, nit)
+            && (oit.color != nit.color
+                || oit.text_underline_offset != nit.text_underline_offset
+                || oit.text_underline_position != nit.text_underline_position)
+        // (thickness and offset percentages are of the font size)
+        || decorated && differs(old.get_font(), new.get_font());
 
     let mut change = StyleChange::Unchanged;
     let mut add = |c: StyleChange| change = change.max(c);

@@ -136,6 +136,10 @@ pub struct Decoration {
     pub line: TextDecorationLine,
     pub color: Color,
     pub style: TextDecorationStyle,
+    pub thickness: DecorationThickness,
+    /// `text-underline-offset`: px plus a fraction of the font size; `None` for `auto`.
+    pub underline_offset: Option<(f32, f32)>,
+    pub underline_position: UnderlinePosition,
 }
 
 pub(crate) type Decorations = SmallVec<[Decoration; 1]>;

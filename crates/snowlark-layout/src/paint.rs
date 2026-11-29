@@ -1943,6 +1943,319 @@ fn clip_radii<S: Style>(f: &Fragment<S>, b: &BoxFragment<S>) -> Radii {
 /// The widest gap, in CSS px, `text-decoration-skip-ink` leaves on either side of a glyph.
 const MAX_INK_DILATION: f32 = 13.0;
 
+/// One decoration's lines in the text's own frame, down from the baseline (CSS Text Decoration 4
+/// §2.4-§2.7): their thickness and the top of the underline, the overline and the line-through.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LinePlaces {
+    thickness: f32,
+    under: f32,
+    over: f32,
+    through: f32,
+}
+
+/// Where decoration `d`'s lines go over a run in a font with metrics `m` at `size`. `from-font`
+/// takes the font's underline thickness, `auto` a tenth of the font size (both at least a pixel).
+/// An `auto` underline goes just below the alphabetic baseline, half its thickness clear of it
+/// (at least a pixel) unless `text-underline-offset` places it; `from-font` takes the font's
+/// underline offset; `under` goes a pixel below the em box. The overline sits on the text's top,
+/// the line-through is centred two thirds of the ascent down from it.
+fn line_places(
+    d: &crate::boxes::Decoration,
+    m: &snowlark_paint::FontMetrics,
+    size: f32,
+) -> LinePlaces {
+    let font_thickness = m.underline_thickness;
+    let thickness = d
+        .thickness
+        .resolve(size)
+        .unwrap_or(if font_thickness > 0.0 {
+            font_thickness
+        } else {
+            size / 10.0
+        })
+        .max(1.0);
+    let offset = d.underline_offset.map_or(0.0, |(px, em)| px + em * size);
+    let under = match d.underline_position {
+        UnderlinePosition::FromFont if font_thickness > 0.0 => {
+            (m.underline_offset + offset).round()
+        }
+        UnderlinePosition::Under => {
+            let em = m.ascent + m.descent;
+            let descent = if em > 0.0 { size * m.descent / em } else { 0.0 };
+            (descent + offset).floor() + 1.0
+        }
+        _ => {
+            let gap = if d.underline_offset.is_none() {
+                (thickness / 2.0).ceil().max(1.0)
+            } else {
+                0.0
+            };
+            gap + offset.round()
+        }
+    };
+    LinePlaces {
+        thickness,
+        under,
+        over: -m.ascent.round() - thickness.floor(),
+        through: -m.ascent / 3.0 - thickness / 2.0,
+    }
+}
+
+/// Which line of a decoration is drawn: a double or wavy line's second line or wave goes away
+/// from the text for an underline and an overline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    Under,
+    Over,
+    Through,
+}
+
+/// The step from a decoration line's place to its double line's second line, or to its wave's
+/// middle.
+fn second_line_step(kind: LineKind, thickness: f32) -> f32 {
+    match kind {
+        LineKind::Under => thickness + 1.0,
+        LineKind::Over => -(thickness + 1.0),
+        LineKind::Through => (thickness + 1.0).floor(),
+    }
+}
+
+/// A wave's length and its control points' distance from its middle line, for a line of
+/// `thickness` (on half pixels, which antialias better).
+fn wave_of(thickness: f32) -> (f32, f32) {
+    let t = thickness.max(1.0);
+    (
+        1.0 + 2.0 * (2.0 * t + 0.5).round(),
+        0.5 + (3.0 * t + 0.5).round(),
+    )
+}
+
+/// The vertical extent of a decoration line of `style` whose place is `top` (an overline's
+/// second line or wave goes up).
+fn line_extent(style: TextDecorationStyle, top: f32, thickness: f32, over: bool) -> (f32, f32) {
+    let kind = if over {
+        LineKind::Over
+    } else {
+        LineKind::Under
+    };
+    match style {
+        TextDecorationStyle::Double => {
+            let second = top + second_line_step(kind, thickness);
+            (top.min(second), top.max(second) + thickness)
+        }
+        TextDecorationStyle::Wavy => {
+            // (a cubic wave between control points ±c reaches 0.29c from its middle)
+            let middle = top + second_line_step(kind, thickness);
+            let reach = 0.3 * wave_of(thickness).1 + thickness / 2.0;
+            (middle - reach, middle + reach)
+        }
+        _ => (top, top + thickness),
+    }
+}
+
+/// One decoration line to draw.
+struct DecorationLine {
+    style: TextDecorationStyle,
+    kind: LineKind,
+    /// The text's left end.
+    x: f32,
+    /// The line's place: its top.
+    top: f32,
+    width: f32,
+    thickness: f32,
+    color: Color,
+}
+
+/// The gap between `dash`-long dashes along `length` closest to `gap` that puts a whole dash at
+/// both ends.
+fn best_dash_gap(length: f32, dash: f32, gap: f32) -> f32 {
+    let fewer = ((length + gap) / (dash + gap)).floor();
+    let more = fewer + 1.0;
+    let fewer_gap = (length - fewer * dash) / (fewer - 1.0);
+    let more_gap = (length - more * dash) / (more - 1.0);
+    if more_gap <= 0.0 || (fewer_gap - gap).abs() < (more_gap - gap).abs() {
+        fewer_gap
+    } else {
+        more_gap
+    }
+}
+
+/// Draws a decoration line (CSS Text Decoration 3 §2.3) across the text, except in `gaps` (from
+/// the text's left end, sorted: where `text-decoration-skip-ink` stops it). Solid and double lines
+/// are rectangles on the pixel grid; dashes and dots are a stroke along the line's middle, spaced
+/// so a whole one ends each end; a wavy line is a stroked wave, its middle a line's step away from
+/// the line's place.
+fn decoration_line(out: &mut DisplayListBuilder, l: DecorationLine, gaps: &[(f32, f32)]) {
+    let mut keep: smallvec::SmallVec<[(f32, f32); 8]> = smallvec::SmallVec::new();
+    let mut from = 0.0f32;
+    for &(a, b) in gaps {
+        if a >= l.width {
+            break;
+        }
+        if a > from {
+            keep.push((from, a));
+        }
+        from = from.max(b);
+    }
+    if from < l.width {
+        keep.push((from, l.width));
+    }
+    if keep.is_empty() {
+        return;
+    }
+    let th = l.thickness;
+    match l.style {
+        TextDecorationStyle::Solid | TextDecorationStyle::Double => {
+            // (snapped to whole pixels, the thickness rounded down)
+            let height = th.floor().max(1.0);
+            let mut tops: smallvec::SmallVec<[f32; 2]> = smallvec::smallvec![l.top];
+            if l.style == TextDecorationStyle::Double {
+                tops.push(l.top + second_line_step(l.kind, th));
+            }
+            for top in tops {
+                let y = (top + 0.5).floor();
+                for &(a, b) in &keep {
+                    out.fill_rect(Rect::new(l.x + a, y, b - a, height), l.color);
+                }
+            }
+        }
+        TextDecorationStyle::Dotted | TextDecorationStyle::Dashed | TextDecorationStyle::Wavy => {
+            let whole = keep.len() == 1 && keep[0] == (0.0, l.width);
+            let (a, b) = line_extent(l.style, l.top, th, l.kind == LineKind::Over);
+            let (a, b) = if l.style == TextDecorationStyle::Wavy && l.kind == LineKind::Through {
+                let reach = 0.3 * wave_of(th).1 + th / 2.0;
+                (l.top - reach, l.top + reach)
+            } else {
+                (a, b)
+            };
+            // (strokes reach past the line's ends and a wave past its band: clip to them)
+            let clip = if l.style == TextDecorationStyle::Wavy || !whole {
+                let mut path = Vec::with_capacity(keep.len() * 5);
+                for &(x0, x1) in &keep {
+                    let r = Rect::new(
+                        l.x + x0,
+                        a.floor() - 1.0,
+                        x1 - x0,
+                        b.ceil() - a.floor() + 2.0,
+                    );
+                    path.extend_from_slice(&[
+                        PathEl::MoveTo(Point::new(r.x, r.y)),
+                        PathEl::LineTo(Point::new(r.x + r.width, r.y)),
+                        PathEl::LineTo(Point::new(r.x + r.width, r.y + r.height)),
+                        PathEl::LineTo(Point::new(r.x, r.y + r.height)),
+                        PathEl::Close,
+                    ]);
+                }
+                match out.add_path(&path) {
+                    Some(range) => {
+                        out.push_clip_path(range, false);
+                        true
+                    }
+                    None => return,
+                }
+            } else {
+                false
+            };
+            stroke_decoration(out, &l);
+            if clip {
+                out.pop_clip();
+            }
+        }
+    }
+}
+
+/// The stroke of a dotted, dashed or wavy decoration line, unclipped.
+fn stroke_decoration(out: &mut DisplayListBuilder, l: &DecorationLine) {
+    use snowlark_paint::{LineCap, Stroke};
+    let th = l.thickness;
+    if l.style == TextDecorationStyle::Wavy {
+        let (wavelength, control) = wave_of(th);
+        let middle = l.top
+            + if l.kind == LineKind::Through {
+                0.0
+            } else {
+                second_line_step(l.kind, th)
+            };
+        let mut path = Vec::new();
+        // (the wave's phase is the frame's, not the text's: the pieces of one decorating box's
+        // line, across its elements, make one continuous wave)
+        let mut x = l.x - l.x.rem_euclid(wavelength) - wavelength;
+        path.push(PathEl::MoveTo(Point::new(x, middle)));
+        while x < l.x + l.width + wavelength {
+            path.push(PathEl::CurveTo(
+                Point::new(x + wavelength * 0.5, middle + control),
+                Point::new(x + wavelength * 0.5, middle - control),
+                Point::new(x + wavelength, middle),
+            ));
+            x += wavelength;
+        }
+        if let Some(range) = out.add_path(&path) {
+            let stroke = Stroke {
+                width: th,
+                ..Stroke::default()
+            };
+            out.stroke_path(range, l.color, &stroke, &[], true);
+        }
+        return;
+    }
+    // (whole pixels thick, along the middle of the line's pixel rows)
+    let t = th.round().max(1.0);
+    let mut y = (l.top + (th / 2.0).max(0.5)).floor();
+    if t as i32 % 2 == 1 {
+        y += 0.5;
+    }
+    let length = l.width;
+    let (mut x0, mut x1) = (l.x, l.x + length);
+    let dashed = l.style == TextDecorationStyle::Dashed || t <= 3.0;
+    let mut cap = LineCap::Butt;
+    let dashes: Option<[f32; 2]> = if dashed {
+        let (mut dash, mut gap) = (t, t);
+        if l.style == TextDecorationStyle::Dashed {
+            dash *= if t >= 3.0 { 2.0 } else { 3.0 };
+            gap *= if t >= 3.0 { 1.0 } else { 2.0 };
+        }
+        if length <= dash * 2.0 {
+            // (no room for dashes: a solid line)
+            None
+        } else if length <= 2.0 * dash + gap {
+            let scale = length / (2.0 * dash + gap);
+            Some([dash * scale, gap * scale])
+        } else if l.style == TextDecorationStyle::Dashed {
+            Some([dash, best_dash_gap(length, dash, gap)])
+        } else {
+            Some([dash, gap])
+        }
+    } else {
+        // Dots: zero-length dashes with round caps, which reach half a dot past the line's ends.
+        cap = LineCap::Round;
+        x0 += t / 2.0;
+        x1 -= t / 2.0;
+        if length < t * 2.0 {
+            Some([0.0, t * 2.0])
+        } else {
+            Some([0.0, best_dash_gap(length, t, t) + t - 0.01])
+        }
+    };
+    let path = [
+        PathEl::MoveTo(Point::new(x0, y)),
+        PathEl::LineTo(Point::new(x1, y)),
+    ];
+    if let Some(range) = out.add_path(&path) {
+        let stroke = Stroke {
+            width: t,
+            cap,
+            ..Stroke::default()
+        };
+        out.stroke_path(
+            range,
+            l.color,
+            &stroke,
+            dashes.as_ref().map_or(&[][..], |d| &d[..]),
+            false,
+        );
+    }
+}
+
 /// Where the glyphs of a run (`font`, `size`, right to left or not) cross the band between `band.0`
 /// and `band.1` below the baseline: each crossing glyph's extent in it, widened by `dilation` on
 /// either side, from the run's left end, sorted and merged where they meet, into `out`.
@@ -2355,25 +2668,30 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
         if let Some(m) = metrics.filter(|_| {
             c0 < c1 && t.combined.is_none() && !run.upright && s.text_decoration_skip_ink()
         }) {
-            let thickness = m.underline_thickness.max(1.0);
             let glyphs = (&self.glyphs[..], &self.advances[..], &self.offsets[..]);
-            for (k, which, top) in [
-                (0, TextDecorationLine::UNDERLINE, m.underline_offset),
-                (1, TextDecorationLine::OVERLINE, -m.ascent),
+            for (k, which) in [
+                (0, TextDecorationLine::UNDERLINE),
+                (1, TextDecorationLine::OVERLINE),
             ] {
-                let mut lines = t.decorations.iter().filter(|d| d.line.contains(which));
-                let Some(first) = lines.next() else {
+                // (the band every such line covers, a double line's or a wave's whole height)
+                let mut band: Option<(f32, f32, f32)> = None;
+                for d in t.decorations.iter().filter(|d| d.line.contains(which)) {
+                    let p = line_places(d, &m, run.size);
+                    let top = if k == 0 { p.under } else { p.over };
+                    let (a, b) = line_extent(d.style, top, p.thickness, k == 1);
+                    band = Some(match band {
+                        Some((a0, b0, t0)) => (a0.min(a), b0.max(b), t0.max(p.thickness)),
+                        None => (a, b, p.thickness),
+                    });
+                }
+                let Some((a, b, thickness)) = band else {
                     continue;
                 };
-                // (a double line's band covers both of its lines)
-                let double = first.style == TextDecorationStyle::Double
-                    || lines.any(|d| d.style == TextDecorationStyle::Double);
-                let band = (top, top + thickness * if double { 3.0 } else { 1.0 });
                 ink_gaps(
                     self.text,
                     (run.font, run.size, run.bidi_level % 2 == 1),
                     glyphs,
-                    band,
+                    (a, b),
                     thickness.min(MAX_INK_DILATION),
                     &mut self.ink[k],
                 );
@@ -2389,45 +2707,38 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
             let Some(m) = metrics else {
                 return;
             };
-            let thickness = m.underline_thickness.max(1.0);
             let (x, base) = (at.x + shift.x, origin.y + shift.y);
             for d in &t.decorations {
                 let color = paint.unwrap_or(d.color);
-                let mut line = |y: f32, th: f32, gaps: &[(f32, f32)]| {
-                    let mut stripe = |from: f32, to: f32| {
-                        out.fill_rect(Rect::new(x + from, y, to - from, th), color);
-                        if d.style == TextDecorationStyle::Double {
-                            out.fill_rect(Rect::new(x + from, y + th * 2.0, to - from, th), color);
-                        }
-                    };
-                    let mut from = 0.0f32;
-                    for &(a, b) in gaps {
-                        if a >= width {
-                            break;
-                        }
-                        if a > from {
-                            stripe(from, a);
-                        }
-                        from = from.max(b);
-                    }
-                    if from < width {
-                        stripe(from, width);
-                    }
+                let p = line_places(d, &m, run.size);
+                let line = |out: &mut DisplayListBuilder,
+                            top: f32,
+                            kind: LineKind,
+                            gaps: &[(f32, f32)]| {
+                    decoration_line(
+                        out,
+                        DecorationLine {
+                            style: d.style,
+                            kind,
+                            x,
+                            top: base + top,
+                            width,
+                            thickness: p.thickness,
+                            color,
+                        },
+                        gaps,
+                    );
                 };
                 if lines != Lines::Through {
                     if d.line.contains(TextDecorationLine::UNDERLINE) {
-                        line(base + m.underline_offset, thickness, &ink[0]);
+                        line(out, p.under, LineKind::Under, &ink[0]);
                     }
                     if d.line.contains(TextDecorationLine::OVERLINE) {
-                        line(base - m.ascent, thickness, &ink[1]);
+                        line(out, p.over, LineKind::Over, &ink[1]);
                     }
                 }
                 if lines != Lines::UnderOver && d.line.contains(TextDecorationLine::LINE_THROUGH) {
-                    line(
-                        base + m.strikeout_offset,
-                        m.strikeout_thickness.max(1.0),
-                        &[],
-                    );
+                    line(out, p.through, LineKind::Through, &[]);
                 }
             }
         };
@@ -5199,6 +5510,153 @@ mod tests {
 
     fn stop(offset: f32, color: Color) -> GradientStop {
         GradientStop { offset, color }
+    }
+
+    fn decoration(
+        style: TextDecorationStyle,
+        thickness: DecorationThickness,
+        underline_offset: Option<(f32, f32)>,
+        underline_position: UnderlinePosition,
+    ) -> crate::boxes::Decoration {
+        crate::boxes::Decoration {
+            line: TextDecorationLine::UNDERLINE,
+            color: Color::BLACK,
+            style,
+            thickness,
+            underline_offset,
+            underline_position,
+        }
+    }
+
+    fn metrics() -> snowlark_paint::FontMetrics {
+        snowlark_paint::FontMetrics {
+            ascent: 18.0,
+            descent: 6.0,
+            underline_offset: 2.4,
+            underline_thickness: 1.2,
+            ..Default::default()
+        }
+    }
+
+    /// CSS Text Decoration 4 §2.4, §2.7: `auto` is a tenth of the font size, half of it (at least
+    /// a pixel) below the baseline; a length or percentage thickness is whole pixels; an
+    /// underline offset places the line from the baseline itself; `from-font` takes the font's
+    /// metrics.
+    #[test]
+    fn decoration_lines_take_their_thickness_and_offset() {
+        let m = metrics();
+        let auto = line_places(
+            &decoration(
+                TextDecorationStyle::Solid,
+                DecorationThickness::Em(0.1),
+                None,
+                UnderlinePosition::Auto,
+            ),
+            &m,
+            20.0,
+        );
+        assert_eq!((auto.thickness, auto.under), (2.0, 1.0));
+        // (the overline grows up from the text's top; the line-through is centred a third of
+        // the ascent above the baseline)
+        assert_eq!(auto.over, -20.0);
+        assert_eq!(auto.through, -7.0);
+        let set = line_places(
+            &decoration(
+                TextDecorationStyle::Solid,
+                DecorationThickness::Length { px: 0.0, em: 0.27 },
+                Some((3.0, 0.1)),
+                UnderlinePosition::Auto,
+            ),
+            &m,
+            20.0,
+        );
+        assert_eq!((set.thickness, set.under), (5.0, 5.0));
+        let font = line_places(
+            &decoration(
+                TextDecorationStyle::Solid,
+                DecorationThickness::FromFont,
+                None,
+                UnderlinePosition::FromFont,
+            ),
+            &m,
+            20.0,
+        );
+        assert_eq!((font.thickness, font.under), (1.2, 2.0));
+        let under = line_places(
+            &decoration(
+                TextDecorationStyle::Solid,
+                DecorationThickness::Exact(1.0),
+                None,
+                UnderlinePosition::Under,
+            ),
+            &m,
+            20.0,
+        );
+        assert_eq!(under.under, 6.0);
+    }
+
+    /// CSS Text Decoration 3 §2.3 `text-decoration-style`: dotted and dashed lines are dashed
+    /// strokes (dots round), a wavy line a stroked curve clipped to the text; solid and double
+    /// lines are rectangles.
+    #[test]
+    fn decoration_styles_draw_dots_dashes_and_waves() {
+        let draw = |style| {
+            let mut out = DisplayListBuilder::new();
+            decoration_line(
+                &mut out,
+                DecorationLine {
+                    style,
+                    kind: LineKind::Under,
+                    x: 10.0,
+                    top: 30.0,
+                    width: 200.0,
+                    thickness: 4.0,
+                    color: Color::BLACK,
+                },
+                &[],
+            );
+            out.build()
+        };
+        let strokes = |list: &snowlark_paint::DisplayList| -> Vec<(snowlark_paint::Stroke, usize)> {
+            list.items
+                .iter()
+                .filter_map(|i| match i {
+                    snowlark_paint::Item::StrokePath { path, stroke, .. } => {
+                        Some((*stroke, list.path(*path).0.len()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let fills = |list: &snowlark_paint::DisplayList| {
+            list.items
+                .iter()
+                .filter(|i| matches!(i, snowlark_paint::Item::FillRect { .. }))
+                .count()
+        };
+        let solid = draw(TextDecorationStyle::Solid);
+        assert_eq!((fills(&solid), strokes(&solid).len()), (1, 0));
+        let double = draw(TextDecorationStyle::Double);
+        assert_eq!(fills(&double), 2);
+        let dotted = draw(TextDecorationStyle::Dotted);
+        let [(stroke, _)] = strokes(&dotted)[..] else {
+            panic!("one stroke: {:?}", dotted.items);
+        };
+        assert_eq!(stroke.cap, snowlark_paint::LineCap::Round);
+        let dots = dotted.dashes(stroke.dashes);
+        assert_eq!(dots[0], 0.0);
+        let dashed = draw(TextDecorationStyle::Dashed);
+        let [(stroke, _)] = strokes(&dashed)[..] else {
+            panic!("one stroke: {:?}", dashed.items);
+        };
+        assert_eq!(dashed.dashes(stroke.dashes)[0], 8.0);
+        let wavy = draw(TextDecorationStyle::Wavy);
+        let [(stroke, verbs)] = strokes(&wavy)[..] else {
+            panic!("one stroke: {:?}", wavy.items);
+        };
+        assert_eq!(stroke.width, 4.0);
+        assert!(verbs > 10, "a wave of many curves: {verbs}");
+        assert!(fills(&wavy) == 0);
     }
 
     #[test]

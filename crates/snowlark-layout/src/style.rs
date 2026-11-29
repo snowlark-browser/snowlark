@@ -1195,6 +1195,58 @@ pub enum TextDecorationStyle {
     Wavy,
 }
 
+/// `text-decoration-thickness` (CSS Text Decoration 4 §2.4) as layout keeps it: relative to a font
+/// size until it is known whose (a block decorating box's lines take the size of the text they
+/// run under, an inline's its own).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DecorationThickness {
+    /// The font's underline thickness (`from-font`).
+    FromFont,
+    /// A fraction of the font size, as is (`auto`: a tenth).
+    Em(f32),
+    /// A length in px, as is.
+    Exact(f32),
+    /// `px` plus `em` times the font size, rounded to whole pixels (a `<length-percentage>`).
+    Length { px: f32, em: f32 },
+}
+
+impl DecorationThickness {
+    /// The thickness in px for text in a font of `size`; `None` for `from-font`.
+    pub fn resolve(self, size: f32) -> Option<f32> {
+        match self {
+            DecorationThickness::FromFont => None,
+            DecorationThickness::Em(f) => Some(f * size),
+            DecorationThickness::Exact(px) => Some(px),
+            DecorationThickness::Length { px, em } => Some((px + em * size).round()),
+        }
+    }
+
+    /// The same thickness, its font size `size` fixed.
+    pub fn at_size(self, size: f32) -> DecorationThickness {
+        match self {
+            DecorationThickness::Em(f) => DecorationThickness::Exact(f * size),
+            DecorationThickness::Length { px, em } => DecorationThickness::Length {
+                px: px + em * size,
+                em: 0.0,
+            },
+            other => other,
+        }
+    }
+}
+
+/// `text-underline-position` (CSS Text Decoration 4 §2.6), its horizontal part: where an
+/// underline goes in horizontal text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderlinePosition {
+    /// Near the alphabetic baseline, where the UA chooses.
+    #[default]
+    Auto,
+    /// Where the font says (its underline offset), or as `auto` when it says nothing.
+    FromFont,
+    /// Below the text's em box, clear of its descenders.
+    Under,
+}
+
 /// `tab-size`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabSize {
@@ -2637,6 +2689,19 @@ pub trait Style: Clone {
     /// `currentcolor` already resolved.
     fn text_decoration_color(&self) -> Color {
         self.color()
+    }
+    /// `text-decoration-thickness` (CSS Text Decoration 4 §2.4); `auto` is the UA's choice, a
+    /// tenth of the font size.
+    fn text_decoration_thickness(&self) -> DecorationThickness {
+        DecorationThickness::Em(0.1)
+    }
+    /// `text-underline-offset` (CSS Text Decoration 4 §2.7) as px plus a fraction of the font
+    /// size (its percentage); `None` for `auto`.
+    fn text_underline_offset(&self) -> Option<(f32, f32)> {
+        None
+    }
+    fn text_underline_position(&self) -> UnderlinePosition {
+        UnderlinePosition::Auto
     }
     fn direction(&self) -> Direction;
     fn unicode_bidi(&self) -> UnicodeBidi {
