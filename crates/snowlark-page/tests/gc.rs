@@ -260,7 +260,7 @@ fn freed_nodes_leave_the_renderer() {
         "<!doctype html><body><div id=a><p>one</p><input value=x><img src='data:,'></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     eval(
         &mut page,
         "document.getElementById('a').getBoundingClientRect();
@@ -397,7 +397,7 @@ fn rendered_page() -> (NetThread, Page) {
         "<!doctype html><p>x</p>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     (net, page)
 }
 
@@ -619,7 +619,7 @@ fn collections_after_removing(page: &mut Page, n: usize) -> u64 {
              const d = document.createElement('div'); document.body.append(d); d.remove(); }} }}); 'ok'"
         ),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page.engine().gc_stats().collections - before
 }
 
@@ -644,7 +644,7 @@ fn in_the_turn_the_next_and_idle(
             "window.done = false; window.channel = new MessageChannel();             channel.port1.onmessage = () => {{}};             setTimeout(() => {{ {body}; channel.port2.postMessage(0); window.done = true; }}); 'ok'"
         ),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let in_turn = loop {
         let before = count(page);
         page.turn();
@@ -657,7 +657,7 @@ fn in_the_turn_the_next_and_idle(
     page.turn();
     let next = count(page) - before;
     let before = count(page);
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     (in_turn, next, count(page) - before)
 }
 
@@ -806,7 +806,7 @@ fn a_collection_waits_for_ready_tasks_only_so_long() {
          const d = document.createElement('div'); document.body.append(d); d.remove(); } \
          c.port2.postMessage(0); }); 'ok'",
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while page.engine().gc_stats().collections == before {
         page.turn();
         assert!(

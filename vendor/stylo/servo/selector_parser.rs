@@ -996,6 +996,13 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         true
     }
 
+    // Snowlark patch: `:-webkit-any()` is the compat name of `:is()` (Selectors 4 §compat); upstream's
+    // servo build had no alias, so a rule using it was dropped as invalid.
+    #[inline]
+    fn is_is_alias(&self, function: &str) -> bool {
+        function.eq_ignore_ascii_case("-webkit-any")
+    }
+
     #[inline]
     fn parse_has(&self) -> bool {
         crate::pref!("layout.css.has-selector.enabled")
@@ -1095,13 +1102,15 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         &self,
         name: &str,
         parser: &mut CssParser<'i>,
-        after_part: bool,
+        _after_part: bool,
     ) -> Result<NonTSPseudoClass, ParseError> {
         let pseudo_class = match_ignore_ascii_case! { &name,
-            "lang" if !after_part => {
+            // Snowlark patch: `:lang()` and `:dir()` may follow `::part()` (CSS Shadow Parts 1 §4,
+            // Selectors 4 §10); upstream refused them there.
+            "lang" => {
                 NonTSPseudoClass::Lang(parser.expect_ident_or_string()?.as_ref().into())
             },
-            "dir" if !after_part => {
+            "dir" => {
                 NonTSPseudoClass::Dir(parser.expect_ident()?.as_ref().into())
             },
             "state" => {

@@ -54,7 +54,7 @@ fn run(doctype: &str) {
         &format!("{doctype}<body>{BODY}"),
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     compare(&mut page, "parsed");
     page.eval(
         "document.querySelector('.c').className = 'late c'; \

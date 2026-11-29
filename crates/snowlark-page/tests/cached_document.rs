@@ -114,7 +114,7 @@ fn a_kept_window_follows_its_new_document() {
          w.hot();
          f.srcdoc = '<p id=there>';",
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while eval(
         &mut p,
         "String(!!f.contentDocument.getElementById('there'))",

@@ -57,12 +57,48 @@ use crate::table::{bits, Slot, StyleData};
 /// The style data of one shadow root: its stylesheets (in tree order, then adopted) and their cascade data.
 pub(crate) type ShadowStyles = AuthorStyles<DocumentStyleSheet>;
 
+/// The style data of every shadow root, and which of them have a rule with `:host-context()`: the
+/// changes of any element reach those rules (CSS Scoping 1 §3.2), the host being a descendant.
+#[derive(Default)]
+pub(crate) struct Shadows {
+    map: FxHashMap<NodeId, ShadowStyles>,
+    host_context: Vec<NodeId>,
+    /// Whether any shadow root has a `:host:has()` rule.
+    pub(crate) any_host_has: bool,
+}
+
+impl std::ops::Deref for Shadows {
+    type Target = FxHashMap<NodeId, ShadowStyles>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for Shadows {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.map
+    }
+}
+
+impl Shadows {
+    /// Takes note of the shadow roots with `:host-context()` rules, after the data changed.
+    pub(crate) fn refresh_host_context(&mut self) {
+        self.host_context = self
+            .map
+            .iter()
+            .filter(|(_, s)| s.data.any_host_context_rule())
+            .map(|(&root, _)| root)
+            .collect();
+        self.any_host_has = self.map.values().any(|s| s.data.any_host_has_rule());
+    }
+}
+
 /// What the handles of one restyle (or one query) see: the DOM, the side table, the shadow roots' cascade
 /// data, and the document's mode.
 pub(crate) struct TreeView<'a> {
     pub dom: &'a Dom,
     pub data: &'a StyleData,
-    pub shadows: &'a FxHashMap<NodeId, ShadowStyles>,
+    pub shadows: &'a Shadows,
     pub document: NodeId,
     pub quirks_mode: QuirksMode,
     pub html_document: bool,
@@ -85,7 +121,7 @@ impl<'a> TreeView<'a> {
     pub fn new(
         dom: &'a Dom,
         data: &'a StyleData,
-        shadows: &'a FxHashMap<NodeId, ShadowStyles>,
+        shadows: &'a Shadows,
         document: NodeId,
         animating: bool,
     ) -> TreeView<'a> {
@@ -601,6 +637,15 @@ impl<'a> selectors::Element for StyleElement<'a> {
             .map(|e| self.with(e))
     }
 
+    fn first_element_child_for_has(&self, in_shadow_scope: bool) -> Option<Self> {
+        if in_shadow_scope {
+            if let Some(root) = self.dom().shadow_root(self.node_id()) {
+                return self.dom().first_element_child(root).map(|e| self.with(e));
+            }
+        }
+        self.first_element_child()
+    }
+
     #[inline]
     fn is_html_element_in_html_document(&self) -> bool {
         self.view().html_document && self.is_html()
@@ -1090,6 +1135,20 @@ impl<'a> TElement for StyleElement<'a> {
 
     fn containing_shadow(&self) -> Option<StyleNode<'a>> {
         self.slot().containing_shadow.map(|s| self.node_at(s))
+    }
+
+    fn each_host_context_rule_data<'b, F>(&self, mut f: F)
+    where
+        Self: 'b,
+        F: FnMut(&'b CascadeData, Self),
+    {
+        let view = self.view();
+        for &root in &view.shadows.host_context {
+            let (Some(styles), Some(host)) = (view.shadows.get(&root), view.dom.host(root)) else {
+                continue;
+            };
+            f(&styles.data, view.element(host));
+        }
     }
 
     fn lang_attr(&self) -> Option<AttrValue> {

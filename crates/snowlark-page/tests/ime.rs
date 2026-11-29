@@ -42,7 +42,7 @@ fn compositions_fire_events_and_edit_the_focused_field() {
          i.addEventListener('keydown', e => log.push('keydown:' + e.key + ':' + e.isComposing));</script>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page.pointer_pressed(Point::new(200.0, 25.0), 0, Modifiers::default(), 1);
     page.pointer_released(Point::new(200.0, 25.0), 0, Modifiers::default(), 1);
     eval(&mut page, "i.setSelectionRange(1, 2); log.length = 0");

@@ -21,7 +21,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 

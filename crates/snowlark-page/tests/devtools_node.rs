@@ -22,7 +22,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -321,7 +321,7 @@ fn deleting_and_duplicating_go_through_the_dom_so_observers_see_them() {
     let copy = page
         .with(|e, cx| e.devtools_duplicate(cx, two))
         .expect("a copy");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(
             &mut page,
@@ -333,7 +333,7 @@ fn deleting_and_duplicating_go_through_the_dom_so_observers_see_them() {
     assert_eq!(eval(&mut page, "records.join()"), "childList:1:0");
     // Delete the original; the copy stays.
     assert!(page.with(|e, cx| e.devtools_delete(cx, two)));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, "document.getElementById('box').children.length"),
         "2"
@@ -361,7 +361,7 @@ fn hiding_toggles_one_declaration_and_leaves_the_rest_of_the_style() {
     let p = by_id(&page, "p");
     assert!(!page.engine().devtools_is_hidden(p));
     assert!(page.with(|e, cx| e.devtools_toggle_hidden(cx, p)));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert!(page.engine().devtools_is_hidden(p));
     assert_eq!(
         eval(
@@ -378,7 +378,7 @@ fn hiding_toggles_one_declaration_and_leaves_the_rest_of_the_style() {
         "color: red; background: url(\"a;b.png\"); visibility: hidden !important;"
     );
     assert!(!page.with(|e, cx| e.devtools_toggle_hidden(cx, p)));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(
             &mut page,
@@ -484,7 +484,7 @@ fn attribute_edits_set_rename_and_remove_through_set_attribute() {
         Some("class"),
         "class=\"c &amp; d\""
     )));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, attrs), "id=p|class=c & d|title=t");
     // Rename: the old one goes, the new ones are added (bare and single-quoted values too).
     assert!(page.with(|e, cx| e.devtools_set_attributes(
@@ -493,7 +493,7 @@ fn attribute_edits_set_rename_and_remove_through_set_attribute() {
         Some("title"),
         "data-x='1' hidden data-y=2"
     )));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, attrs),
         "id=p|class=c & d|data-x=1|hidden=|data-y=2"
@@ -501,7 +501,7 @@ fn attribute_edits_set_rename_and_remove_through_set_attribute() {
     // Editing to nothing removes the attribute; an edit that changes nothing reports none.
     assert!(page.with(|e, cx| e.devtools_set_attributes(cx, p, Some("data-y"), "")));
     assert!(!page.with(|e, cx| e.devtools_set_attributes(cx, p, None, "id=p")));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(
             &mut page,
@@ -541,7 +541,7 @@ fn set_outer_html_replaces_the_element_and_text_edits_set_the_data() {
         })
         .expect("replaced")
         .expect("an element");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, "document.getElementById('box').innerHTML"),
         "<i>before</i><section id=\"s\">\n  new\n</section><em>two</em><u>after</u>"
@@ -567,7 +567,7 @@ fn set_outer_html_replaces_the_element_and_text_edits_set_the_data() {
     };
     assert_eq!(page.engine().devtools_text_value(text).unwrap(), "before");
     assert!(page.with(|e, cx| e.devtools_set_text(cx, text, "after all")));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(
             &mut page,

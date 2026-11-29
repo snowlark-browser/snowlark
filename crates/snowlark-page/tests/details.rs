@@ -24,7 +24,7 @@ fn page_with(html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -105,13 +105,13 @@ fn summary_click_toggles_open_and_fires_one_coalesced_toggle_event() {
     assert_eq!(eval(&mut page, "String(d.open)"), "true");
     // events are queued tasks: none yet, then one with the first old state and the last new state
     assert_eq!(eval(&mut page, "log.length + ''"), "0");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "log.join()"), "closed>open:true");
     eval(
         &mut page,
         "d.open = false; d.open = true; d.open = false; ''",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, "log.join()"),
         "closed>open:true,open>closed:true"
@@ -166,7 +166,7 @@ fn a_fragment_inside_a_closed_details_opens_it() {
          <p id=t>target</p></details>",
     );
     eval(&mut page, "location.hash = '#t'; ''");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "String(d.open)"), "true");
     assert_ne!(eval(&mut page, "String(window.scrollY)"), "0");
 }

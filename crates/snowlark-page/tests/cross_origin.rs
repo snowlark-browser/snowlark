@@ -25,30 +25,36 @@ fn serve_on(port: u16, files: Vec<(&'static str, String)>) -> u16 {
     let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
+        let files = std::sync::Arc::new(files);
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut first = String::new();
-            if reader.read_line(&mut first).is_err() {
-                continue;
-            }
-            loop {
-                let mut h = String::new();
-                if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
-                    break;
+            let files = files.clone();
+            // (a thread for each connection: one that sends nothing for a while, a connection the
+            // client opened ahead, must not hold up the requests behind it)
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
                 }
-            }
-            let target = first.split(' ').nth(1).unwrap_or("/");
-            let path = target.split('?').next().unwrap_or("/");
-            let response = match files.iter().find(|(p, _)| *p == path) {
-                Some((_, body)) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                ),
-                None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    .into(),
-            };
-            let _ = stream.write_all(response.as_bytes());
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                let target = first.split(' ').nth(1).unwrap_or("/");
+                let path = target.split('?').next().unwrap_or("/");
+                let response = match files.iter().find(|(p, _)| *p == path) {
+                    Some((_, body)) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .into(),
+                };
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     port
@@ -62,7 +68,9 @@ fn eval(page: &mut Page, js: &str) -> String {
 }
 
 fn wait(page: &mut Page, js: &str, want: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // (returns as soon as the page has the value: the bound is for a page that never gets it, and
+    // is long enough for a machine whose cores are all busy)
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         page.run_for(Duration::from_millis(20));
         if page.eval(js, "wait.js").is_ok_and(|v| v == want) {

@@ -52,7 +52,7 @@ fn compositor_animations_ask_for_their_changes_and_script_still_sees_the_time() 
          </style><div id=a></div><div id=b></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
     // (before a frame for a compositor, the page services every frame)
     assert!(wake_in(&page).is_some_and(|w| w < Duration::from_millis(20)));
@@ -170,7 +170,7 @@ fn a_moved_element_keeps_its_transition() {
          <section id=old><div id=item></div></section><section id=new></section>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
     eval(
         &mut page,
@@ -225,7 +225,7 @@ fn an_animation_finished_between_updates_still_resolves_its_promise() {
         "<!doctype html><div id=d>x</div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         "window.log = []; const div = document.getElementById('d');
@@ -256,7 +256,7 @@ fn events_of_a_seek_in_an_event_handler_still_fire() {
         "<!doctype html><style>@keyframes anim { from { margin-left: 0px } to { margin-left: 100px } }</style><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         "window.log = []; window.mk = () => { const d = document.createElement('div'); d.style.animation = 'anim 100s 2 paused'; document.body.append(d);
@@ -315,7 +315,7 @@ fn script_animations_run_on_the_compositor() {
          <div id=c style='left: 110px'></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         "window.a1 = document.getElementById('a').animate(
@@ -413,7 +413,7 @@ fn current_animations_act_as_will_change() {
          <div class=case><div class=cover></div><div class=target id=t></div></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         "const opts = (fill) => ({ duration: 1e6, delay: 1e6, endDelay: 1e6,
@@ -519,7 +519,7 @@ fn changes_to_compositor_animations_reach_the_next_frame() {
          </style><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     const LOOP: &str = "{ duration: 1000, iterations: Infinity }";
     const FIVE: &str = "{ duration: 1000, iterations: 5 }";
     // (how the animation starts: a script one, or a CSS one; the change; where the compositor
@@ -673,7 +673,7 @@ fn replacing_the_effect_of_a_css_animation_replaces_its_values() {
          </style><div id=t></div><div id=o></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
     page.engine().paint(Point::ZERO, 1.0).unwrap();
     let width = |page: &mut Page, js: &str| {

@@ -14,7 +14,7 @@ use snowlark_page::{Page, PageOptions};
 fn page_with(html: &str) -> Page {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -432,7 +432,7 @@ fn mutation_observers_are_notified_at_the_microtask_checkpoint() {
         "#,
     );
     assert_eq!(r, "ok");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.join(' ')"), "sync mo:2 then");
 }
 
@@ -460,7 +460,7 @@ fn document_write_after_load_replaces_the_document() {
         &mut page,
         "document.write('<p id=new>n</p>'); document.close(); 'done'",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(
             &mut page,
@@ -543,7 +543,7 @@ fn module_graphs_load_from_the_network_in_order() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval(
             "String(document.readyState === 'complete' && log.length >= 5)",
@@ -551,7 +551,7 @@ fn module_graphs_load_from_the_network_in_order() {
         )
         .is_ok_and(|v| v == "true")
     });
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "classic a:bd:/a.js defer inline-module dynamic:c"
@@ -608,7 +608,7 @@ fn document_write_of_external_scripts_keeps_their_order() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval(
             "String(typeof log === 'object' && document.readyState === 'complete')",
@@ -719,7 +719,7 @@ fn document_open_bails_out_while_unloading_and_after_an_aborted_parser() {
         "#,
     );
     assert_eq!(r, "BackCompat BackCompat CSS1Compat");
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(window.done === 1 && log.length >= 7)", "t")
             .is_ok_and(|v| v == "true")
@@ -863,7 +863,7 @@ fn fetch_and_xhr_reach_the_network() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"
@@ -887,7 +887,7 @@ fn fetch_and_xhr_reach_the_network() {
         'started'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     let mut got: Vec<String> = eval(&mut page, "log.join('|')")
         .split('|')
         .map(str::to_owned)
@@ -930,7 +930,7 @@ fn message_ports_go_to_workers_and_back() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"
@@ -957,7 +957,7 @@ fn message_ports_go_to_workers_and_back() {
         'ok'
         "#,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(log.length >= 6)", "t")
             .is_ok_and(|v| v == "true")
@@ -1004,7 +1004,7 @@ fn shared_workers_are_shared_by_url_and_name_and_end_with_their_owners() {
     });
     let index = url::Url::parse(&format!("{base}/index.html")).unwrap();
     page.navigate(index.clone());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"
@@ -1024,7 +1024,7 @@ fn shared_workers_are_shared_by_url_and_name_and_end_with_their_owners() {
         "#,
     );
     let wait = |page: &mut Page, n: usize| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         page.run_until(deadline, |p| {
             p.eval(&format!("String(log.length >= {n})"), "t")
                 .is_ok_and(|v| v == "true")
@@ -1049,7 +1049,7 @@ fn shared_workers_are_shared_by_url_and_name_and_end_with_their_owners() {
     );
     // A new document: the old one left the owner sets, so this is a new worker.
     page.navigate(index);
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         "var log = []; const a = new SharedWorker('/s.js', 'x'); \
@@ -1079,7 +1079,7 @@ fn dedicated_workers_exchange_messages() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"
@@ -1091,7 +1091,7 @@ fn dedicated_workers_exchange_messages() {
         'ok'
         "#,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(log.length >= 2)", "t")
             .is_ok_and(|v| v == "true")
@@ -1136,7 +1136,7 @@ fn workers_have_their_own_performance_timeline() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"
@@ -1146,7 +1146,7 @@ fn workers_have_their_own_performance_timeline() {
         performance.getEntries().length
         "#,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(log.length >= 2)", "t")
             .is_ok_and(|v| v == "true")
@@ -1186,7 +1186,7 @@ fn json_and_text_module_scripts() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(typeof log !== 'undefined' && log.length >= 4)", "t")
             .is_ok_and(|v| v == "true")
@@ -1259,7 +1259,7 @@ fn failed_module_fetches_are_not_kept() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("http://{addr}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(typeof log !== 'undefined')", "t")
             .is_ok_and(|v| v == "true")
@@ -1303,7 +1303,7 @@ fn failed_module_fetches_are_not_kept() {
         "t",
     )
     .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(log.includes('end'))", "t")
             .is_ok_and(|v| v == "true")
@@ -1354,7 +1354,7 @@ fn css_module_scripts() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(typeof log !== 'undefined' && log.length >= 8)", "t")
             .is_ok_and(|v| v == "true")
@@ -1441,7 +1441,7 @@ fn failed_top_level_navigations_show_error_pages() {
     };
     let refused = url::Url::parse(&format!("http://127.0.0.1:{port}/x")).unwrap();
     page.navigate(refused.clone());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| p.load_complete());
     let doc = page.engine().document().unwrap();
     assert_eq!(page.engine().error_page_url(doc), Some(refused.clone()));
@@ -1458,7 +1458,7 @@ fn failed_top_level_navigations_show_error_pages() {
     let base = serve(vec![("/ok", "text/html", "<title>fine</title>")]);
     let missing = url::Url::parse(&format!("{base}/missing")).unwrap();
     page.navigate(missing.clone());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.engine()
             .document()
@@ -1470,7 +1470,7 @@ fn failed_top_level_navigations_show_error_pages() {
     assert!(text.contains("HTTP ERROR 404"), "{text}");
     // A working page shows itself.
     page.navigate(url::Url::parse(&format!("{base}/ok")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.engine()
             .document()
@@ -1516,7 +1516,7 @@ fn a_frames_callbacks_report_exceptions_to_the_frames_window() {
         requestAnimationFrame(() => missingB());
         </script>"></iframe>"#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let mut got: Vec<String> = eval(&mut page, "log.join('|')")
         .split('|')
         .map(str::to_owned)
@@ -1559,17 +1559,17 @@ fn each_document_has_its_own_module_map() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/index.html")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         "var f = document.createElement('iframe'); f.src = '/f.html'; document.body.append(f); 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         "f.remove(); f = document.createElement('iframe'); f.src = '/f.html'; document.body.append(f); 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "m:top:undefined m:frame:undefined m:frame:undefined"
@@ -1621,7 +1621,7 @@ fn idle_callbacks_run_in_idle_periods_between_frames_and_timers() {
         'ok'
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "log.join()"), "idle false true true,next");
 }
 
@@ -1644,7 +1644,7 @@ fn an_idle_callback_with_a_timeout_runs_when_the_loop_stays_busy() {
         'ok'
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "log.join()"), "true 0 true true");
 }
 
@@ -1671,7 +1671,7 @@ fn navigator_user_activation_follows_activation_triggering_input() {
         paste: None,
         paste_html: None,
     });
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, state), "true,true,true,true,true,true");
 }
 
@@ -1684,7 +1684,7 @@ fn media_devices_enumerate_no_devices() {
         "<!doctype html><body>x",
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let r = eval(
         &mut page,
         r#"
@@ -1703,7 +1703,7 @@ fn media_devices_enumerate_no_devices() {
         r,
         "true,true,true,function,function,undefined,undefined,true"
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "devices"), "true 0");
 }
 
@@ -1741,7 +1741,7 @@ fn idle_callbacks_run_between_the_timers_of_a_light_loop() {
         'ok'
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let during: u32 = eval(&mut page, "String(during)").parse().unwrap();
     assert!(during >= 5, "{during} idle callbacks ran during the loop");
 }
@@ -1765,7 +1765,7 @@ fn an_idle_callback_waits_for_a_loop_of_long_tasks() {
         'ok'
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "log.join()"), "10 false");
 }
 
@@ -1777,7 +1777,7 @@ fn navigator_plugins_device_memory_battery_and_do_not_track() {
         "<!doctype html><body>x",
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let r = eval(
         &mut page,
         r#"
@@ -1799,7 +1799,7 @@ fn navigator_plugins_device_memory_battery_and_do_not_track() {
         "0,0,false,true,8,"
     };
     assert_eq!(r, expected);
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "battery"), "true,true,0,Infinity,1,true");
     if !snowlark_paint::pdf::AVAILABLE {
         return;
@@ -1838,7 +1838,7 @@ fn notifications_are_denied_and_fire_error() {
         "<!doctype html><body>x",
         &url::Url::parse("https://example.test/dir/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let r = eval(
         &mut page,
         r#"
@@ -1861,7 +1861,7 @@ fn notifications_are_denied_and_fire_error() {
         r,
         "denied,2,Hi,b,t,https://example.test/dir/i.png,auto,5,true,,TypeError,TypeError"
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join()"),
         "error,callback denied,promise denied"
@@ -1876,7 +1876,7 @@ fn credentials_container_without_a_store_or_an_authenticator() {
          <input name=p autocomplete=current-password value=pw></form>",
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     eval(
         &mut page,
         r#"
@@ -1897,7 +1897,7 @@ fn credentials_container_without_a_store_or_an_authenticator() {
         c === navigator.credentials
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "uvpa:false get{}:NotSupportedError get-password:null mixed:NotSupportedError \
@@ -1937,7 +1937,7 @@ fn scheduler_post_task_runs_by_priority_and_yield_inherits_it() {
          TaskSignal.any([], { priority: tc.signal }).priority].join()
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, "log.join()"),
         "change background>user-blocking,abort stop,ub,dyn,a1,a2,uv1,uv2,result 42,rejected x,timeout,bg"
@@ -2180,7 +2180,7 @@ fn document_referrer_policy_comes_from_the_header_and_meta() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("http://{addr}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |p| {
         p.eval("String(typeof log !== 'undefined' && log.length >= 5)", "t")
             .is_ok_and(|v| v == "true")
@@ -2268,7 +2268,7 @@ fn link_fetches_use_their_referrerpolicy() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("http://{addr}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     page.run_until(deadline, |_| seen.lock().unwrap().len() >= 7);
     let mut got = seen.lock().unwrap().clone();
     got.sort();
@@ -2406,7 +2406,7 @@ fn cross_origin_script_errors_are_muted() {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("http://{page_addr}/index.html")).unwrap());
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     // (the module runs after parsing, last)
     page.run_until(deadline, |p| {
         p.eval("String(typeof log !== 'undefined' && log.length >= 6)", "t")

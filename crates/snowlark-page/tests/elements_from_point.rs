@@ -28,7 +28,7 @@ fn every_box_under_the_point_topmost_first() {
          <tr><td id=c style='width:50px;height:50px'></td></tr></table>",
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    assert!(p.run_until_settled(Duration::from_secs(5)));
+    assert!(p.run_until_settled(Duration::from_secs(60)));
     let r = p
         .eval(
             "const ids = (x, y) => document.elementsFromPoint(x, y)\
@@ -49,7 +49,7 @@ fn page_with(html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 

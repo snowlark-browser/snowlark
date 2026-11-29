@@ -554,6 +554,7 @@ impl Engine {
             ps.pressed = None;
             ps.text_drag = None;
             ps.doc_drag = None;
+            ps.hover_state.clear();
             let capture = ps.capture.take();
             ps.pending_capture = None;
             (

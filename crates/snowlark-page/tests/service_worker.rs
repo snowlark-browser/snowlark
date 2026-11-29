@@ -52,7 +52,7 @@ fn page_at(sw: &ServiceWorkerBackend, url: &str) -> Page {
         ..Default::default()
     });
     page.load_html("<!doctype html>", &url::Url::parse(url).unwrap());
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -261,7 +261,7 @@ fn served_page(origin: &str) -> (Page, snowlark_net::NetThread) {
         "<!doctype html>",
         &url::Url::parse(&format!("{origin}/index.html")).unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     (page, net)
 }
 

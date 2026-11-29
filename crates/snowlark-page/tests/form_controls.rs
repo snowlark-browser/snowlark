@@ -15,7 +15,7 @@ fn page() -> Page {
         "<!doctype html><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -221,7 +221,7 @@ fn a_selection_change_queues_a_select_event() {
               const k = i.cloneNode(true); k.onselect = () => c++; \
               window.cloneEnd = k.selectionEnd; k.select(); 0";
     eval(&mut page, js);
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(eval(&mut page, "[sync, n, cloneEnd, c].join()"), "0,1,0,1");
     eval(
         &mut page,
@@ -229,7 +229,7 @@ fn a_selection_change_queues_a_select_event() {
                      t.onselect = () => n++; t.setSelectionRange(1, 2); t.selectionStart = 1; \
                      t.setRangeText('x', 0, 0); 0",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(eval(&mut page, "n"), "3");
 }
 

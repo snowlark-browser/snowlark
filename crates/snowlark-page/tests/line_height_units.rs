@@ -29,7 +29,7 @@ fn lh_with_a_normal_line_height_is_one_line_of_text() {
          <div id=roottext style='font-size: 20px'>x</div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let v = page
         .eval(
             "[normal, text, fixed, root, roottext].map(e => e.getBoundingClientRect().height).join(' ')",

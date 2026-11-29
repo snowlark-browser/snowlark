@@ -20,7 +20,7 @@ fn page(idb: &IdbBackend) -> Page {
         // (StorageManager is [SecureContext])
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -31,7 +31,7 @@ fn run_async(page: &mut Page, js: &str) -> String {
         "test.js",
     )
     .unwrap();
-    page.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.global_string("out").is_some_and(|s| s != "pending")
     });
     page.eval("out", "test.js").unwrap()

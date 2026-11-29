@@ -8,17 +8,19 @@
 
 use std::process::Command;
 
-/// Two iterations of two suites, each suite five steps of busy work, Beta's three times Alpha's.
+/// Two iterations of two suites, each suite five steps of work, Beta's three times Alpha's.
 const RUNNER: &str = r#"<!DOCTYPE html><div id=info-label></div><script>
 const c = globalThis.benchmarkClient = {
   _finishedTestCount: 0, _hasResults: false, _measuredValuesList: [], metrics: {},
   _formattedJSONResult() { return JSON.stringify({ Alpha: { values: "[1,1]" }, Beta: { values: "[3,3]" } }); },
 };
-const busy = (ms) => { const end = performance.now() + ms; while (performance.now() < end); };
+// (a fixed amount of work, not a stretch of time: a machine with every core busy gives a thread
+// fewer cycles in a stretch of time, and the cycles of a step are what the test compares)
+const busy = (units) => { let x = 0; for (let i = 0; i < units * 1000000; i++) x = (x + i * 7) | 0; globalThis.sink = x; };
 const plan = [];
 for (let i = 0; i < 2; i++)
-  for (const [suite, ms] of [["Alpha", 10], ["Beta", 30]])
-    for (let s = 0; s < 5; s++) plan.push([i, suite, ms]);
+  for (const [suite, units] of [["Alpha", 10], ["Beta", 30]])
+    for (let s = 0; s < 5; s++) plan.push([i, suite, units]);
 let at = 0;
 function step() {
   if (at === plan.length) {
@@ -27,10 +29,10 @@ function step() {
     c._hasResults = true;
     return;
   }
-  const [iteration, suite, ms] = plan[at++];
+  const [iteration, suite, units] = plan[at++];
   while (c._measuredValuesList.length < iteration) c._measuredValuesList.push({});
   document.getElementById("info-label").textContent = suite;
-  busy(ms);
+  busy(units);
   c._finishedTestCount++;
   setTimeout(step, 5);
 }
@@ -88,7 +90,7 @@ fn charges_each_turn_to_the_suite_and_iteration_it_ran_in() {
         let alpha_thread = number_after(&json, alpha, "\"thread\":");
         let beta_thread = number_after(&json, beta, "\"thread\":");
         let beta_process = number_after(&json, beta, "\"process\":");
-        // Beta's 150 ms of busy work against Alpha's 50: about three times as many cycles.
+        // Beta's 150 M loop turns against Alpha's 50 M: about three times as many cycles.
         let ratio = beta_thread as f64 / alpha_thread as f64;
         assert!(
             (2.0..4.0).contains(&ratio),
@@ -96,7 +98,7 @@ fn charges_each_turn_to_the_suite_and_iteration_it_ran_in() {
         );
         // (the process's count takes in a running thread's cycles later than the thread's own: compare loosely)
         assert!(beta_process as f64 >= 0.5 * beta_thread as f64, "{json}");
-        // (150 ms at any clock of the last decades is over 100 M cycles)
+        // (150 M loop turns take over 100 M cycles)
         assert!(beta_thread > 100_000_000, "{json}");
     }
 }

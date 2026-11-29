@@ -2423,6 +2423,7 @@ impl Engine {
                 p.over = None;
             }
             p.hovered.retain(|n| !freed.contains(n));
+            p.hover_state.retain(|n| !freed.contains(n));
             if p.pressed.is_some_and(|(n, _)| freed.contains(&n)) {
                 p.pressed = None;
             }

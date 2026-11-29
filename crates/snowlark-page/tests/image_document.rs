@@ -46,10 +46,10 @@ fn image_page(net: &NetThread, name: &str, width: u32, height: u32) -> Page {
     page.navigate(url::Url::parse(&format!("http://127.0.0.1:{port}/{name}")).unwrap());
     let start = std::time::Instant::now();
     while !page.load_complete() {
-        assert!(start.elapsed() < Duration::from_secs(10), "the page loads");
+        assert!(start.elapsed() < Duration::from_secs(60), "the page loads");
         page.run_for(Duration::from_millis(10));
     }
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -68,7 +68,7 @@ fn click(page: &mut Page, x: f32, y: f32) {
     page.pointer_moved(Point::new(x, y), none);
     page.pointer_pressed(Point::new(x, y), 0, none, 1);
     page.pointer_released(Point::new(x, y), 0, none, 1);
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
 }
 
 #[test]

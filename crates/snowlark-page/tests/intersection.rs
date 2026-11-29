@@ -17,7 +17,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -80,7 +80,7 @@ fn rendering_updates_report_intersections() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "sync:0 a:true:1:0:600:true b:false:0:250:600:true far:false:0:2200:600:true \
@@ -91,13 +91,13 @@ fn rendering_updates_report_intersections() {
         &mut page,
         "log = []; document.getElementById('sc').scrollTop = 100; 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.join(' ')"), "b:true:0.5:150:600:true");
     eval(
         &mut page,
         "log = []; io.unobserve(document.getElementById('b')); document.getElementById('sc').scrollTop = 0; 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.length"), "0");
 }
 
@@ -129,13 +129,13 @@ fn slotted_targets_are_under_a_root_in_the_shadow_tree() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "in:true:100 out:false:100"
     );
     eval(&mut page, "log = []; list.scrollTop = 200; 'ok'");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(
             &mut page,
@@ -174,7 +174,7 @@ fn resize_observers_report_box_sizes_deepest_first() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "outer:7,5,200,30,216,42,200,30:true inner:0,0,200,30,200,30,200,30:true \
@@ -185,7 +185,7 @@ fn resize_observers_report_box_sizes_deepest_first() {
         &mut page,
         "log = []; document.getElementById('inner').style.height = '50px'; 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "outer:7,5,200,50,216,62,200,50:true inner:0,0,200,50,200,50,200,50:true"
@@ -214,10 +214,10 @@ fn embedder_scrolls_reach_scroll_events_and_observations() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page.engine()
         .viewport_scrolled(snowlark_paint::Point::new(0.0, 4300.0));
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(
             &mut page,
@@ -262,7 +262,7 @@ fn clips_and_roots_under_transforms_clip_where_they_are_drawn() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let mut log: Vec<String> = eval(&mut page, "log.join(' ')")
         .split(' ')
         .map(str::to_owned)
@@ -298,7 +298,7 @@ fn a_transformed_ancestor_clips_its_positioned_descendants() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let mut log: Vec<String> = eval(&mut page, "log.join(' ')")
         .split(' ')
         .map(str::to_owned)

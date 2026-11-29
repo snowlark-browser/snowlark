@@ -540,8 +540,14 @@ mod tests {
             frames as f64 >= 0.6 * 0.4 * rate as f64,
             "{frames} frames in {elapsed} s"
         );
+        // (the render thread goes on while this one reads: the position's end is between the frame
+        // count read before it and the one read after it)
         let (first, at) = link.position().unwrap();
-        assert_eq!(first + N as u64, frames);
+        let after = link.frame();
+        assert!(
+            (frames..=after).contains(&(first + N as u64)),
+            "{frames} <= {first} + {N} <= {after}"
+        );
         assert!(at >= t0);
         // Suspended: the frame stops.
         link.command(Command::Suspend(7));

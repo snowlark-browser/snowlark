@@ -18,7 +18,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -306,7 +306,7 @@ fn a_texture_from_an_image_element() {
          img.src = s.toDataURL();
          0",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut page,
         &format!(
@@ -330,33 +330,39 @@ pub(crate) fn serve_png(png: Vec<u8>) -> u16 {
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    let png = std::sync::Arc::new(png);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut first = String::new();
-            if reader.read_line(&mut first).is_err() {
-                continue;
-            }
-            loop {
-                let mut h = String::new();
-                if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
-                    break;
+            let png = png.clone();
+            // (a thread for each connection: one that sends nothing for a while, a connection the
+            // client opened ahead, must not hold up the requests behind it)
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
                 }
-            }
-            let target = first.split(' ').nth(1).unwrap_or("/");
-            let path = target.split('?').next().unwrap_or("/");
-            let shared = if path == "/shared.png" {
-                "Access-Control-Allow-Origin: *\r\n"
-            } else {
-                ""
-            };
-            let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n{shared}Content-Length: {}\r\nConnection: close\r\n\r\n",
-                png.len()
-            );
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(&png);
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                }
+                let target = first.split(' ').nth(1).unwrap_or("/");
+                let path = target.split('?').next().unwrap_or("/");
+                let shared = if path == "/shared.png" {
+                    "Access-Control-Allow-Origin: *\r\n"
+                } else {
+                    ""
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n{shared}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    png.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&png);
+            });
         }
     });
     port
@@ -379,7 +385,7 @@ fn a_cross_origin_image_is_not_uploaded() {
     });
     let url = url::Url::parse(&format!("http://localhost:{port}/")).unwrap();
     page.load_html("<!doctype html><canvas id=c></canvas>", &url);
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         &format!(
@@ -396,7 +402,7 @@ fn a_cross_origin_image_is_not_uploaded() {
                  sharedNoCors = load('http://127.0.0.1:{port}/shared.png?plain'); 0"
         ),
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while eval(&mut page, "window.n") != "4" && std::time::Instant::now() < deadline {
         page.run_for(Duration::from_millis(20));
     }

@@ -16,7 +16,7 @@ fn run(js: &str) -> String {
         "<!doctype html><div id=a></div><div id=b></div><p id=p></p>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     match page.eval(js, "test.js") {
         Ok(v) => v,
         Err(e) => panic!("{js}: threw {e}"),

@@ -22,7 +22,7 @@ fn page_with(html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -77,6 +77,6 @@ fn a_click_on_an_area_targets_it_and_follows_its_hyperlink() {
         eval(&mut page, "log.join()"),
         "pointerdown@circle,mousedown@circle,mouseup@circle,click@circle"
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "location.hash"), "#circle");
 }

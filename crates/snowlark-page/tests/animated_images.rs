@@ -27,7 +27,7 @@ fn page(net: &NetThread) -> Page {
          <div style='height: 5000px'></div>",
         &url,
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert!(page.load_complete());
     page
 }

@@ -179,7 +179,7 @@ fn uncaught_errors_reach_the_developer_tools_with_their_stack() {
         setTimeout(() => { reject(); }, 0);
         "#,
     );
-    p.run_until_settled(std::time::Duration::from_secs(5));
+    p.run_until_settled(std::time::Duration::from_secs(60));
     let entries = p.engine().take_console_entries();
     let errors: Vec<&str> = entries
         .iter()

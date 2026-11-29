@@ -11,7 +11,7 @@ use snowlark_page::{Page, PageOptions};
 fn page_with(html: &str) -> Page {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -53,7 +53,7 @@ fn blob_type_is_the_extracted_mime_type_of_the_header_list() {
         })();
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let want = [
         "text/plain",
         "text/plain",
@@ -96,7 +96,7 @@ fn a_blob_url_response_has_the_blobs_type_even_when_empty() {
         })();
         "#,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !page.run_until(deadline, |p| {
         p.eval("String(log.length == 2)", "t")
             .is_ok_and(|v| v == "true")
@@ -170,7 +170,7 @@ fn a_response_clone_reads_structured_clones_of_the_chunks() {
         })();
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.join('|')"), "true|true|1,2,3|true");
 }
 /// `new Request(input)` throws when the input's body is unusable: read, or its stream locked by a

@@ -45,7 +45,7 @@ fn page_with_images(net: &NetThread) -> Page {
         "<!doctype html><canvas id=c width=1 height=1></canvas>",
         &url,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(
         &mut page,
         &format!(

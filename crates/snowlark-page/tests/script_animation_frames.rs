@@ -54,7 +54,7 @@ fn script_animations_that_cannot_show_ask_only_for_the_update_at_their_finish() 
          </div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
 
     // An endless animation in a `display: none` subtree and a long one of a disconnected element:

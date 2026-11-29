@@ -25,35 +25,40 @@ fn serve(files: Vec<(&'static str, &'static str, &'static str)>) -> String {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut first = String::new();
-            if reader.read_line(&mut first).is_err() {
-                continue;
-            }
-            let mut length = 0usize;
-            loop {
-                let mut h = String::new();
-                if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
-                    break;
+            let files = files.clone();
+            // (a thread for each connection: one that sends nothing for a while, a connection the
+            // client opened ahead, must not hold up the requests behind it)
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    return;
                 }
-                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = v.trim().parse().unwrap_or(0);
+                let mut length = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
                 }
-            }
-            let mut body = vec![0; length];
-            let _ = reader.read_exact(&mut body);
-            let path = first.split(' ').nth(1).unwrap_or("/");
-            let path = path.split('?').next().unwrap_or("/");
-            let response = match files.iter().find(|(p, _, _)| *p == path) {
-                Some((_, mime, body)) => format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                ),
-                None => {
-                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
-                }
-            };
-            let _ = stream.write_all(response.as_bytes());
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let path = first.split(' ').nth(1).unwrap_or("/");
+                let path = path.split('?').next().unwrap_or("/");
+                let response = match files.iter().find(|(p, _, _)| *p == path) {
+                    Some((_, mime, body)) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                    None => {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                    }
+                };
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     format!("http://{addr}")
@@ -66,12 +71,12 @@ fn page_at(base: &str, path: &str) -> (Page, snowlark_net::NetThread) {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}{path}")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     (page, net)
 }
 
 fn wait_for(page: &mut Page, condition: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let js = format!("String(!!({condition}))");
     // (run_until returns when the page is idle: a peer may still be about to answer)
     while !page.run_until(deadline, |p| p.eval(&js, "t").is_ok_and(|v| v == "true"))
@@ -359,7 +364,7 @@ fn websocket_constructor_and_close_checks() {
         "<!doctype html>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut page,
         r#"
@@ -562,7 +567,7 @@ fn message_ports_transfer_and_blobs_clone() {
         "<!doctype html>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         r#"

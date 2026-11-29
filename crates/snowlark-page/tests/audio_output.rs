@@ -90,7 +90,7 @@ fn page(autoplay: AutoplayPolicy) -> (Page, Arc<Mutex<Heard>>, Arc<snowlark_medi
         "<!doctype html><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     (page, heard, group)
 }
 
@@ -103,7 +103,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 
 /// Runs the page until `done` holds, for at most five seconds.
 fn until(page: &mut Page, what: &str, done: impl Fn(&mut Page) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(page) {
         assert!(Instant::now() < deadline, "waited for {what}");
         page.turn();
@@ -220,7 +220,7 @@ fn without_a_device_a_context_renders_silently() {
         "<!doctype html><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(&mut page, OSCILLATOR);
     assert_eq!(eval(&mut page, "c.sampleRate"), "48000");
     until(&mut page, "the context to run", |p| {

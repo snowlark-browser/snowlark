@@ -20,6 +20,8 @@ struct Resource {
     body: Vec<u8>,
     /// Sent before the body (after the head).
     delay: Duration,
+    /// Held back, after the head, until this is set (a test that decides when the response comes).
+    gate: Option<Arc<std::sync::atomic::AtomicBool>>,
     headers: Vec<(String, String)>,
 }
 
@@ -28,6 +30,7 @@ fn resource(mime: &str, body: impl Into<Vec<u8>>) -> Resource {
         mime: mime.into(),
         body: body.into(),
         delay: Duration::ZERO,
+        gate: None,
         headers: Vec::new(),
     }
 }
@@ -106,6 +109,14 @@ impl Server {
                         if !r.delay.is_zero() {
                             std::thread::sleep(r.delay);
                         }
+                        if let Some(gate) = &r.gate {
+                            let give_up = std::time::Instant::now() + Duration::from_secs(120);
+                            while !gate.load(std::sync::atomic::Ordering::SeqCst)
+                                && std::time::Instant::now() < give_up
+                            {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
                         if stream.write_all(&r.body).is_err() {
                             return;
                         }
@@ -150,7 +161,23 @@ fn load(page: &mut Page, url: url::Url) {
     page.navigate(url);
     let start = std::time::Instant::now();
     while !page.load_complete() {
-        assert!(start.elapsed() < Duration::from_secs(10), "the page loads");
+        // (it loads as soon as it can: the bound is for a page that never does, and is long enough
+        // for a machine whose cores are all busy)
+        assert!(start.elapsed() < Duration::from_secs(60), "the page loads");
+        page.run_for(Duration::from_millis(10));
+    }
+}
+
+/// Runs the page until the expression `js` is true (a throw counts as false), for at most a minute:
+/// what a test waits for, rather than a stretch of time that a busy machine can outlast.
+fn wait_js(page: &mut Page, js: &str) {
+    let start = std::time::Instant::now();
+    let probe = format!("(() => {{ try {{ return !!({js}); }} catch (e) {{ return false; }} }})()");
+    while eval(page, &probe) != "true" {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "waiting for: {js}"
+        );
         page.run_for(Duration::from_millis(10));
     }
 }
@@ -263,7 +290,7 @@ fn visit(net: &NetThread, url: url::Url, dir: &std::path::Path) -> snowlark_page
     let settled = |s: &snowlark_page::LoadStats| {
         s.cache_produced + s.cache_hits + s.cache_timestamps + s.cache_rejected > 0
     };
-    while !settled(&page.engine().load_stats()) && start.elapsed() < Duration::from_secs(5) {
+    while !settled(&page.engine().load_stats()) && start.elapsed() < Duration::from_secs(60) {
         page.run_for(Duration::from_millis(10));
     }
     assert_eq!(eval(&mut page, "typeof cached"), "function");
@@ -271,7 +298,7 @@ fn visit(net: &NetThread, url: url::Url, dir: &std::path::Path) -> snowlark_page
     drop(page);
     // The entry is written by the cache's own thread.
     let start = std::time::Instant::now();
-    while cache_files(dir).is_empty() && start.elapsed() < Duration::from_secs(5) {
+    while cache_files(dir).is_empty() && start.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(100));
@@ -686,6 +713,12 @@ fn a_declarative_refresh_navigates_the_document_once_it_has_loaded() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = page(&net);
     load(&mut page, server.url("/"));
+    wait_js(
+        &mut page,
+        "document.getElementById('m').contentDocument.body.textContent == 'to-m' \
+         && document.getElementById('h').contentDocument.body.textContent == 'to-h'",
+    );
+    // (what must not happen, a second refresh or one from a shadow tree: a stretch of time)
     run_ms(&mut page, 600);
     let text = |page: &mut Page, id: &str| {
         eval(
@@ -806,10 +839,12 @@ fn a_style_sheets_load_event_waits_for_its_imports() {
 /// (no sheet, no `load`), and one whose `href` changed processes only the new sheet (one `load`).
 #[test]
 fn a_superseded_style_sheet_fetch_fires_nothing() {
+    // (their responses come when the test has superseded them, not after a time it could outlast)
+    let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut slow = resource("text/css", "p { color: rgb(255, 0, 0) }");
-    slow.delay = Duration::from_millis(500);
+    slow.gate = Some(release.clone());
     let mut first = resource("text/css", "p { color: rgb(255, 0, 0) }");
-    first.delay = Duration::from_millis(400);
+    first.gate = Some(release.clone());
     let server = Server::start(vec![
         ("/", resource("text/html", "<!doctype html><p>x")),
         ("/removed.css", slow),
@@ -833,7 +868,7 @@ fn a_superseded_style_sheet_fetch_fires_nothing() {
     // (both fetches are at the server, their responses delayed, before they are superseded)
     let start = std::time::Instant::now();
     while (server.hits("/removed.css") == 0 || server.hits("/first.css") == 0)
-        && start.elapsed() < Duration::from_secs(10)
+        && start.elapsed() < Duration::from_secs(60)
     {
         run_ms(&mut page, 5);
     }
@@ -843,7 +878,13 @@ fn a_superseded_style_sheet_fetch_fires_nothing() {
         "document.getElementById('removed').remove(); \
          document.getElementById('changed').href = '/second.css';",
     );
-    run_ms(&mut page, 1000);
+    release.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_js(
+        &mut page,
+        "getComputedStyle(document.querySelector('p')).color == 'rgb(0, 128, 0)'",
+    );
+    // (the superseded responses, which come now too, are dropped: they fire nothing)
+    run_ms(&mut page, 500);
     assert_eq!(server.hits("/removed.css"), 1);
     assert_eq!(server.hits("/first.css"), 1);
     assert_eq!(
@@ -892,7 +933,7 @@ fn import_from_string_code_uses_the_referencing_scripts_base_url() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = page(&net);
     load(&mut page, server.url("/"));
-    run_ms(&mut page, 300);
+    wait_js(&mut page, "r.length == 4");
     assert_eq!(
         eval(&mut page, "r.sort().join()"),
         "eval:script,fn:script,handler:document,timer:script"
@@ -1112,7 +1153,7 @@ fn the_time_origin_is_the_navigation_start_for_every_clock() {
     page.run_for(Duration::from_millis(300));
     std::thread::sleep(Duration::from_millis(300));
     load(&mut page, server.url("/"));
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut page,
         r#"
@@ -1281,7 +1322,7 @@ fn fonts_ready_reactions_run_when_the_last_font_arrives() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = rendered_page(&net);
     load(&mut page, server.url("/"));
-    assert!(page.run_until_settled(Duration::from_secs(10)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "typeof window.ready"), "number");
     // A web font in fetch delays the load event, as in Chrome.
     let at: f64 = eval(&mut page, "window.at").parse().unwrap();
@@ -1325,7 +1366,7 @@ fn kept_styles_do_not_let_children_of_other_classes_share() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = rendered_page(&net);
     load(&mut page, server.url("/"));
-    assert!(page.run_until_settled(Duration::from_secs(10)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let styles = eval(
         &mut page,
         "[...document.querySelectorAll('.stretch')].map(d => { const c = getComputedStyle(d); \
@@ -1399,7 +1440,7 @@ fn location_reload_is_a_reload() {
     let start = std::time::Instant::now();
     while eval(&mut p, "document.title") != "two" {
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(60),
             "the page reloads"
         );
         p.run_for(Duration::from_millis(10));

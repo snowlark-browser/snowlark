@@ -15,7 +15,7 @@ fn svg_namespace_elements_are_svg_elements() {
         "<!doctype html><svg class=a><g><circle/></g></svg><div class=d></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let r = page
         .eval(
             r#"
@@ -50,7 +50,7 @@ fn eval(html: &str, js: &str) -> String {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.eval(js, "t.js").unwrap()
 }
 
@@ -278,7 +278,7 @@ fn use_trees_outlive_the_fragments_of_markup_setters() {
          <use href='#t' /></svg><div id=d></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.update_the_rendering();
     for change in [
         "d.innerHTML = '<b>1</b>'",
@@ -316,7 +316,7 @@ fn use_tree_follows_its_target() {
          </svg>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let mut hits = |change: &str, points: &[(u32, u32)]| {
         page.eval(change, "t.js").unwrap();
         // (`use` trees are built in a rendering update, which `run_for` does not wait for)
@@ -366,7 +366,7 @@ fn use_tree_follows_its_target_within_a_task() {
          </svg>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.update_the_rendering();
     let mut read = |js: &str| page.eval(js, "t.js").unwrap();
     assert_eq!(

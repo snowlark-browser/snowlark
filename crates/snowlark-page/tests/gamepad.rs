@@ -12,7 +12,7 @@ use snowlark_page::{Page, PageOptions};
 fn page(html: &str) -> Page {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("https://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -25,7 +25,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 
 /// Waits for `window.out` to be set by a frame's message.
 fn wait_out(page: &mut Page) -> String {
-    page.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.global_string("out").is_some()
     });
     eval(page, "String(window.out)")

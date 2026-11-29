@@ -15,7 +15,7 @@ fn secure_page() -> Page {
         "<!doctype html>",
         &url::Url::parse("https://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -34,7 +34,7 @@ fn run_async(page: &mut Page, body: &str) -> String {
             "var out = 'pending'; (async () => {{ {body} }})().then(v => out = String(v), e => out = 'ERR ' + e.name + ': ' + e.message); 'ok'"
         ),
     );
-    page.run_until_settled(Duration::from_secs(20));
+    page.run_until_settled(Duration::from_secs(60));
     eval(page, "out")
 }
 

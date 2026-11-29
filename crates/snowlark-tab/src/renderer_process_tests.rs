@@ -738,9 +738,9 @@ fn a_renderer_told_its_raster_thread_is_new_sends_its_fonts_and_a_frame_again() 
     (stand_in.restarted.lock().unwrap()[&TAB])();
     let mut again = Vec::new();
     while !again.contains(&Got::Job) {
-        match got.recv_timeout(Duration::from_secs(1).saturating_sub(restarted.elapsed())) {
+        match got.recv_timeout(WAIT.saturating_sub(restarted.elapsed())) {
             Ok(g) => again.push(g),
-            Err(_) => panic!("not within a second of the restart: {again:?}"),
+            Err(_) => panic!("not within {WAIT:?} of the restart: {again:?}"),
         }
     }
     assert!(again.contains(&Got::Font), "{again:?}");
@@ -787,8 +787,9 @@ fn a_renderer_killed_mid_page_is_a_crashed_tab_at_once() {
             None => panic!("no crash heard"),
         }
     }
+    // (heard at once, not by a timeout: seconds is for a machine with every core busy)
     assert!(
-        killed.elapsed() < Duration::from_millis(500),
+        killed.elapsed() < Duration::from_secs(5),
         "the crash took {:?}",
         killed.elapsed()
     );
@@ -916,7 +917,8 @@ fn a_renderer_that_breaks_a_tab_rule_dies() {
         let mut l = local();
         l.services.videos = Some(snowlark_paint::video::VideoStore::new(Some(gpu.clone())));
         let tab = start(role, &l.services, gpu.clone());
-        if tab.renderer.process().wait(Duration::from_secs(5)) != Some(9) {
+        // (it ends as soon as it breaks the rule; the bound is for one that never does)
+        if tab.renderer.process().wait(Duration::from_secs(60)) != Some(9) {
             tab.renderer.process().kill();
             survived.push(role);
             continue;

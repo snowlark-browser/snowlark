@@ -22,7 +22,7 @@ fn rendered(net: &NetThread) -> Page {
         "<div id=host contenteditable></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 

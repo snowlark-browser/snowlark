@@ -23,7 +23,7 @@ fn rendered_at(net: &NetThread, html: &str, url: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse(url).unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -212,7 +212,7 @@ fn a_control_focused_at_the_last_update_may_be_freed_before_the_next() {
                 "window.f = document.createElement('iframe'); f.srcdoc = '<input id=i>';\
                  document.body.appendChild(f); 'ok'",
             );
-            assert!(page.run_until_settled(Duration::from_secs(5)));
+            assert!(page.run_until_settled(Duration::from_secs(60)));
             eval(
                 &mut page,
                 "f.contentDocument.getElementById('i').focus(); 'ok'",
@@ -467,7 +467,7 @@ fn a_new_document_gets_no_resize_for_a_size_it_was_created_at() {
          </script><p>hi</p>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(eval(&mut page, "log.join()"), "start 500");
     page.engine()
         .set_viewport(snowlark_paint::Size::new(600.0, 400.0));
@@ -862,7 +862,7 @@ fn a_canvas_frame_read_after_its_update_shows_at_a_later_one() {
          g.fillStyle = '#f00'; g.fillRect(0, 0, 200, 100); ''",
     );
     page.update_the_rendering();
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(pixel(&mut page), snowlark_paint::Color::rgb(255, 0, 0));
     // Much to draw, so that the canvas thread is still at it when the update ends.
     eval(
@@ -872,7 +872,7 @@ fn a_canvas_frame_read_after_its_update_shows_at_a_later_one() {
          g.shadowBlur = 0; g.fillStyle = '#00f'; g.fillRect(0, 0, 200, 100); ''",
     );
     page.update_the_rendering();
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(pixel(&mut page), snowlark_paint::Color::rgb(0, 0, 255));
 }
 
@@ -915,7 +915,7 @@ fn a_canvas_first_frame_is_not_waited_for() {
     );
     page.update_the_rendering();
     assert_eq!(pixel(&mut page), snowlark_paint::Color::WHITE);
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(pixel(&mut page), snowlark_paint::Color::rgb(0, 0, 255));
 }
 
@@ -955,7 +955,7 @@ fn a_paint_waits_for_its_updates_canvas_frames() {
          g.fillStyle = '#f00'; g.fillRect(0, 0, 200, 100); ''",
     );
     page.update_the_rendering();
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     page.engine().take_needs_paint();
     // Much to draw, so that the canvas thread is still at it when the update ends; the box moves in
     // the same task.
@@ -971,7 +971,7 @@ fn a_paint_waits_for_its_updates_canvas_frames() {
         !page.engine().take_needs_paint(),
         "the paint waits for the canvas frame"
     );
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     assert!(page.engine().take_needs_paint(), "one paint once it came");
     assert!(!page.engine().take_needs_paint(), "and only one");
     assert_eq!(
@@ -1013,7 +1013,7 @@ fn a_paint_waits_for_one_updates_canvas_frames_not_the_next_ones() {
          g.fillStyle = '#f00'; g.fillRect(0, 0, 200, 100); ''",
     );
     page.update_the_rendering();
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     page.engine().take_needs_paint();
     eval(&mut page, "draw('#00f'); ''");
     page.update_the_rendering();
@@ -1023,7 +1023,7 @@ fn a_paint_waits_for_one_updates_canvas_frames_not_the_next_ones() {
     );
     // The frame comes before the next update, which draws again; the paint the first update owes
     // was not taken in between.
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     eval(&mut page, "draw('#ff0'); ''");
     page.update_the_rendering();
     assert!(
@@ -1132,7 +1132,7 @@ fn draw_image_of_an_img_draws_its_pixels_within_each_clip() {
          sg.fillStyle = '#00f'; sg.fillRect(20, 0, 20, 20);
          globalThis.img = new Image(); img.src = s.toDataURL(); ''",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let r = eval(
         &mut page,
         "const g = document.getElementById('c').getContext('2d');
@@ -1711,7 +1711,7 @@ fn nothing_is_painted_while_render_blocked() {
         *lock.lock().unwrap() = true;
         cv.notify_all();
     }
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     run(&mut page, 100);
     let list = page
         .engine()
@@ -1811,7 +1811,7 @@ fn an_expect_link_blocks_rendering_until_its_target_is_parsed() {
             *lock.lock().unwrap() = true;
             cv.notify_all();
         }
-        page.run_until_settled(Duration::from_secs(5));
+        page.run_until_settled(Duration::from_secs(60));
         run(&mut page, 100);
         let expected = if target == "last" { "true" } else { "false" };
         assert_eq!(eval(&mut page, "String(seen[0])"), expected, "#{target}");
@@ -2009,7 +2009,7 @@ fn a_classic_scroll_bar_is_outside_the_layout_viewport() {
          <div id=v style='width:100vw;height:1px'></div>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(
         eval(
             &mut page,
@@ -2123,11 +2123,11 @@ fn subresources_of_changed_elements_are_discovered() {
             "a.className = 'bg'; window.i = new Image(); i.src = '{ONE}'; holder.appendChild(i); 'ok'"
         ),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "i.getBoundingClientRect().width"), "1");
     assert!(backgrounds(&mut page) >= 1);
     eval(&mut page, &format!("i.src = '{TWO}'"));
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "i.getBoundingClientRect().width"), "2");
     // (a `source` that matches now: the `img` chooses it)
     eval(
@@ -2136,7 +2136,7 @@ fn subresources_of_changed_elements_are_discovered() {
             "const s = document.createElement('source'); s.srcset = '{TWO}';              pic.insertBefore(s, pi); 'ok'"
         ),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.update_the_rendering();
     assert_eq!(eval(&mut page, "pi.getBoundingClientRect().width"), "2");
 }
@@ -2156,7 +2156,7 @@ fn srcset_images_select_again_when_the_viewport_changes() {
         ),
     );
     let width = |page: &mut Page| {
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         page.update_the_rendering();
         eval(page, "i.naturalWidth")
     };
@@ -3184,7 +3184,7 @@ fn smooth_scrolls_move_over_frames_and_end_with_scrollend() {
     );
     // (nothing moved yet but the instant scroll)
     assert_eq!(r, "0,0,80");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut page,
         "log.join() + '|' + document.getElementById('s').scrollTop",
@@ -3243,7 +3243,7 @@ fn font_face_rule_style_reads_and_writes_descriptors() {
         .parse()
         .unwrap();
     eval(&mut page, "st.fontWeight = '900'");
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let after: f64 = eval(&mut page, "document.getElementById('s').offsetWidth")
         .parse()
         .unwrap();

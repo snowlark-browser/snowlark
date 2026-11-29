@@ -56,7 +56,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 }
 
 fn wait(page: &mut Page, js: &str, want: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         page.run_for(Duration::from_millis(20));
         if page.eval(js, "wait.js").is_ok_and(|v| v == want) {

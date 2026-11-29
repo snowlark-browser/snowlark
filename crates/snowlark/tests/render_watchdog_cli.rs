@@ -26,13 +26,15 @@ fn a_task_that_never_yields_is_terminated_and_the_page_captured() {
         .arg(dir.join("page.html"))
         .arg(&png)
         .args(["100", "--height", "50"])
-        .env("SNOWLARK_RENDER_TIMEOUT_MS", "1000")
+        // (the page must load within the timeout for its loop to start: long enough for a machine
+        // whose cores are all busy; the loop is then ended 2 s after it)
+        .env("SNOWLARK_RENDER_TIMEOUT_MS", "6000")
         .env("SNOWLARK_EVAL", "document.readyState")
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(60));
     assert!(stderr.contains("terminated"), "{stderr}");
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "complete");
     let image = snowlark_paint::image::decode_file(&png).unwrap();

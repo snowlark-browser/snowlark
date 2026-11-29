@@ -61,8 +61,8 @@ use url::Url;
 
 use crate::declarations::DeclarationBlock;
 use crate::handle::{
-    flat_parent, node_from_opaque, opaque_element, opaque_node, ShadowStyles, StyleElement,
-    TreeView,
+    flat_parent, node_from_opaque, opaque_element, opaque_node, ShadowStyles, Shadows,
+    StyleElement, TreeView,
 };
 use crate::sheets::{
     self, FontFace, FontFaceHandler, ImportLoader, Sheet, SheetOrigin, QUIRKS_CSS, UA_CSS,
@@ -658,7 +658,7 @@ pub struct StyleEngine {
     /// reads), so callers can tell when to read them again.
     sheets_generation: u64,
     shadow_sheets: FxHashMap<NodeId, ShadowSheets>,
-    shadows: FxHashMap<NodeId, ShadowStyles>,
+    shadows: Shadows,
     dirty_shadows: Vec<NodeId>,
     snapshots: SnapshotMap,
     /// For each element with attribute changes since the last restyle, the first old value of each
@@ -1030,7 +1030,7 @@ impl StyleEngine {
             matched_properties: Default::default(),
             matched_properties_sink: Default::default(),
             shadow_sheets: FxHashMap::default(),
-            shadows: FxHashMap::default(),
+            shadows: Shadows::default(),
             dirty_shadows: Vec::new(),
             snapshots: SnapshotMap::new(),
             pending_attrs: FxHashMap::default(),
@@ -1689,6 +1689,7 @@ impl StyleEngine {
                 mark_ancestors_dirty(dom, data, host);
             }
         }
+        self.shadows.refresh_host_context();
     }
 
     // ----- element preparation -------------------------------------------------------------------------
@@ -2154,6 +2155,7 @@ impl StyleEngine {
         local: &LocalName,
         old_value: Option<&str>,
     ) {
+        self.note_shadow_tree_change(dom, data, element);
         if !dom.is_alive(element) || !dom.is_element(element) || data.slot(element).is_none() {
             return;
         }
@@ -2421,10 +2423,38 @@ impl StyleEngine {
         }
     }
 
+    /// `:host:has(S)` looks into the shadow tree (CSS Scoping 1 §3.2): a change of the shadow tree
+    /// (of `node`, an element or a shadow root, or of what is under it) restyles the host when the
+    /// shadow root's rules have one.
+    fn note_shadow_tree_change(&mut self, dom: &Dom, data: &StyleData, node: NodeId) {
+        if !self.shadows.any_host_has {
+            return;
+        }
+        let mut current = Some(node);
+        while let Some(n) = current {
+            if dom.is_shadow_root(n) {
+                if self
+                    .shadows
+                    .get(&n)
+                    .is_some_and(|s| s.data.any_host_has_rule())
+                {
+                    if let Some(host) = dom.host(n) {
+                        // (the host and its flat tree: the rule can be in a non-subject position)
+                        add_hint(data, host, RestyleHint::restyle_subtree());
+                        mark_ancestors_dirty(dom, data, host);
+                    }
+                }
+                return;
+            }
+            current = dom.parent(n);
+        }
+    }
+
     /// The insertion hook (DOM "insertion steps"), for `node` (and its subtree) just inserted. Prepares the
     /// new elements, recomputes slot assignment, and restyles the siblings that sibling-sensitive selectors
     /// (`:nth-child`, `:first-child`, `+`, `~`, `:empty`, `:has()`) make depend on the change.
     pub fn node_inserted(&mut self, dom: &Dom, data: &mut StyleData, node: NodeId) {
+        self.note_shadow_tree_change(dom, data, node);
         self.prepare_inserted(dom, data, node);
         self.inserted_prepared(dom, data, node);
     }
@@ -2551,6 +2581,9 @@ impl StyleEngine {
         old_siblings: (Option<NodeId>, Option<NodeId>),
         reinserted: bool,
     ) {
+        if let Some(parent) = old_parent {
+            self.note_shadow_tree_change(dom, data, parent);
+        }
         if !dom.is_alive(node) {
             return;
         }
@@ -2727,6 +2760,7 @@ impl StyleEngine {
     /// The children-changed hook for text changes inside `parent` (`:empty`, `:placeholder-shown` of a
     /// `textarea`).
     pub fn children_changed(&mut self, dom: &Dom, data: &mut StyleData, parent: NodeId) {
+        self.note_shadow_tree_change(dom, data, parent);
         if !dom.is_alive(parent) || !dom.is_element(parent) {
             return;
         }

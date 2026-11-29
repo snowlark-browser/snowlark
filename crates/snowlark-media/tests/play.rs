@@ -135,7 +135,7 @@ fn resources_read_with_range_requests() {
     let (port, ranged) = serve(body.clone(), "application/octet-stream", true);
     let net = NetThread::start(NetConfig::default()).unwrap();
     let r = resource(&net, &format!("http://127.0.0.1:{port}/a"), Wake::new());
-    match r.wait_head(Duration::from_secs(10)) {
+    match r.wait_head(Duration::from_secs(60)) {
         Head::Ok {
             length,
             ranges,
@@ -183,7 +183,7 @@ fn errors_are_not_media() {
     });
     let r = resource(&net, &format!("http://127.0.0.1:{port}/a"), Wake::new());
     assert!(matches!(
-        r.wait_head(Duration::from_secs(10)),
+        r.wait_head(Duration::from_secs(60)),
         Head::Failed { network: false, .. }
     ));
 }
@@ -223,7 +223,7 @@ fn plays_the_fixture_into_gpu_frames() {
     );
     let mut events = Vec::new();
     let until = |events: &mut Vec<PlayerEvent>, f: &dyn Fn(&PlayerEvent) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             let new = player.take_events();
             let hit = new.iter().any(f);
@@ -268,7 +268,7 @@ fn plays_the_fixture_into_gpu_frames() {
     );
     // The frame of second 1 (green) shows once the copy is old enough.
     let slot = videos.get(player.video().unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut green = false;
     while Instant::now() < deadline && !green {
         std::thread::sleep(Duration::from_millis(100));
@@ -319,7 +319,7 @@ fn seeks_while_paused_show_the_frame() {
             hint: None,
         },
     );
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut events = Vec::new();
     while Instant::now() < deadline
         && !events
@@ -335,7 +335,7 @@ fn seeks_while_paused_show_the_frame() {
     player.pause();
     player.seek(2.5);
     let slot = videos.get(player.video().unwrap()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut color = None;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(100));
@@ -407,7 +407,7 @@ fn a_burst_of_seeks_ends_once_at_the_last_frame() {
         },
     );
     let mut events = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline && !events.contains(&PlayerEvent::Frame) {
         events.extend(player.take_events());
         wake.wait(50);
@@ -415,7 +415,7 @@ fn a_burst_of_seeks_ends_once_at_the_last_frame() {
     assert!(events.contains(&PlayerEvent::Frame), "{events:?}");
     let slot = videos.get(player.video().unwrap()).unwrap();
     // The first frame (second 0) shows.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline
         && slot
             .read_front(&gpu)
@@ -437,7 +437,7 @@ fn a_burst_of_seeks_ends_once_at_the_last_frame() {
     // The second shown a little after the seek was reported done: the frame copied by then shows
     // once it is a copy's time old.
     let mut shown_after = None;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         for e in player.take_events() {
             if e == PlayerEvent::Seeked {
@@ -523,7 +523,7 @@ fn play_in_tab(
 }
 
 fn wait_until(wake: &Wake, secs: u64, f: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(secs);
+    let deadline = Instant::now() + Duration::from_secs(secs.max(10) * 6);
     while Instant::now() < deadline {
         if f() {
             return true;

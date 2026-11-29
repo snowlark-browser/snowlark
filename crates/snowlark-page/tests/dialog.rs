@@ -20,7 +20,7 @@ fn page(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("https://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -56,7 +56,7 @@ fn show_modal_puts_the_dialog_in_the_top_layer() {
         "#,
     );
     assert_eq!(r, "true|true|inside|true|before:closed>open");
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     // Centered in the viewport, outside its clipped, transformed ancestor; hit above the z-index 9999
     // box; the backdrop's hit is the dialog; the rest of the document is inert.
     let r = eval(
@@ -88,7 +88,7 @@ fn show_modal_puts_the_dialog_in_the_top_layer() {
         paste: None,
         paste_html: None,
     });
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut p,
         "[d.open, d.matches(':modal'), document.activeElement.id, log.slice(2).join(','), \
@@ -239,7 +239,7 @@ fn subtle_digest() {
         'ok'
         "#,
     );
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut p, "out"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad|\

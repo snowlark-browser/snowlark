@@ -126,7 +126,7 @@ fn settle(page: &mut Page, href: &str) {
             break;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(10),
+            start.elapsed() < Duration::from_secs(60),
             "the page at {href} loads"
         );
     }

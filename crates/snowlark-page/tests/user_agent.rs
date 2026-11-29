@@ -29,35 +29,40 @@ fn serve() -> (String, Seen) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut lines = Vec::new();
-            loop {
-                let mut l = String::new();
-                if reader.read_line(&mut l).is_err() || l == "\r\n" || l.is_empty() {
-                    break;
+            let log = log.clone();
+            // (a thread for each connection: one that sends nothing for a while, a connection the
+            // client opened ahead, must not hold up the requests behind it)
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut lines = Vec::new();
+                loop {
+                    let mut l = String::new();
+                    if reader.read_line(&mut l).is_err() || l == "\r\n" || l.is_empty() {
+                        break;
+                    }
+                    lines.push(l.trim_end_matches(['\r', '\n']).to_owned());
                 }
-                lines.push(l.trim_end_matches(['\r', '\n']).to_owned());
-            }
-            let path = lines
-                .first()
-                .and_then(|f| f.split(' ').nth(1))
-                .unwrap_or("/")
-                .to_owned();
-            log.lock().unwrap().push(lines.clone());
-            let (mime, body) = match path.as_str() {
-                "/echo" => ("text/plain", lines.join("\n")),
-                "/w.js" => (
-                    "text/javascript",
-                    "postMessage([navigator.userAgent, navigator.appVersion, navigator.platform,                      typeof navigator.userAgentData].join('|'));"
-                        .to_owned(),
-                ),
-                _ => ("text/html", "<!doctype html><title>ua</title>".to_owned()),
-            };
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = stream.write_all(response.as_bytes());
+                let path = lines
+                    .first()
+                    .and_then(|f| f.split(' ').nth(1))
+                    .unwrap_or("/")
+                    .to_owned();
+                log.lock().unwrap().push(lines.clone());
+                let (mime, body) = match path.as_str() {
+                    "/echo" => ("text/plain", lines.join("\n")),
+                    "/w.js" => (
+                        "text/javascript",
+                        "postMessage([navigator.userAgent, navigator.appVersion, navigator.platform,                      typeof navigator.userAgentData].join('|'));"
+                            .to_owned(),
+                    ),
+                    _ => ("text/html", "<!doctype html><title>ua</title>".to_owned()),
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+            });
         }
     });
     (format!("http://{addr}"), seen)
@@ -71,7 +76,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 }
 
 fn wait_for(page: &mut Page, condition: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let js = format!("String(!!({condition}))");
     while !page.run_until(deadline, |p| p.eval(&js, "t").is_ok_and(|v| v == "true"))
         && std::time::Instant::now() < deadline
@@ -95,7 +100,7 @@ fn open(base: &str, net: &snowlark_net::NetThread) -> Page {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/echo")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -107,7 +112,7 @@ fn open_secure(url: &str, net: &snowlark_net::NetThread) -> Page {
         ..Default::default()
     });
     page.load_html("<!doctype html><body>", &url::Url::parse(url).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -370,7 +375,7 @@ fn the_default_is_the_familys_string_with_snowlark_last() {
         ),
         "ok"
     );
-    page.run_until_settled(std::time::Duration::from_secs(5));
+    page.run_until_settled(std::time::Duration::from_secs(60));
     let hev = eval(&mut page, "window.hev");
     let (list, rest) = hev.split_once(" | ").unwrap();
     let mut list: Vec<String> = list.split(',').map(str::to_owned).collect();
@@ -426,7 +431,7 @@ fn a_line_break_in_the_user_agent_cannot_start_a_header() {
 /// Waits until the server has seen a request whose request line contains `marker`, and returns
 /// its header lines.
 fn request_with(page: &mut Page, seen: &Seen, marker: &str) -> Vec<String> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let find = || {
         seen.lock()
             .unwrap()

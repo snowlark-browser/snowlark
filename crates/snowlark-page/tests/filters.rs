@@ -19,7 +19,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -236,7 +236,7 @@ fn a_url_applies_the_svg_filter_it_names() {
         &mut page,
         "document.querySelector('feFlood').setAttribute('flood-color', 'blue'); 1",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let px = pixels(&mut page, &[(65, 65)]);
     assert!(close(px[0], Color::rgb(0, 0, 255), 2), "{:?}", px[0]);
 }

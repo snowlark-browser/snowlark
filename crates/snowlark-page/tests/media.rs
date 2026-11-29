@@ -60,9 +60,11 @@ fn eval(page: &mut Page, js: &str) -> String {
     }
 }
 
-/// Turns the event loop until `js` is "true" (or the time runs out).
+/// Turns the event loop until `js` is "true". `secs` is how long a quiet machine takes at most; the
+/// wait returns as soon as the condition holds, so the bound only matters for a test that fails, and
+/// it is several times that for a machine whose cores are all busy with other work.
 fn wait_for(page: &mut Page, js: &str, secs: u64) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(secs);
+    let deadline = Instant::now() + Duration::from_secs(secs.max(10) * 6);
     while Instant::now() < deadline {
         page.turn();
         if eval(page, js) == "true" {
@@ -934,7 +936,7 @@ fn the_tab_counts_audible_media_and_its_mute_is_invisible_to_the_page() {
         Some(group.clone()),
     );
     let audible = |page: &mut Page, want: bool| {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             page.turn();
             if group.audible() == want {
@@ -1134,9 +1136,9 @@ fn an_append_ends_once_however_the_media_side_reports_it() {
     );
 }
 
-/// An HTTP/1.1 server for the fixture clip and a WebVTT file sent after `vtt_delay`, so a page
+/// An HTTP/1.1 server for the fixture clip and a WebVTT file sent once `vtt_gate` is set, so a page
 /// served from it fetches its tracks same-origin.
-fn serve_clip_and_track(vtt_delay: Duration) -> url::Url {
+fn serve_clip_and_track(vtt_gate: std::sync::Arc<std::sync::atomic::AtomicBool>) -> url::Url {
     use std::io::{BufRead, BufReader, Write};
     let clip = std::fs::read(fixtures().to_file_path().unwrap().join("pattern.mp4")).unwrap();
     let clip = std::sync::Arc::new(clip);
@@ -1146,6 +1148,7 @@ fn serve_clip_and_track(vtt_delay: Duration) -> url::Url {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let clip = clip.clone();
+            let vtt_gate = vtt_gate.clone();
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 loop {
@@ -1161,7 +1164,12 @@ fn serve_clip_and_track(vtt_delay: Duration) -> url::Url {
                     }
                     let path = first.split(' ').nth(1).unwrap_or("/").to_owned();
                     let (mime, body): (&str, Vec<u8>) = if path.ends_with(".vtt") {
-                        std::thread::sleep(vtt_delay);
+                        let give_up = Instant::now() + Duration::from_secs(120);
+                        while !vtt_gate.load(std::sync::atomic::Ordering::SeqCst)
+                            && Instant::now() < give_up
+                        {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
                         (
                             "text/vtt",
                             b"WEBVTT\n\n00:00.000 --> 00:10.000\nhi\n".to_vec(),
@@ -1193,7 +1201,8 @@ fn serve_clip_and_track(vtt_delay: Duration) -> url::Url {
 #[test]
 fn the_ready_state_waits_for_the_text_tracks() {
     let net = NetThread::start(NetConfig::default()).unwrap();
-    let base = serve_clip_and_track(Duration::from_millis(1500));
+    let vtt_gate = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let base = serve_clip_and_track(vtt_gate.clone());
     let mut page = Page::new(PageOptions {
         net: Some(net.client()),
         viewport: (800, 600),
@@ -1222,6 +1231,14 @@ fn the_ready_state_waits_for_the_text_tracks() {
         ),
         &base,
     );
+    // The track's file is held back until the clip's first frame is there (`loadeddata`): the
+    // element then waits for the track, at HAVE_CURRENT_DATA.
+    assert!(
+        wait_for(&mut page, "log.includes('loadeddata')", 20),
+        "{}",
+        eval(&mut page, "log.join()")
+    );
+    vtt_gate.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(
         wait_for(&mut page, "log.includes('canplaythrough')", 20),
         "{}",

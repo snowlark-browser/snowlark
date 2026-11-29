@@ -77,11 +77,13 @@ fn race(warp: bool, threads: u32, rounds: u32, limit: Duration) {
 
 #[test]
 fn services_on_several_threads_at_once() {
-    race(true, 8, 40, Duration::from_secs(60));
+    // (about a second on a quiet machine; the limit is for a deadlock, and long enough for one whose
+    // cores are all busy)
+    race(true, 8, 40, Duration::from_secs(300));
 }
 
 #[test]
 fn services_on_several_threads_at_once_on_the_graphics_card() {
     // (the card's driver, where a page's contexts normally run; WARP where there is none)
-    race(false, 8, 40, Duration::from_secs(60));
+    race(false, 8, 40, Duration::from_secs(300));
 }

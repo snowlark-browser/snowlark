@@ -3462,6 +3462,16 @@ pub struct CascadeData {
     /// containing style scopes starting from the closest assigned slot.
     slotted_rules: Option<Box<ElementAndPseudoRules>>,
 
+    /// Snowlark patch: whether a rule here has `:host-context()` in its subject compound. Such a
+    /// rule depends on the host's ancestors, which are outside this scope, so their changes
+    /// consult this data's invalidation map (`TElement::each_host_context_rule_data`).
+    host_context_rules: bool,
+
+    /// Snowlark patch: whether a rule here has `:host` and `:has()` in its subject compound:
+    /// `:host:has(S)` looks into this shadow tree, and the embedder restyles the host when it
+    /// changes.
+    host_has_rules: bool,
+
     /// The data coming from ::part() pseudo-element rules.
     ///
     /// We need to store them separately because an element needs to match
@@ -3615,6 +3625,8 @@ impl CascadeData {
             normal_rules: ElementAndPseudoRules::default(),
             featureless_host_rules: None,
             slotted_rules: None,
+            host_context_rules: false,
+            host_has_rules: false,
             part_rules: None,
             invalidation_map: InvalidationMap::new(),
             relative_selector_invalidation_map: InvalidationMap::new(),
@@ -3841,6 +3853,16 @@ impl CascadeData {
         self.slotted_rules
             .as_ref()
             .and_then(|d| d.rules(pseudo_elements))
+    }
+
+    /// Whether a rule in this scope has `:host` and `:has()` in its subject compound.
+    pub fn any_host_has_rule(&self) -> bool {
+        self.host_has_rules
+    }
+
+    /// Whether a rule in this scope has `:host-context()` in its subject compound.
+    pub fn any_host_context_rule(&self) -> bool {
+        self.host_context_rules
     }
 
     /// Whether there's any ::slotted rule that could match in this scope.
@@ -4188,6 +4210,19 @@ impl CascadeData {
                     .containing_scope_rule_state
                     .matches_shadow_host
                     == ScopeMatchesShadowHost::Yes;
+                // (anywhere in the selector: the host may be the non-subject of the rule)
+                if rule
+                    .selector
+                    .iter_raw_match_order()
+                    .any(|c| matches!(c, Component::HostContext(..)))
+                {
+                    self.host_context_rules = true;
+                }
+                if rule.selector.iter_raw_match_order().any(|c| matches!(c, Component::Has(..)))
+                    && rule.selector.iter_raw_match_order().any(|c| c.is_host())
+                {
+                    self.host_has_rules = true;
+                }
                 let matches_featureless_host_only = match rule
                     .selector
                     .matches_featureless_host(scope_matches_shadow_host)

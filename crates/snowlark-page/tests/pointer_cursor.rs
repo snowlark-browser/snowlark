@@ -34,7 +34,7 @@ fn page(net: &NetThread, rows: &[&str]) -> Page {
         ),
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.update_the_rendering();
     page
 }

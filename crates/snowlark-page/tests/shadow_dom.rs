@@ -18,7 +18,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -55,7 +55,7 @@ const FOCUSED: &str = "(() => { let a = document.activeElement;
 /// Runs `setup`, lets the page settle (microtasks, timers), then returns `window.out`.
 fn settled(page: &mut Page, setup: &str) -> String {
     eval(page, setup);
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     eval(page, "String(window.out)")
 }
 
@@ -427,7 +427,7 @@ fn the_target_element_follows_the_fragment() {
          <div id=a>a</div><a name=b>b</a>",
         &url::Url::parse("http://example.test/#a").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let target = "(() => { const t = document.querySelector(':target');\
         return t ? t.id || t.name : 'null'; })()";
     assert_eq!(eval(&mut page, target), "a");
@@ -436,7 +436,7 @@ fn the_target_element_follows_the_fragment() {
         "rgb(0, 128, 0)"
     );
     eval(&mut page, "location.hash = 'b'");
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(eval(&mut page, target), "b");
     assert_eq!(eval(&mut page, "getComputedStyle(a).color"), "rgb(0, 0, 0)");
     let out = settled(

@@ -19,7 +19,7 @@ fn page(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -32,7 +32,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 
 /// Runs the page until `js` evaluates to `want` (at most 10 s); what it last gave.
 fn wait_for(page: &mut Page, js: &str, want: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let v = eval(page, js);
         if v == want || Instant::now() > deadline {

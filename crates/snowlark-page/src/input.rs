@@ -53,6 +53,8 @@ pub struct PointerState {
     /// The element under the pointer, and its flat-tree ancestors in `:hover`.
     pub over: Option<NodeId>,
     pub hovered: Vec<NodeId>,
+    /// The part of `hovered` in `:hover`: it ends at a top layer element ([`Engine::user_action_chain`]).
+    pub hover_state: Vec<NodeId>,
     /// `over` stands in for the element under the pointer that left the document: the parent
     /// element that remained (the boundary events after a node removal of Pointer Events 3 and UI
     /// Events: no `out` for the removed one, no `enter` again for what it was inside, an `over` at
@@ -174,6 +176,40 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// The part of `chain` (flat-tree inclusive ancestors) whose elements match the user action
+    /// pseudo-classes `:hover`, `:active` and `:focus-within` for what is at its start: it ends at
+    /// the first element in its document's top layer (Selectors 4 §hover, CSS Position 4 §top-layer:
+    /// the pseudo-classes do not go past a top layer element to what it is in the tree).
+    pub(crate) fn user_action_chain(&self, chain: &[NodeId]) -> Vec<NodeId> {
+        let mut out = Vec::with_capacity(chain.len());
+        let mut top: Option<(NodeId, Vec<NodeId>)> = None;
+        for &n in chain {
+            out.push(n);
+            let doc = self.dom().node_document(n);
+            if top.as_ref().is_none_or(|(d, _)| *d != doc) {
+                top = Some((doc, self.top_layer(doc)));
+            }
+            if top.as_ref().is_some_and(|(_, layer)| layer.contains(&n)) {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Whether a top layer element is between `target` and its flat-tree ancestor `ancestor` (or is
+    /// `target`, not `ancestor`): `ancestor` is then not in the user action chain of `target`.
+    pub(crate) fn top_layer_between(&self, target: NodeId, ancestor: NodeId) -> bool {
+        for n in self.chain(Some(target)) {
+            if n == ancestor {
+                return false;
+            }
+            if self.top_layer(self.dom().node_document(n)).contains(&n) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Sets page-owned element state (`:hover`, `:active`, `:focus`...) in the style engine.
@@ -827,15 +863,18 @@ impl Engine {
             }
         }
         // `:hover` follows the element under the pointer and its ancestors.
-        for &o in old_chain.iter().filter(|n| !new_chain.contains(n)) {
+        // (not past a top layer element; the events above went to the whole chain)
+        let hover = self.user_action_chain(&new_chain);
+        for &o in old_chain.iter().filter(|n| !hover.contains(n)) {
             self.set_element_state(o, ElementState::HOVER, false);
         }
-        for &n in new_chain.iter().filter(|n| !old_chain.contains(n)) {
+        for &n in &hover {
             self.set_element_state(n, ElementState::HOVER, true);
         }
         let mut ps = self.pointer.borrow_mut();
         ps.over = new;
         ps.hovered = new_chain;
+        ps.hover_state = hover;
     }
 
     /// Pointer Events 3 "setting pointer capture": only while a button is down (the mouse is
@@ -1035,6 +1074,7 @@ impl Engine {
         ps.over = remaining;
         ps.over_removed = true;
         ps.hovered.retain(|n| !gone.contains(n));
+        ps.hover_state.retain(|n| !gone.contains(n));
         // (the next rendering update looks again at what is under the pointer)
         ps.hover_layout = None;
     }
@@ -1129,6 +1169,16 @@ impl Engine {
         };
         // HTML §6.4.3: a pointer press is an activation-triggering input event.
         self.note_user_activation(t);
+        // HTML §4.16.3 `:active`: a primary press activates the element and its flat-tree ancestors
+        // before the `pointerdown` and `mousedown` listeners run (and canceling them does not undo
+        // it); the release clears it before the `pointerup` and `mouseup` listeners do.
+        if button == 0 {
+            let active = self.user_action_chain(&self.chain_across(Some(t)));
+            for &a in &active {
+                self.set_element_state(a, ElementState::ACTIVE, true);
+            }
+            self.pointer.borrow_mut().active = active;
+        }
         let go = self.fire_pointer(
             cx,
             InterfaceId::PointerEvent,
@@ -1167,7 +1217,7 @@ impl Engine {
                 None,
             );
         }
-        // Default actions of an uncanceled primary press: focus, `:active`. (A listener may have
+        // Default actions of an uncanceled primary press: focus. (A listener may have
         // taken the target out of the document: there is nothing left to act on.)
         let here = {
             let dom = self.dom();
@@ -1175,11 +1225,6 @@ impl Engine {
         };
         if default && button == 0 && here {
             self.focus_by_click(cx, t);
-            let active = self.chain_across(Some(t));
-            for &a in &active {
-                self.set_element_state(a, ElementState::ACTIVE, true);
-            }
-            self.pointer.borrow_mut().active = active;
             // A press on a resizer starts a resize, and nothing else (CSS UI 4 §5.1).
             let resizing = self.resizer_pressed(t, p, top_point);
             // A focused text control: the caret goes where the press is; elsewhere the document
@@ -1601,7 +1646,8 @@ impl Engine {
                 self.set_element_state(h, ElementState::FOCUS, true);
             }
         }
-        for &o in old_chain.iter().filter(|n| !new_chain.contains(n)) {
+        let within = self.user_action_chain(&new_chain);
+        for &o in old_chain.iter().filter(|n| !within.contains(n)) {
             self.set_element_state(o, ElementState::FOCUS_WITHIN, false);
         }
         self.focus_ring.set(None);
@@ -1616,7 +1662,7 @@ impl Engine {
                 self.focus_ring.set(Some(n));
             }
         }
-        for &n in &new_chain {
+        for &n in &within {
             self.set_element_state(n, ElementState::FOCUS_WITHIN, true);
         }
     }

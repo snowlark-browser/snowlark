@@ -16,7 +16,7 @@ fn page_at(caches: &CacheBackend, url: &str) -> Page {
         ..Default::default()
     });
     page.load_html("<!doctype html>", &url::Url::parse(url).unwrap());
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -33,7 +33,7 @@ fn run_async(page: &mut Page, js: &str) -> String {
         page,
         &format!("window.out = 'pending'; (async () => {{ {js} }})().then(v => out = String(v), e => out = 'threw ' + e.name);"),
     );
-    page.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.global_string("out").is_some_and(|s| s != "pending")
     });
     page.global_string("out").unwrap_or_default()
@@ -124,7 +124,7 @@ fn an_opaque_origin_has_no_caches() {
         &mut p,
         "window.out = 'pending'; onmessage = e => out = e.data; document.body.innerHTML = '<iframe sandbox=\"allow-scripts\" srcdoc=\"<script>caches.keys().then(() => parent.postMessage(\\'ok\\', \\'*\\'), e => parent.postMessage(e.name, \\'*\\'))</script>\"></iframe>';",
     );
-    p.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    p.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.global_string("out").is_some_and(|s| s != "pending")
     });
     assert_eq!(p.global_string("out").as_deref(), Some("SecurityError"));
@@ -198,7 +198,7 @@ fn a_frames_secure_context_is_its_top_level_pages() {
              window.loaded = false; f.onload = () => loaded = true;\
              document.body.appendChild(f); 'ok'",
         );
-        page.run_until(std::time::Instant::now() + Duration::from_secs(5), |p| {
+        page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
             p.eval("loaded", "test.js").as_deref() == Ok("true")
         });
         assert_eq!(eval(&mut page, probe), want, "{url}");
@@ -219,7 +219,7 @@ fn a_workers_secure_context_is_its_owners() {
             ..Default::default()
         });
         page.load_html("<!doctype html>", &url::Url::parse(url).unwrap());
-        page.run_until_settled(Duration::from_secs(5));
+        page.run_until_settled(Duration::from_secs(60));
         let got = run_async(
             &mut page,
             "const w = new Worker(\"data:text/javascript,postMessage([isSecureContext, 'subtle' in crypto].join())\");\

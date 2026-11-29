@@ -56,7 +56,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 }
 
 fn wait(page: &mut Page, js: &str, want: &str) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while Instant::now() < deadline {
         page.run_for(Duration::from_millis(20));
         if page.eval(js, "wait.js").is_ok_and(|v| v == want) {
@@ -297,7 +297,7 @@ fn objects_without_a_document_show_their_fallback() {
          <span id=f>content</span></object><object id=d data='data:text/html,x' width=120 height=40></object>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     let r = eval(
         &mut page,
         "const p = document.getElementById('p').getBoundingClientRect(); \

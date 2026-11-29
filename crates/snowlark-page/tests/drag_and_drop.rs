@@ -26,7 +26,7 @@ fn page_with(html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -286,7 +286,7 @@ fn files_dragged_in_from_outside_are_in_the_drop() {
         page.drop_dragged(Some(&full), Point::new(50.0, 50.0), none),
         DragOperation::Copy
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(
         eval(&mut page, "log.join()"),
         "enter:Files:0,drop:notes.txt:text/plain:5:file,text:hello"

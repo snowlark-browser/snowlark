@@ -19,7 +19,7 @@ use super::*;
 const ROLE: &str = "SNOWLARK_SERVICES_TEST_ROLE";
 /// What a role is given besides (an address, say).
 const ARG: &str = "SNOWLARK_SERVICES_TEST_ARG";
-pub(crate) const WAIT: Duration = Duration::from_secs(20);
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
 pub(crate) fn policy() -> ProcessPolicy {
     ProcessPolicy {

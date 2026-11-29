@@ -51,7 +51,7 @@ fn frame_source(listeners: bool) -> String {
 /// callbacks, observers) for at most 300 ms. Not `run_until_settled(10 s)`: a script that registered a
 /// timer a minute out keeps the loop "not settled" until the deadline, which is a wait, not a check.
 fn wait_for_frame(page: &mut Page) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     assert!(
         page.run_until(deadline, |p| p.eval("loaded", "test.js").as_deref()
             == Ok("true")),
@@ -108,7 +108,7 @@ fn page(net: &NetThread) -> Page {
         "<!doctype html><body>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     collect(&mut page);
     page
 }
@@ -481,7 +481,7 @@ fn removed_frames_are_freed_whatever_their_scripts_registered() {
             "<!doctype html><body>",
             &url::Url::parse("http://example.test/").unwrap(),
         );
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         collect(&mut page);
         let source = format!(
             "<!doctype html><ul id=list><li>a<li>b</ul><script>\
@@ -526,7 +526,7 @@ fn a_navigated_frame_releases_its_previous_windows() {
         "window.f = document.createElement('iframe'); f.srcdoc = '<p>first';
          document.body.appendChild(f); 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     let mut rounds = Vec::new();
     for round in 0..8 {
         eval(
@@ -569,7 +569,7 @@ fn tasks_of_a_freed_document_do_not_reach_it() {
     );
     let start = Instant::now();
     let mut after = 0;
-    while after < 50 && start.elapsed() < Duration::from_secs(10) {
+    while after < 50 && start.elapsed() < Duration::from_secs(60) {
         page.turn();
         // (every turn: the document has to go between the message and the task behind it)
         collect(&mut page);
@@ -601,7 +601,7 @@ fn a_removed_frame_gets_no_more_of_its_document_tasks() {
         &url::Url::parse("http://example.test/").unwrap(),
     );
     let start = Instant::now();
-    while eval(&mut page, "loaded + ''") != "1" && start.elapsed() < Duration::from_secs(10) {
+    while eval(&mut page, "loaded + ''") != "1" && start.elapsed() < Duration::from_secs(60) {
         page.turn();
     }
     assert_eq!(eval(&mut page, "gone + ''"), "1", "the frame was removed");

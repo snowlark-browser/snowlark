@@ -594,7 +594,7 @@ impl selectors::Element for El<'_> {
         match pc {
             PseudoClass::AnyLink | PseudoClass::Link => self.is_link(),
             PseudoClass::Hover => {
-                e.pointer.borrow().hovered.contains(&id)
+                e.pointer.borrow().hover_state.contains(&id)
                     || e.devtools_forced(id, ElementState::HOVER)
             }
             PseudoClass::Active => {
@@ -636,7 +636,10 @@ impl selectors::Element for El<'_> {
             }
             PseudoClass::FocusWithin => {
                 e.focused_element(self.dom.node_document(id))
-                    .is_some_and(|f| self.dom.is_shadow_including_inclusive_ancestor_of(id, f))
+                    .is_some_and(|f| {
+                        self.dom.is_shadow_including_inclusive_ancestor_of(id, f)
+                            && !e.top_layer_between(f, id)
+                    })
                     || e.devtools_forced(id, ElementState::FOCUS_WITHIN)
             }
             PseudoClass::Checked => e.matches_checked(self.dom, id),
@@ -1130,6 +1133,7 @@ fn query_filter(list: &Selectors) -> Option<SmallVec<[snowlark_dom::filter::Filt
                 }
                 Component::AttributeOther(a) => need |= attribute_bits(&a.local_name.0),
                 Component::Host(_)
+                | Component::HostContext(_)
                 | Component::Slotted(_)
                 | Component::Part(_)
                 | Component::PseudoElement(_) => return None,

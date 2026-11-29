@@ -339,6 +339,11 @@ where
         Some(Self::new(child, self.snapshots))
     }
 
+    fn first_element_child_for_has(&self, in_shadow_scope: bool) -> Option<Self> {
+        let child = self.element.first_element_child_for_has(in_shadow_scope)?;
+        Some(Self::new(child, self.snapshots))
+    }
+
     #[inline]
     fn is_html_element_in_html_document(&self) -> bool {
         self.element.is_html_element_in_html_document()

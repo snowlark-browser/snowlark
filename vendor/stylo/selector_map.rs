@@ -843,6 +843,11 @@ fn specific_bucket_for<'a>(
                 /* nested = */ true,
             )
         },
+        // Snowlark patch: the argument may match any flat tree ancestor of the host: no bucket.
+        Component::HostContext(..) => {
+            *bucket_matches = BucketMatches::Unknown;
+            Bucket::Universal
+        },
         Component::Host(ref selector) => {
             // Even tho we bucket shadow host rules in shadow trees, this rule could be in the
             // document.

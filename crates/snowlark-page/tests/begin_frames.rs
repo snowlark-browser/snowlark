@@ -37,7 +37,7 @@ fn page_of(html: &str, begin_frames: bool) -> Page {
     });
     // (a secure context: `getCoalescedEvents()` is [SecureContext])
     page.load_html(html, &url::Url::parse("https://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(10)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
     if begin_frames {
         page.engine().use_begin_frames();

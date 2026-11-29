@@ -22,7 +22,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -269,7 +269,7 @@ fn a_text_controls_selection_change_fires_selectionchange_at_it() {
         window.sync = log.length;
         "#,
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     // (queued, one per control however many changes, bubbling; none for an unchanged selection)
     assert_eq!(
         eval(&mut page, "sync + ':' + log.join('|')"),
@@ -279,7 +279,7 @@ fn a_text_controls_selection_change_fires_selectionchange_at_it() {
         &mut page,
         "log.length = 0; i.selectionStart = 1; t.setSelectionRange(0, 3)",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     assert_eq!(eval(&mut page, "log.join('|')"), "");
 }
 

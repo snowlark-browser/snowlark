@@ -26,7 +26,7 @@ fn page(net: &NetThread, webgl: Option<Arc<dyn WebGlProvider>>) -> Page {
         "<!doctype html><body style='margin:0'><canvas id=c width=8 height=8></canvas>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 

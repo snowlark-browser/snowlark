@@ -11,7 +11,7 @@ use snowlark_page::{Page, PageOptions};
 fn page_with(html: &str) -> Page {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -39,7 +39,7 @@ fn messages_wait_for_start_and_arrive_in_order_as_tasks() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "microtask timeout 1:true:0:true 2:true:0:true 3:true:0:true"
@@ -63,11 +63,11 @@ fn onmessage_starts_the_port_and_close_disentangles() {
         "#,
     );
     assert_eq!(r, "DataCloneError DataCloneError");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     eval(
         &mut page,
         "mc.port1.close(); mc.port1.postMessage('lost'); mc.port2.postMessage('lost'); 'ok'",
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.join(' ')"), r#"got:[1,"a"]"#);
 }

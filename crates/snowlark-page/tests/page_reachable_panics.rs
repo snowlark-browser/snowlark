@@ -11,7 +11,7 @@ use snowlark_page::{Page, PageOptions};
 fn run(html: &str, script: &str) -> String {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     page.eval(script, "t.js").unwrap()
 }
 

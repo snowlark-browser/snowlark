@@ -43,7 +43,7 @@ fn tab(host: &Arc<WebStorageHost>, url: &str) -> Tab {
             ..Default::default()
         });
         page.load_html("<title>t</title>", &url);
-        assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+        assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
         ready.send(()).unwrap();
         while let Ok(w) = inbox.recv() {
             match w {
@@ -54,7 +54,7 @@ fn tab(host: &Arc<WebStorageHost>, url: &str) -> Tab {
                 Work::Settle(answer) => {
                     // (a turn, as the waker gives a tab: what the service sent is taken in there)
                     page.run_for(Duration::from_millis(50));
-                    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+                    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
                     let _ = answer.send(());
                 }
             }

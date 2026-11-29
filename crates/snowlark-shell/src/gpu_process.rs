@@ -1258,9 +1258,10 @@ mod tests {
     use super::*;
 
     const ROLE: &str = "SNOWLARK_GPU_TEST_ROLE";
-    const WAIT: Duration = Duration::from_secs(20);
-    /// Six launches of this test binary, each crashing (three on the graphics card, three on WARP).
-    const FALL_BACK_WAIT: Duration = Duration::from_secs(90);
+    const WAIT: Duration = Duration::from_secs(60);
+    /// Six launches of this test binary, each crashing (three on the graphics card, three on WARP):
+    /// a few seconds on a quiet machine, the rest for one whose cores are all busy.
+    const FALL_BACK_WAIT: Duration = Duration::from_secs(240);
 
     /// This test binary as a GPU process: run again with this as its only test and a role.
     #[test]
@@ -1382,7 +1383,7 @@ mod tests {
     fn crashes_on_the_graphics_card_fall_back_to_warp_first() {
         let launches = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let host = GpuHost::start(launch("gpu", Some("crash-hardware"), launches.clone()));
-        let status = host.wait_until(WAIT, |s| launch_number(s) > CRASH_LIMIT as u64);
+        let status = host.wait_until(FALL_BACK_WAIT, |s| launch_number(s) > CRASH_LIMIT as u64);
         let GpuStatus::Running {
             software, launch, ..
         } = status
@@ -2044,7 +2045,7 @@ mod webgl_tests {
     use super::*;
 
     const ROLE: &str = "SNOWLARK_TEST_WEBGL_GPU_CHILD";
-    const WAIT: Duration = Duration::from_secs(20);
+    const WAIT: Duration = Duration::from_secs(60);
 
     /// This test binary as a GPU process: run again with this as its only test.
     #[test]

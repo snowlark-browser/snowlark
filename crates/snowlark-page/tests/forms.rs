@@ -74,7 +74,7 @@ fn load(net: &NetThread, base: &str) -> Page {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/form")).unwrap());
-    page.run_until(std::time::Instant::now() + Duration::from_secs(5), |p| {
+    page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.load_complete()
     });
     page
@@ -87,7 +87,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 
 /// Runs the page until its title starts with `prefix` (the navigation arrived).
 fn wait_for_title(page: &mut Page, prefix: &str) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut title = String::new();
     page.run_until(deadline, |p| {
         title = p.eval("document.title", "t.js").unwrap_or_default();

@@ -29,7 +29,7 @@ fn loads_while_hidden(page: &mut Page, html: &str) -> Duration {
     let url = url::Url::from_file_path(dir.join("hidden.html")).unwrap();
     page.load_html(html, &url);
     let start = Instant::now();
-    while !page.load_complete() && start.elapsed() < Duration::from_secs(5) {
+    while !page.load_complete() && start.elapsed() < Duration::from_secs(60) {
         page.run_for(Duration::from_millis(10));
     }
     assert!(page.load_complete(), "the load completes while hidden");

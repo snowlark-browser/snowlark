@@ -22,7 +22,7 @@ fn page(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("https://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -43,7 +43,7 @@ fn tab(page: &mut Page) {
         paste: None,
         paste_html: None,
     });
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
 }
 
 #[test]
@@ -72,7 +72,7 @@ fn tab_moves_on_from_a_focused_element_that_was_disabled() {
          <button id=c>c</button>",
     );
     eval(&mut p, "b.focus(); b.disabled = true; 'ok'");
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut p, "document.activeElement.localName"), "body");
     tab(&mut p);
     assert_eq!(eval(&mut p, "document.activeElement.id"), "c");

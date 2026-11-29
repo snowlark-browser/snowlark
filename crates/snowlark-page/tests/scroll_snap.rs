@@ -19,7 +19,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -109,16 +109,16 @@ fn wheel_notches_and_keys_take_a_snapping_viewport_to_the_next_snap_position() {
     );
     let moved = page.with(|e, cx| e.snap_scroll_by(cx, None, Point::new(0.0, 100.0), false));
     assert!(moved);
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "scrollY"), "600");
     page.with(|e, cx| {
         e.snap_scroll_by(cx, None, Point::new(0.0, 100.0), false);
         e.snap_scroll_by(cx, None, Point::new(0.0, 100.0), false);
     });
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "scrollY"), "1800");
     page.with(|e, cx| e.snap_scroll_by(cx, None, Point::new(0.0, -40.0), true));
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "scrollY"), "1200");
 }
 

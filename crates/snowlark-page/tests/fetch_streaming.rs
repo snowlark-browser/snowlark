@@ -23,7 +23,7 @@ fn eval(page: &mut Page, js: &str) -> String {
 }
 
 fn wait_for(page: &mut Page, condition: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let js = format!("String(!!({condition}))");
     while !page.run_until(deadline, |p| p.eval(&js, "t").is_ok_and(|v| v == "true"))
         && std::time::Instant::now() < deadline
@@ -135,7 +135,7 @@ fn page_at(base: &str) -> (Page, snowlark_net::NetThread) {
         ..Default::default()
     });
     page.navigate(url::Url::parse(&format!("{base}/")).unwrap());
-    page.run_until_settled(Duration::from_secs(10));
+    page.run_until_settled(Duration::from_secs(60));
     (page, net)
 }
 

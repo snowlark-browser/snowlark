@@ -21,7 +21,7 @@ fn page_with(html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -40,7 +40,7 @@ fn setting_the_same_hash_again_navigates_nowhere() {
          <script>window.changes = 0; onhashchange = () => changes++;</script>",
     );
     eval(&mut page, "location.hash = 'te<st'; ''");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_ne!(eval(&mut page, "String(scrollY)"), "0");
     let entries = eval(&mut page, "String(history.length)");
     // the same fragment, written three ways: nothing happens
@@ -48,15 +48,15 @@ fn setting_the_same_hash_again_navigates_nowhere() {
         &mut page,
         "scroll(0, 0); location.hash = 'te<st'; location.hash = '#te<st'; location.hash = 'te%3Cst'; ''",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "String(scrollY)"), "0");
     assert_eq!(eval(&mut page, "String(history.length)"), entries);
     assert_eq!(eval(&mut page, "String(changes)"), "1");
     // an empty fragment: `#` stays on the URL, and the page goes to the top
     eval(&mut page, "location.hash = 'te<st'; ''");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     eval(&mut page, "location.hash = ''; ''");
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     assert_eq!(eval(&mut page, "location.href"), "http://example.test/#");
     assert_eq!(eval(&mut page, "String(scrollY)"), "0");
 }

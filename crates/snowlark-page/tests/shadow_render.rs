@@ -19,7 +19,7 @@ fn page(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -52,7 +52,7 @@ fn a_late_shadow_root_replaces_the_light_children() {
         'ok'
         "#,
     );
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(
             &mut p,
@@ -72,7 +72,7 @@ fn an_empty_shadow_root_hides_the_light_children() {
         "<!doctype html><body style='margin:0'><div id=h><p id=c>light</p></div>",
     );
     eval(&mut p, "h.attachShadow({ mode: 'open' }); 'ok'");
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut p, "c.getClientRects().length + '|' + h.offsetHeight"),
         "0|0"

@@ -12,7 +12,7 @@ use snowlark_page::{Page, PageOptions};
 fn page_with(html: &str) -> Page {
     let mut page = Page::new(PageOptions::default());
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -152,7 +152,7 @@ fn observers_are_called_from_a_queued_task() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log.join(' ')"),
         "sync microtask po:m,a:true:0 byType:1 byName:1"
@@ -169,7 +169,7 @@ fn observers_are_called_from_a_queued_task() {
         "#,
     );
     assert_eq!(r, "taken:b");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(&mut page, "log[0]"),
         "po:c:true:undefined",
@@ -185,7 +185,7 @@ fn observers_are_called_from_a_queued_task() {
         "#,
     );
     assert_eq!(r, "ok");
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "log.length"), "0");
 }
 
@@ -230,7 +230,7 @@ fn observe_options_and_buffered_entries() {
         'ok'
         "#,
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(eval(&mut page, "seen.join(' ')"), "buffered:early");
 }
 
@@ -304,9 +304,9 @@ fn the_timeline_records_the_visibility_state_from_time_zero() {
            seen.push('event ' + performance.getEntriesByType('visibility-state').length);",
     );
     page.engine().set_shown(false);
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page.engine().set_shown(true);
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     assert_eq!(
         eval(
             &mut page,

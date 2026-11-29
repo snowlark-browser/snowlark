@@ -281,7 +281,7 @@ mod page {
             ..Default::default()
         });
         page.load_html(html, &url::Url::parse("https://login.example/").unwrap());
-        assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+        assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
         page
     }
 
@@ -370,7 +370,7 @@ mod page {
         assert!(page
             .engine()
             .fill_password(&fill_for(&forms[0], "https://login.example")));
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         assert_eq!(eval(&mut page, "u.value + '|' + p.value"), "|");
         assert_eq!(eval(&mut page, "new FormData(f).get('pass')"), "");
         // A click in the page (on the username field).
@@ -379,7 +379,7 @@ mod page {
         page.pointer_moved(at, none);
         page.pointer_pressed(at, 0, none, 1);
         page.pointer_released(at, 0, none, 1);
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         assert_eq!(eval(&mut page, "u.value + '|' + p.value"), "alice|hunter2");
         assert_eq!(eval(&mut page, "log.join()"), "input:hunter2");
     }
@@ -414,7 +414,7 @@ mod page {
         let at = Point::new(20.0, 15.0);
         page.pointer_pressed(at, 0, none, 1);
         page.pointer_released(at, 0, none, 1);
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         assert_eq!(eval(&mut page, "p.value"), "page");
     }
 
@@ -428,7 +428,7 @@ mod page {
              '<form id=f><input id=u name=user><input id=p name=pass type=password></form>'); \
              u.value = 'x'",
         );
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         let added = page.engine().take_password_events();
         let forms = match added.as_slice() {
             [PasswordEvent::Added(forms)] => forms.clone(),
@@ -442,7 +442,7 @@ mod page {
             "f.append(document.createElement('input')); \
              document.body.append(document.createElement('input'))",
         );
-        assert!(page.run_until_settled(Duration::from_secs(5)));
+        assert!(page.run_until_settled(Duration::from_secs(60)));
         assert!(page.engine().take_password_events().is_empty());
         // The form is filled like one that was there at `load`.
         assert!(page
@@ -506,10 +506,10 @@ mod page {
                 ..Default::default()
             });
             page.navigate(url::Url::parse(&format!("{}/", serve())).unwrap());
-            page.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+            page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
                 p.load_complete()
             });
-            assert!(page.run_until_settled(Duration::from_secs(5)));
+            assert!(page.run_until_settled(Duration::from_secs(60)));
             let _ = rendered(&page);
             for (y, text) in [(15.0, "alice"), (45.0, "pw1")] {
                 let at = Point::new(20.0, y);
@@ -532,7 +532,7 @@ mod page {
                     page.key_up(&k);
                 }
             }
-            assert!(page.run_until_settled(Duration::from_secs(5)));
+            assert!(page.run_until_settled(Duration::from_secs(60)));
             assert_eq!(eval(&mut page, "u.value + '|' + p.value"), "alice|pw1");
             assert!(page.engine().take_password_events().is_empty());
             page
@@ -542,10 +542,10 @@ mod page {
         /// rendering update): the page's reports.
         fn run(page: &mut Page, js: &str) -> Vec<PasswordEvent> {
             eval(page, js);
-            page.run_until(std::time::Instant::now() + Duration::from_secs(5), |p| {
+            page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
                 p.eval("document.title", "t.js").is_ok_and(|t| t == "done")
             });
-            assert!(page.run_until_settled(Duration::from_secs(5)));
+            assert!(page.run_until_settled(Duration::from_secs(60)));
             page.engine().take_password_events()
         }
 
@@ -624,7 +624,7 @@ mod page {
                 "document.body.insertAdjacentHTML('afterbegin', \
                  '<form><input id=q style=\"display:block;height:30px;width:200px\"></form>')",
             );
-            assert!(page.run_until_settled(Duration::from_secs(5)));
+            assert!(page.run_until_settled(Duration::from_secs(60)));
             let at = Point::new(20.0, 15.0);
             let none = Modifiers::default();
             page.pointer_pressed(at, 0, none, 1);

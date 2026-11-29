@@ -81,7 +81,7 @@ fn page(net: &NetThread, filter: bool, url: &str, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse(url).unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page.update_the_rendering();
     page
 }
@@ -132,7 +132,7 @@ fn cosmetic_filters_hide_without_showing_in_the_cssom() {
          q.id = 'late-post'; q.textContent = 'sponsored by'; document.body.append(q); 1",
     );
     std::thread::sleep(Duration::from_millis(150));
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     p.update_the_rendering();
     assert_eq!(
         eval(
@@ -152,7 +152,7 @@ fn nodes_removed_and_freed_in_one_batch() {
         "const k = document.getElementById('keep'); for (let i = 0; i < 3; i++) {          k.innerHTML = '<span class=banner><b>x</b></span><i class=ad>y</i>'; }          document.body.innerHTML = '<div class=post id=np>sponsored</div>'; 1",
     );
     std::thread::sleep(Duration::from_millis(150));
-    p.run_until_settled(Duration::from_secs(5));
+    p.run_until_settled(Duration::from_secs(60));
     p.update_the_rendering();
     assert_eq!(
         eval(

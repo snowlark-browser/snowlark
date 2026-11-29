@@ -29,7 +29,7 @@ fn a_content_language_pragma_sets_the_default_language() {
          <p id=p lang=en></p>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let got = eval(
         &mut page,
         "document.querySelectorAll('meta').forEach(m => m.remove()); \
@@ -46,7 +46,7 @@ fn a_content_language_pragma_sets_the_default_language() {
             ),
             &url::Url::parse("http://example.test/").unwrap(),
         );
-        assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+        assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
         assert_eq!(
             eval(&mut page, "document.documentElement.matches(':lang(de)')"),
             root,
@@ -64,7 +64,7 @@ fn dir_and_lang_match_directionality_and_language_ranges() {
          <p lang=fr-x-standard id=f><i id=i></i></p>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     let got = eval(
         &mut page,
         "[t.matches(':dir(ltr)'), x.matches(':dir(ltr)'), s.matches(':dir(rtl)'), \

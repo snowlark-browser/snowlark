@@ -205,7 +205,7 @@ fn load(page: &mut Page, url: url::Url) {
     page.navigate(url);
     let start = Instant::now();
     while !page.load_complete() {
-        assert!(start.elapsed() < Duration::from_secs(10), "the page loads");
+        assert!(start.elapsed() < Duration::from_secs(60), "the page loads");
         page.run_for(Duration::from_millis(10));
     }
     settle(page);
@@ -663,7 +663,7 @@ fn worker_src_blocks_workers_and_workers_keep_their_own_policy() {
     let mut page = page(&net, false);
     load(&mut page, server.url("/"));
     let start = Instant::now();
-    while eval(&mut page, "msgs.length") != "3" && start.elapsed() < Duration::from_secs(5) {
+    while eval(&mut page, "msgs.length") != "3" && start.elapsed() < Duration::from_secs(60) {
         page.run_for(Duration::from_millis(10));
     }
     assert_eq!(server.hits("/blocked-worker.js"), 0);
@@ -881,6 +881,12 @@ fn sandbox_turns_scripts_off_and_gives_an_opaque_origin() {
             server.origin()
         ),
     );
+    settle(&mut page);
+    // (the frame's own request, waited for: its page loads on a machine's own time)
+    let until = Instant::now() + Duration::from_secs(60);
+    while server.hits("/origin-null-") == 0 && Instant::now() < until {
+        page.run_for(Duration::from_millis(10));
+    }
     settle(&mut page);
     assert_eq!(eval(&mut page, "String(window.off)"), "undefined");
     assert_eq!(

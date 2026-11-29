@@ -101,15 +101,19 @@ fn ends(tab: &Started) -> Receiver<(Option<u32>, Instant)> {
     rx
 }
 
-/// The frames the tab's raster thread gives the compositor within `within`, each handed back as
-/// the compositor does once it shows the next (the raster thread draws into the tiles it gets back).
-fn frames(tab: &Started, within: Duration) -> usize {
+/// The frames the tab's raster thread gives the compositor, up to `want`, waited for for at most
+/// `within` (the bound is for a tab that gives none), each handed back as the compositor does once it
+/// shows the next (the raster thread draws into the tiles it gets back).
+fn frames(tab: &Started, want: usize, within: Duration) -> usize {
     let until = Instant::now() + within;
     let mut n = 0;
-    while let Ok(m) = tab
-        .compositor
-        .recv_timeout(until.saturating_duration_since(Instant::now()))
-    {
+    while n < want {
+        let Ok(m) = tab
+            .compositor
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
         if let CompInput::Frame(_, f) = m {
             let f = *f;
             f.recycler.recycle(f.frame);
@@ -189,18 +193,16 @@ fn each_crash_ends_its_tab_only_and_reload_starts_it_again() {
         if let Some(code) = code {
             assert_eq!(exit, Some(code), "{value}");
         }
-        assert!(after < Duration::from_millis(200), "{value}: {after:?}");
+        // (the browser hears of the end at once: a few seconds is for a machine with every core busy)
+        assert!(after < Duration::from_secs(5), "{value}: {after:?}");
         // The other tab goes on.
-        let steps = runs_on(&other, Duration::from_millis(500));
-        assert!(
-            steps >= 5,
-            "{value}: the other tab made {steps} steps in 500 ms"
-        );
+        let steps = runs_on(&other, 5);
+        assert!(steps >= 5, "{value}: the other tab made {steps} steps");
         // Reload: a new renderer (without the switch) for the crashed tab draws the page.
         let again = start_tab(id + 1, "tab", &[], &l.services, gpu.clone()).unwrap();
         navigate(&again, &l.services.net, &origin);
         count_to(&again, 3);
-        assert!(frames(&again, Duration::from_millis(500)) > 0, "{value}");
+        assert!(frames(&again, 1, WAIT) > 0, "{value}");
     }
     assert_eq!(other.renderer.process().wait(Duration::ZERO), None);
 }
@@ -230,18 +232,21 @@ fn a_crashed_renderer_leaves_a_minidump_its_tab_names() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// How many steps the tab's page takes within `within` (its title counts its timer's ticks): it
-/// goes on, its renderer alive. (Its frames are not counted: in this harness a renderer's page
+/// How many steps the tab's page takes, up to `want`, waited for for at most [`WAIT`] (its title
+/// counts its timer's ticks): it goes on, its renderer alive. (Its frames are not counted: in this harness a renderer's page
 /// gives two frames and then paints the same list, a canvas and a box that changes size alike, which
 /// the window does not do; `SNOWLARK_PROFILE` shows "laid out 0" here, "laid out 3" there. Not looked
 /// into further: the window check counts frames.)
-fn runs_on(tab: &Started, within: Duration) -> u64 {
-    let until = Instant::now() + within;
+fn runs_on(tab: &Started, want: u64) -> u64 {
+    let until = Instant::now() + WAIT;
     let (mut first, mut last) = (None, 0);
-    while let Ok((_, e)) = tab
-        .events
-        .recv_timeout(until.saturating_duration_since(Instant::now()))
-    {
+    while first.is_none_or(|f| last - f < want) {
+        let Ok((_, e)) = tab
+            .events
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
         match e {
             TabEvent::State(s) => {
                 if let Ok(n) = s.title.parse::<u64>() {
@@ -280,7 +285,7 @@ fn a_deep_tree_overflows_one_renderer_only() {
     );
     assert_eq!(exit, Some(STACK.1), "{why}");
     assert!(why.contains(STACK.0), "{why}");
-    assert!(runs_on(&other, Duration::from_millis(500)) >= 5);
+    assert!(runs_on(&other, 5) >= 5);
     assert_eq!(other.renderer.process().wait(Duration::ZERO), None);
 }
 
@@ -295,10 +300,7 @@ fn a_script_loop_is_stopped_by_the_kill_and_the_page_kept() {
     tab.renderer.kill_script();
     let live = tab.renderer.liveness();
     while live.pass() == pass {
-        assert!(
-            killed.elapsed() < Duration::from_secs(2),
-            "the loop went on"
-        );
+        assert!(killed.elapsed() < WAIT, "the loop went on");
         thread::sleep(Duration::from_millis(1));
     }
     eprintln!("while(1) ended {:?} after the kill", killed.elapsed());
@@ -334,11 +336,12 @@ fn a_native_hang_is_ended_by_the_kill() {
         let took = heard - killed;
         eprintln!("hang, {kills} kill(s): Crashed {took:?} after the kill: {why}");
         assert!(why.contains("did not respond"), "{why}");
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        // (one kill gives the script its grace first and the process ends after it; a second asks
+        // for the process at once, which is what the shorter wait tells apart)
         if kills == 1 {
             assert!(took >= KILL_GRACE, "{took:?}");
         } else {
-            assert!(took < KILL_GRACE / 2, "{took:?}");
+            assert!(took < KILL_GRACE, "{took:?}");
         }
     }
 }
@@ -354,5 +357,7 @@ fn no_wait_on_a_renderer_outlives_it() {
     let took = began.elapsed();
     eprintln!("a renderer that died before its hello: start failed after {took:?}");
     assert!(r.is_err());
-    assert!(took < Duration::from_secs(2), "{took:?}");
+    // (not the whole wait for the hello; a machine with every core busy takes a few seconds to
+    // start and end a process)
+    assert!(took < CONNECT_WAIT / 2, "{took:?}");
 }

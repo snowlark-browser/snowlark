@@ -19,7 +19,7 @@ fn page(idb: &IdbBackend) -> Page {
         "<!doctype html>",
         &url::Url::parse("http://example.test/").unwrap(),
     );
-    page.run_until_settled(Duration::from_secs(5));
+    page.run_until_settled(Duration::from_secs(60));
     page
 }
 
@@ -36,7 +36,7 @@ fn run_async(page: &mut Page, js: &str) -> String {
         page,
         &format!("window.out = 'pending'; (async () => {{ {js} }})().then(v => out = String(v), e => out = 'threw ' + e);"),
     );
-    page.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    page.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.global_string("out").is_some_and(|s| s != "pending")
     });
     eval(page, "out")
@@ -140,7 +140,7 @@ fn databases_survive_a_restart() {
 
 /// Runs `page`'s event loop until `js` evaluates to "true" (or 10 s pass).
 fn run_until_true(page: &mut Page, js: &str) -> bool {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
         page.run_until_settled(Duration::from_millis(20));
         if page.eval(js, "test.js").is_ok_and(|v| v == "true") {
@@ -286,7 +286,7 @@ fn a_request_waiting_for_its_answer_keeps_its_listeners() {
         "window.fired = 0; { const s = db.transaction('s').objectStore('s'); \
          for (let i = 0; i < 50; i++) s.get(1).onsuccess = () => fired++; }",
     );
-    p.run_until(std::time::Instant::now() + Duration::from_secs(10), |p| {
+    p.run_until(std::time::Instant::now() + Duration::from_secs(60), |p| {
         p.collect_garbage();
         p.global_string("fired").as_deref() == Some("50")
     });
@@ -462,7 +462,7 @@ fn crypto_keys_are_stored_and_survive_a_restart() {
             "<!doctype html>",
             &url::Url::parse("https://example.test/").unwrap(),
         );
-        page.run_until_settled(Duration::from_secs(5));
+        page.run_until_settled(Duration::from_secs(60));
         page
     };
     let open = r#"

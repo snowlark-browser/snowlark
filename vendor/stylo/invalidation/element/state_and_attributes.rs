@@ -398,6 +398,18 @@ where
                 collector.collect_dependencies_in_invalidation_map(data.invalidation_map());
             }
 
+            // Snowlark patch: `:host-context()` rules of any shadow tree depend on the changes of
+            // the host's ancestors, which `each_applicable_non_document_style_rule_data` does not
+            // reach (CSS Scoping 1 §3.2).
+            let mut host_context_datas = SmallVec::<[_; 3]>::new();
+            element.each_host_context_rule_data(|data, host| {
+                host_context_datas.push((data, host.opaque()))
+            });
+            for &(data, ref host) in &host_context_datas {
+                collector.matching_context.current_host = Some(*host);
+                collector.collect_dependencies_in_invalidation_map(data.invalidation_map());
+            }
+
             collector.invalidates_self
         };
 

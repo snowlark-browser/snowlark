@@ -825,6 +825,16 @@ pub trait TElement:
         cur
     }
 
+    /// Snowlark patch: calls `f` with the style data and host of each shadow tree that has a rule
+    /// with `:host-context()` in its subject compound. The embedder knows the shadow trees; an
+    /// element's changes reach those rules through their invalidation maps.
+    fn each_host_context_rule_data<'a, F>(&self, _f: F)
+    where
+        Self: 'a,
+        F: FnMut(&'a CascadeData, Self),
+    {
+    }
+
     /// Executes the callback for each applicable style rule data which isn't
     /// the main document's data (which stores UA / author rules).
     ///

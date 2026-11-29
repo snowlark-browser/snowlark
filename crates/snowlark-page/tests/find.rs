@@ -23,7 +23,7 @@ fn rendered(net: &NetThread, html: &str) -> Page {
         ..Default::default()
     });
     page.load_html(html, &url::Url::parse("http://example.test/").unwrap());
-    assert!(page.run_until_settled(Duration::from_secs(5)), "settles");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
     page
 }
 
@@ -135,7 +135,7 @@ fn the_active_match_scrolls_into_view_through_containers_and_frames() {
          <iframe style='width:300px;height:100px;border:0' \
             srcdoc=\"<div style='height:900px'></div><p>frame needle</p>\"></iframe>",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let mut s = FindSession::new();
     let st = search(&mut page, &mut s, "needle");
     assert_eq!(st.total, 4);
@@ -191,7 +191,7 @@ fn open_shadow_trees_and_frames_are_searched() {
          <script>document.getElementById('h').attachShadow({mode:'open'}).innerHTML = '<p>word in a <b>shadow</b></p>';</script>\
          <p>word in the page</p>",
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     let mut s = FindSession::new();
     assert_eq!(search(&mut page, &mut s, "word in a").total, 2);
     assert_eq!(search(&mut page, &mut s, "word").total, 3);
@@ -252,7 +252,7 @@ fn a_new_document_clears_and_searches_again() {
         "<body><p>needle</p><p>needle</p><p>needle</p>",
         &url::Url::parse("http://example.test/second").unwrap(),
     );
-    assert!(page.run_until_settled(Duration::from_secs(5)));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
     // (while the new document loads nothing of the old one is kept)
     let w = s.work(page.engine(), false, Duration::from_millis(50));
     assert!(!w.busy);

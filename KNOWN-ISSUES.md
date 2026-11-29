@@ -112,7 +112,7 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   `<clipPath>` in another document names nothing. (ref 63)
 - **Backdrop filter over scrolling content.** Content that scrolls over a fixed layer does not blur that layer with its
   `backdrop-filter`, because the filter only sees its own raster piece. (ref 495)
-- **CSS Scoping details.** `:host-context()`, tree-scoped `@font-face` and `@keyframes` names in shadow trees,
+- **CSS Scoping details.** Tree-scoped `@font-face` and `@keyframes` names in shadow trees,
   `@import` through `insertRule()`, a `<style>`'s `error` event, and the `CSSScopeRule` interface are not
   implemented. (ref 45)
 
