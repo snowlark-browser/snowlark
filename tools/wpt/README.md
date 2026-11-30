@@ -120,17 +120,23 @@ python tools/wpt/run.py --all --snowlark <main snowlark.exe> --jobs auto --save-
   the gate skipped (it says which): use the same areas, or `--allow-set-diff`.
 - **Rechecks** (`--recheck N`, default 3): each file with a lost subtest is re-run alone N times with the branch
   binary, and with the baseline binary when the baseline records one that is still on disk unchanged (`--base-exe`
-  names it). A subtest the branch passes in any re-run was load: dropped. One neither binary passes in these re-runs
-  is `unresolved`: both failing proves nothing (the baseline run passed it), so it is printed apart and fails the
-  gate like a real loss. The rest are real.
+  names it). A subtest the branch passes in any re-run is dropped: `recovered` when it passed in every re-run in
+  which its file ran to its end (the gate's load made the miss), `flaky` when another such re-run failed it. One
+  neither binary passes in these re-runs is `unresolved`: both failing proves nothing (the baseline run passed it),
+  so it is printed apart and fails the gate like a real loss. The rest are real. A file that failed as a whole in
+  the gate's run (timed out, errored before its subtests, never answered) and whose losses all passed alone is
+  listed apart, by file, with how it failed: a load or timeout problem of that file, not a flake of its subtests.
 - **Flake list** (`flaky.json`, in this folder): subtests and reftests whose result differed across runs of *one*
-  binary. `python tools/wpt/run.py <areas> --repeat 3 --snowlark <exe>` makes the runs and adds what differed to it;
-  `python tools/wpt/gate.py flaky <run1.jsonl> <run2.jsonl>... [--replace]` builds it from existing results (only
-  runs of the same binary: different builds differ for real reasons). Losses on the list are printed apart and do
-  not fail the check; the other subtests of that file still count. The gate also grows the list as it goes: a loss
-  its re-check proves to be a flake (the branch passes it when re-run alone, or the baseline binary fails it too)
-  is added to `flaky.json`, so the next gate reports it apart; commit the file with the merge
-  (`--no-learn-flaky` turns this off). It learns only from a quiet machine: while the gate runs and re-checks, it
+  binary at the same load. `python tools/wpt/run.py <areas> --repeat 3 --snowlark <exe>` makes the runs and adds
+  what differed to it; `python tools/wpt/gate.py flaky <run1.jsonl> <run2.jsonl>... [--replace]` builds it from
+  existing results (only runs of the same binary: different builds differ for real reasons). A run in which the
+  file failed as a whole (a harness status other than OK, a reftest verdict other than PASS or FAIL) is no
+  evidence: a whole file that times out says nothing about any one subtest. Losses on the list are printed apart
+  and do not fail the check; the other subtests of that file still count. The gate also grows the list as it goes:
+  a loss its re-check calls `flaky` (the branch passed it in one re-run alone and failed it in another, its file run
+  to its end) is added to `flaky.json`, so the next gate reports it apart; commit the file with the merge
+  (`--no-learn-flaky` turns this off). A `recovered` loss (it failed only under the gate's load) and an
+  `unresolved` one are not learned: on the list they would hide a later real loss of the subtest. It learns only from a quiet machine: while the gate runs and re-checks, it
   samples the machine-wide slots every 30 s, and when another build, test run or WPT run held one, it prints what
   the re-check called flaky and leaves the list alone (a subtest that times out beside a build and passes alone
   says nothing about the subtest, and on the list it would hide a later real loss).

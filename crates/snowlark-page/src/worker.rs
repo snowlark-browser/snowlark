@@ -505,6 +505,32 @@ impl Engine {
         Some((body, final_url, head))
     }
 
+    /// The worker's policy container (HTML "run a worker", processCustomFetchResponse: "initialize
+    /// worker global scope's policy container" from the main script's response, before a module
+    /// worker fetches its imports): the response's, or for `blob:` and `data:` the creator's.
+    pub(crate) fn init_worker_policy_container(
+        &self,
+        cx: &mut Cx,
+        url: &url::Url,
+        head: &snowlark_net::ResponseHead,
+    ) {
+        let Some(doc) = self.document() else {
+            return;
+        };
+        if matches!(url.scheme(), "blob" | "data") {
+            let creator = self
+                .worker_scope
+                .borrow()
+                .as_ref()
+                .and_then(|w| w.creator.as_ref().and_then(|c| c.csp.clone()));
+            if creator.is_some() {
+                self.set_csp_list(cx, doc, creator);
+            }
+        } else {
+            self.document_response_policy(cx, doc, url, head, None);
+        }
+    }
+
     /// Runs the worker's main script. Returns false when it could not be fetched.
     pub(crate) fn run_worker_main_script(&self, cx: &mut Cx) -> bool {
         let Some(global) = self.window() else {
@@ -538,21 +564,8 @@ impl Engine {
         else {
             return false;
         };
-        // The worker's policy container (HTML "run a worker" step "initialize worker global scope's
-        // policy container"): the response's, or for `blob:` and `data:` the creator's.
-        if let (Some(doc), Ok(u)) = (self.document(), url::Url::parse(&final_url)) {
-            if matches!(u.scheme(), "blob" | "data") {
-                let creator = self
-                    .worker_scope
-                    .borrow()
-                    .as_ref()
-                    .and_then(|w| w.creator.as_ref().and_then(|c| c.csp.clone()));
-                if creator.is_some() {
-                    self.set_csp_list(cx, doc, creator);
-                }
-            } else {
-                self.document_response_policy(cx, doc, &u, &head, None);
-            }
+        if let Ok(u) = url::Url::parse(&final_url) {
+            self.init_worker_policy_container(cx, &u, &head);
         }
         // (its base URL is its response's URL, its fetch options the default ones)
         let referrer = self.referrer_id(&final_url, &Default::default());

@@ -49,11 +49,15 @@ def area(path):
 
 class Rec:
     """What the comparison needs of one result line."""
-    __slots__ = ('path', 'reftest', 'ms', 'status', 'passed', 'count', 'ref_pass')
+    __slots__ = ('path', 'reftest', 'ms', 'status', 'passed', 'count', 'ref_pass', 'completed', 'message')
 
-    def __init__(self, path, reftest, ms, status, passed, count, ref_pass):
+    def __init__(self, path, reftest, ms, status, passed, count, ref_pass, completed=True, message=None):
         self.path, self.reftest, self.ms, self.status = path, reftest, ms, status
         self.passed, self.count, self.ref_pass = passed, count, ref_pass
+        # Whether the file ran to its end: a testharness file whose harness finished (status OK), a reftest
+        # with a PASS or FAIL verdict. A file that timed out, errored before its subtests or never answered
+        # failed as a whole: its missing passes say nothing about any one subtest.
+        self.completed, self.message = completed, message
 
 
 def parse_line(line):
@@ -65,8 +69,11 @@ def parse_line(line):
     tests = res.get('tests') or []
     passed = frozenset(t['name'] for t in tests if t.get('status') == 0)
     is_ref = r.get('kind') == 'reftest'
-    ref_pass = (r.get('reftest') or {}).get('status') == 'PASS' if is_ref else None
-    return Rec(path, is_ref, r.get('ms') or 0, res.get('status'), passed, len(tests), ref_pass)
+    ref_status = (r.get('reftest') or {}).get('status') if is_ref else None
+    ref_pass = ref_status == 'PASS' if is_ref else None
+    completed = ref_status in ('PASS', 'FAIL') if is_ref else res.get('status') == 0
+    return Rec(path, is_ref, r.get('ms') or 0, res.get('status'), passed, len(tests), ref_pass, completed,
+               res.get('message'))
 
 
 def load(path, need_pass=False):
@@ -253,8 +260,10 @@ def save_baseline(name, results_path, exe=None, commit=None, directory=BASELINES
 def flaky_from_runs(runs):
     """{'subtests': {path: [names]}, 'reftests': [paths]} of what differed across runs of one binary.
     runs: [{path: Rec}]. A subtest is flaky when it passed in some of the runs holding its file and not in
-    others (absent counts as not passing); a reftest when its verdict differed. Files in one run only say
-    nothing."""
+    another run in which the file ran to its end (absent there counts as not passing); a reftest when its
+    PASS/FAIL verdict differed. A run in which the file failed as a whole (timed out, errored before its
+    subtests) is a load or timeout problem of the file, not a flake of its subtests: it proves nothing.
+    Files in one run only say nothing."""
     assert len(runs) >= 2, 'a flake list needs at least two runs of the same binary'
     for i, r in enumerate(runs):
         check_parsed(r, f'run {i + 1}', need_pass=True)
@@ -265,11 +274,15 @@ def flaky_from_runs(runs):
         if len(recs) < 2:
             continue
         if recs[0].reftest:
-            if len({x.ref_pass for x in recs}) > 1:
+            done = [x for x in recs if x.completed]
+            if len({x.ref_pass for x in done}) > 1:
                 reftests.add(p)
             continue
         union = frozenset().union(*[x.passed for x in recs])
-        inter = recs[0].passed.intersection(*[x.passed for x in recs[1:]])
+        done = [x for x in recs if x.completed]
+        if not done:
+            continue
+        inter = done[0].passed.intersection(*[x.passed for x in done[1:]])
         diff = union - inter
         if diff:
             subtests[p] = sorted(diff)
@@ -303,12 +316,15 @@ def write_flaky(flaky, runs_from, path=FLAKY, merge=True):
 
 
 def flaky_from_verdicts(verdicts):
-    """The flakes a gate's re-check proved: a loss the branch passed when re-run alone ('recovered'), or one
-    the baseline binary also failed when re-run though the baseline run passed it ('unresolved'): either way
-    one binary gave both results. Real losses are not flakes."""
+    """The flakes a gate's re-check proved ('flaky'): the branch binary both passed and failed the subtest in
+    its re-runs, which all run alone at the same load, the failing one in a run where the file ran to its end.
+    A loss that fails in the gate's run and passes in every re-run ('recovered') differs between two loads,
+    not between runs at one load: it says how the file copes with load (or, when the whole file failed, that
+    it timed out or never ran), not that the subtest flakes. Neither it nor an 'unresolved' or real loss is
+    learned."""
     subtests, reftests = {}, set()
     for (path, name), v in verdicts.items():
-        if v not in ('recovered', 'unresolved'):
+        if v != 'flaky':
             continue
         if name == 'reftest':
             reftests.add(path)
@@ -438,10 +454,16 @@ def compare(base, run, flaky=None, skipped=()):
 
 # --- Rechecks ------------------------------------------------------------------------------------------
 
+INCOMPLETE = object()  # (the key of a re-run's set of files that did not run to their end)
+
+
 def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
     """Re-runs the files of the lost subtests alone, `times` times each, with the branch binary and (when
-    given) the baseline binary. Returns {(path, name): 'real'|'recovered'|'unresolved'}:
-    recovered = the branch passed the subtest in some re-run (load made the first miss);
+    given) the baseline binary. Returns {(path, name): 'real'|'recovered'|'flaky'|'unresolved'}:
+    recovered = the branch passed the subtest in every re-run in which the file ran to its end (the gate's
+    load made the first miss);
+    flaky = the branch passed it in some re-run and failed it in another in which the file ran to its end
+    (one binary, one load, both results);
     unresolved = it never passed on the branch, and the baseline binary did not pass it in these re-runs
     either, though the baseline run did. Both failing proves nothing, so it fails the gate like a real loss."""
     sys.path.insert(0, HERE)
@@ -461,10 +483,11 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
             longs[u] = l
 
     def passes(exe_path, tag):
-        """{path: set of passing names, or {'reftest'}} over `times` runs: a list of sets."""
+        """{path: set of passing names, or {'reftest'}} over `times` runs: a list of dicts. A file that did
+        not run to its end in a run is in that run's `incomplete`."""
         out = []
         for i in range(times):
-            got = {}
+            got, incomplete = {}, set()
             if th:
                 part = os.path.join(work, f'{tag}-{i}.jsonl')
                 if os.path.exists(part):
@@ -480,12 +503,18 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
                     if os.path.exists(f):
                         for k, v in load_unchecked(f).items():
                             got[k] = v.passed
+                            if not v.completed:
+                                incomplete.add(k)
                         os.remove(f)
             if refs:
                 lines = runner.run_reftests(exe_path, [r.strip('/').split('?')[0] for r in refs], jobs, work,
                                             os.path.join(work, 'failures'))
                 for line in lines:
-                    got[url_path(line['url'])] = {'reftest'} if line['reftest']['status'] == 'PASS' else set()
+                    st = line['reftest']['status']
+                    got[url_path(line['url'])] = {'reftest'} if st == 'PASS' else set()
+                    if st not in ('PASS', 'FAIL'):
+                        incomplete.add(url_path(line['url']))
+            got[INCOMPLETE] = incomplete
             out.append(got)
         return out
 
@@ -494,8 +523,10 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
     verdict = {}
     for p, name in losses:
         name_ok = lambda got: name in got.get(p, ())
+        # (a re-run that has the file, ran it to its end and did not pass the subtest)
+        name_failed = lambda got: p in got and p not in got[INCOMPLETE] and name not in got[p]
         if any(name_ok(g) for g in branch):
-            verdict[(p, name)] = 'recovered'
+            verdict[(p, name)] = 'flaky' if any(name_failed(g) for g in branch) else 'recovered'
         elif base is not None and not any(name_ok(g) for g in base):
             verdict[(p, name)] = 'unresolved'
         else:
@@ -520,7 +551,18 @@ def load_unchecked(path):
 
 # --- Reporting -----------------------------------------------------------------------------------------
 
-def print_report(result, base_label, run_label, verdicts=None, limit=60, out=sys.stdout):
+def load_failures(result, verdicts, run):
+    """The files whose every re-checked loss passed alone and that failed as a whole in the gate's run (timed
+    out, errored before their subtests, never answered): [(path, losses, Rec)]. A load or timeout problem of
+    the file, reported by file: none of its subtests is a flake."""
+    by = collections.defaultdict(list)
+    for x in result['real']:
+        by[x[0]].append(verdicts.get(x))
+    return [(p, len(vs), run[p]) for p, vs in sorted(by.items())
+            if p in run and not run[p].completed and all(v in ('recovered', 'flaky') for v in vs)]
+
+
+def print_report(result, base_label, run_label, verdicts=None, limit=60, out=sys.stdout, run=None):
     P = lambda *a: print(*a, file=out)
     verdicts = verdicts or {}
     tot = [sum(v[i] for v in result['areas'].values()) for i in range(4)]
@@ -528,7 +570,9 @@ def print_report(result, base_label, run_label, verdicts=None, limit=60, out=sys
     P(f'{result["common"]} files in both; passing {tot[0]} -> {tot[1]}, gained {tot[2]}, lost {tot[3]}')
     real = [x for x in result['real'] if verdicts.get(x, 'real') == 'real']
     unresolved = [x for x in result['real'] if verdicts.get(x) == 'unresolved']
-    recovered = [x for x in result['real'] if verdicts.get(x) == 'recovered']
+    whole = load_failures(result, verdicts, run) if run is not None and verdicts else []
+    whole_paths = {p for p, _, _ in whole}
+    recovered = [x for x in result['real'] if verdicts.get(x) in ('recovered', 'flaky') and x[0] not in whole_paths]
     P('')
     P('per area (gained / lost):')
     for k, v in sorted(result['areas'].items()):
@@ -547,8 +591,18 @@ def print_report(result, base_label, run_label, verdicts=None, limit=60, out=sys
         P(f'dropped after re-running alone: {len(recovered)} (' + ', '.join(
             f'{c} {n}' for n, c in collections.Counter(verdicts[x] for x in recovered).items()) + ')')
         show(recovered, P, 20, verdicts)
+    if whole:
+        P('')
+        P(f'FILES THAT FAILED AS A WHOLE in this run and passed alone (a load or timeout problem of the file, not '
+          f'flakes; not counted, not learned): {len(whole)} files, {sum(n for _, n, _ in whole)} subtests')
+        for i, (p, n, r) in enumerate(sorted(whole, key=lambda w: -w[1])):
+            if i >= limit:
+                P(f'  ... {len(whole) - limit} more files')
+                break
+            how = {1: 'error', 2: 'timeout'}.get(r.status, f'status {r.status}') if not r.reftest else 'reftest'
+            P(f'  {p}  ({n}): {how} after {r.ms} ms' + (f': {r.message[:70]}' if r.message else ''))
     P('')
-    P(f'FLAKY LOSSES (on the flake list, not counted): {len(result["flaky"])} in {len({p for p, _ in result["flaky"]})} files')
+    P(f'FLAKY LOSSES (on the flake list, not counted):{len(result["flaky"])} in {len({p for p, _ in result["flaky"]})} files')
     show(result['flaky'], P, 20)
     return len(real), len(unresolved)
 
@@ -603,7 +657,7 @@ def run_compare(baseline, run, flaky_path=FLAKY, recheck_n=0, exe=None, base_exe
             if watch is None:
                 watch = LoadWatch(own_wpt=1 if have_slot else 0).start()
             verdicts = recheck(result['real'], exe, base_exe, recheck_n, have_slot=have_slot)
-    real, unresolved = print_report(result, label, os.path.basename(run_path), verdicts, limit)
+    real, unresolved = print_report(result, label, os.path.basename(run_path), verdicts, limit, run=new)
     if watch is not None:
         watch.stop()
     if verdicts and learn and flaky_path:

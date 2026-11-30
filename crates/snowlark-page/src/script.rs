@@ -2592,7 +2592,11 @@ pub fn dynamic_import<'s>(
     }
     let (base, options) = match engine.referrer_script(id) {
         Some(r) => {
-            let options = r.options.imported_from(&r.base);
+            let mut options = r.options.imported_from(&r.base);
+            // (HTML "HostLoadImportedModule": an `import()` is fetched as a script of the
+            // settings object it runs in, destination `script`, never as a module worker's
+            // graph: in a worker it is the worker's own fetch, and worker-src has no say)
+            options.worker = None;
             (r.base, options)
         }
         None => {

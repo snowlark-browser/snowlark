@@ -1625,6 +1625,17 @@ impl Engine {
                     let mut m = self.modules.borrow_mut();
                     m.options.entry(key.clone()).or_default().referrer_policy = p;
                 }
+                // HTML "run a worker", processCustomFetchResponse: a module worker's main script
+                // response initializes the worker's policy container before its imports are fetched.
+                let worker_main = (self.modules.borrow().options.get(&key))
+                    .and_then(|o| o.worker)
+                    .is_some_and(|w| w.top_level);
+                if worker_main {
+                    let url = body.as_ref().and_then(|(_, u)| url::Url::parse(u).ok());
+                    if let (Some(h), Some(u)) = (head, url) {
+                        self.init_worker_policy_container(cx, &u, h);
+                    }
+                }
                 self.module_fetched(cx, &key, body, streamer, cache);
             }
             Purpose::Stylesheet(el, fetch) => {

@@ -200,8 +200,14 @@ class Flaky(unittest.TestCase):
 
     def test_a_subtest_missing_from_a_run_counts_as_not_passing(self):
         a = recs([th('/dom/a.html', passed=['x', 'y'])])
-        b = recs([th('/dom/a.html', passed=['x'], status=2)])
+        b = recs([th('/dom/a.html', passed=['x'])])
         self.assertEqual(gate.flaky_from_runs([a, b])['subtests'], {'/dom/a.html': ['y']})
+
+    def test_a_run_in_which_the_file_failed_as_a_whole_proves_nothing(self):
+        a = recs([th('/dom/a.html', passed=['x', 'y']), th('/dom/b.html', passed=['p', 'q']), ref('/css/r.html')])
+        b = recs([th('/dom/a.html', passed=['x'], status=2, ms=60000), th('/dom/b.html', status=1, ms=25),
+                  {**ref('/css/r.html', ok=False), 'reftest': {'status': 'TIMEOUT'}}])
+        self.assertEqual(gate.flaky_from_runs([a, b]), {'subtests': {}, 'reftests': []})
 
     def test_a_file_in_only_one_run_says_nothing(self):
         a = recs([th('/dom/a.html', passed=['x']), th('/dom/only.html', passed=['x'])])
@@ -277,8 +283,11 @@ class Rechecks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
 
     def verdict(self, branch, base):
-        """The verdict on a reftest whose re-runs give `branch` and then `base`."""
-        results = iter([branch, base])
+        """The verdict on a reftest whose re-runs give `branch` and then `base` (each a status or a list of
+        one status per re-run)."""
+        branch, base = ([v] if isinstance(v, str) else v for v in (branch, base))
+        assert len(branch) == len(base)
+        results = iter(branch + base)
 
         def reftests(exe, areas, jobs, work, failures):
             return [{'url': HOST + self.PAGE, 'reftest': {'status': next(results)}}]
@@ -287,7 +296,7 @@ class Rechecks(unittest.TestCase):
                 mock.patch.object(runner, 'start_server', lambda: None), \
                 mock.patch.object(runner, 'work_root', lambda: self.dir):
             key = (self.PAGE, 'reftest')
-            return gate.recheck([key], 'branch.exe', 'base.exe', 1, have_slot=True)[key]
+            return gate.recheck([key], 'branch.exe', 'base.exe', len(branch), have_slot=True)[key]
 
     def test_a_loss_only_the_branch_shows_is_real(self):
         self.assertEqual(self.verdict('FAIL', 'PASS'), 'real')
@@ -298,6 +307,12 @@ class Rechecks(unittest.TestCase):
     def test_a_loss_the_baseline_fails_too_stays_open(self):
         self.assertEqual(self.verdict('FAIL', 'FAIL'), 'unresolved')
 
+    def test_both_results_from_the_re_runs_at_one_load_is_a_flake(self):
+        self.assertEqual(self.verdict(['PASS', 'FAIL', 'PASS'], ['PASS'] * 3), 'flaky')
+
+    def test_a_re_run_that_timed_out_is_no_evidence_of_a_flake(self):
+        self.assertEqual(self.verdict(['PASS', 'TIMEOUT', 'PASS'], ['PASS'] * 3), 'recovered')
+
     def test_unresolved_losses_fail_the_gate(self):
         base = write(self.dir, 'base.jsonl', [th('/dom/a.html', passed=['x'])])
         run = write(self.dir, 'run.jsonl', [th('/dom/a.html', failed=['x'])])
@@ -305,16 +320,17 @@ class Rechecks(unittest.TestCase):
             status = gate.run_compare(base, run, flaky_path=None, recheck_n=1, exe='b.exe', base_exe='a.exe')
         self.assertEqual(status, 1)
 
-    def test_a_recheck_adds_the_flakes_it_proved_and_not_real_losses(self):
-        verdicts = {('/dom/a.html', 'x'): 'recovered', ('/dom/a.html', 'y'): 'real',
-                    ('/dom/b.html', 'z'): 'unresolved', ('/css/r.html', 'reftest'): 'recovered'}
+    def test_a_recheck_adds_only_the_flakes_it_proved(self):
+        verdicts = {('/dom/a.html', 'x'): 'flaky', ('/dom/a.html', 'y'): 'real', ('/dom/a.html', 'w'): 'recovered',
+                    ('/dom/b.html', 'z'): 'unresolved', ('/css/r.html', 'reftest'): 'flaky',
+                    ('/css/s.html', 'reftest'): 'recovered', ('/dom/c.html', 'v'): 'flaky'}
         self.assertEqual(gate.flaky_from_verdicts(verdicts),
-                         {'subtests': {'/dom/a.html': ['x'], '/dom/b.html': ['z']}, 'reftests': ['/css/r.html']})
+                         {'subtests': {'/dom/a.html': ['x'], '/dom/c.html': ['v']}, 'reftests': ['/css/r.html']})
         path = os.path.join(self.dir, 'flaky.json')
         json.dump({'subtests': {'/dom/a.html': ['x']}, 'reftests': []}, open(path, 'w'))
         self.assertEqual(gate.learn_flaky(verdicts, 'run.jsonl', path), 2)
         data = json.load(open(path))
-        self.assertEqual(data['subtests'], {'/dom/a.html': ['x'], '/dom/b.html': ['z']})
+        self.assertEqual(data['subtests'], {'/dom/a.html': ['x'], '/dom/c.html': ['v']})
         self.assertEqual(data['reftests'], ['/css/r.html'])
         self.assertIn('gate re-check of run.jsonl', data['from'])
         self.assertEqual(gate.learn_flaky(verdicts, 'again.jsonl', path), 0)
@@ -323,10 +339,38 @@ class Rechecks(unittest.TestCase):
         base = write(self.dir, 'base.jsonl', [th('/dom/a.html', passed=['x'])])
         run = write(self.dir, 'run.jsonl', [th('/dom/a.html', failed=['x'])])
         path = os.path.join(self.dir, 'flaky.json')
-        with mock.patch.object(gate, 'recheck', lambda *a, **k: {('/dom/a.html', 'x'): 'unresolved'}):
+        with mock.patch.object(gate, 'recheck', lambda *a, **k: {('/dom/a.html', 'x'): 'flaky'}):
             self.assertEqual(gate.run_compare(base, run, flaky_path=path, recheck_n=1, exe='b.exe', base_exe='a.exe',
-                                              watch=quiet_watch()), 1)
+                                              watch=quiet_watch()), 0)
+        self.assertEqual(json.load(open(path))['subtests'], {'/dom/a.html': ['x']})
         self.assertEqual(gate.run_compare(base, run, flaky_path=path), 0)
+
+    def test_files_that_failed_as_a_whole_are_reported_by_file_and_never_learned(self):
+        """A gate under load: whole files time out or never run and pass alone, beside one planted real loss.
+        The learner adds nothing, the files are listed apart, and the planted loss still fails the gate."""
+        whole = ['/editing/run/a.html', '/css/filter-effects/b.html', '/html/dom/reflection.html']
+        base = write(self.dir, 'base.jsonl', [th(p, passed=[f's{i}' for i in range(50)]) for p in whole]
+                     + [th('/dom/real.html', passed=['x', 'y'])])
+        run_lines = [th(whole[0], status=2, ms=60000), th(whole[1], status=1, ms=24),
+                     {**th(whole[2], status=1, ms=25), 'result': {'status': 1, 'message': 'Uncaught ReferenceError',
+                                                                    'tests': []}},
+                     th('/dom/real.html', passed=['x'], failed=['y'])]
+        run = write(self.dir, 'run.jsonl', run_lines)
+        path = os.path.join(self.dir, 'flaky.json')
+        verdicts = {(p, f's{i}'): 'recovered' for p in whole for i in range(50)}
+        verdicts[('/dom/real.html', 'y')] = 'real'
+        out = []
+        with mock.patch.object(gate, 'recheck', lambda *a, **k: verdicts), \
+                mock.patch('builtins.print', lambda *a, **k: out.append(' '.join(map(str, a)))):
+            status = gate.run_compare(base, run, flaky_path=path, recheck_n=3, exe='b.exe', base_exe='a.exe',
+                                      watch=quiet_watch())
+        self.assertEqual(status, 1)
+        self.assertFalse(os.path.exists(path))
+        text = '\n'.join(out)
+        self.assertIn('REAL LOSSES: 1 in 1 files', text)
+        self.assertIn('FAILED AS A WHOLE in this run and passed alone', text)
+        self.assertIn('3 files, 150 subtests', text)
+        self.assertIn(whole[0] + '  (50): timeout after 60000 ms', text)
 
     def test_a_recheck_beside_other_work_learns_nothing(self):
         base = write(self.dir, 'base.jsonl', [th('/dom/a.html', passed=['x'])])

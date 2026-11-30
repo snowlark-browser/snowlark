@@ -681,6 +681,57 @@ fn worker_src_blocks_workers_and_workers_keep_their_own_policy() {
 }
 
 #[test]
+fn a_module_worker_takes_its_policy_from_its_main_script_before_its_imports() {
+    // HTML "run a worker": the main script's response initializes the worker's policy container
+    // before a module worker fetches its imports, so its own script-src decides them.
+    let other = Server::start(vec![(
+        "/dep.js",
+        resource("text/javascript", "postMessage('dep ran');"),
+    )]);
+    let mut worker = resource(
+        "text/javascript",
+        format!(
+            "import '/same.js'; import '{}'; postMessage('worker ran');",
+            other.url("/dep.js")
+        ),
+    );
+    worker
+        .headers
+        .push(("Content-Security-Policy".into(), "script-src 'self'".into()));
+    let server = Server::start(vec![
+        (
+            "/",
+            html(
+                "<script>window.msgs = []; const w = new Worker('/w.js', {type: 'module'});\
+                 w.onmessage = e => msgs.push(e.data); w.onerror = () => msgs.push('error');</script>",
+            ),
+        ),
+        ("/w.js", worker),
+        ("/same.js", resource("text/javascript", "")),
+    ]);
+    let net = net();
+    let mut page = page(&net, false);
+    load(&mut page, server.url("/"));
+    let start = Instant::now();
+    while server.hits("/same.js") == 0 && start.elapsed() < Duration::from_secs(60) {
+        page.run_for(Duration::from_millis(10));
+    }
+    let start = Instant::now();
+    while eval(&mut page, "msgs.length") == "0" && start.elapsed() < Duration::from_secs(10) {
+        page.run_for(Duration::from_millis(10));
+    }
+    page.run_for(Duration::from_millis(200));
+    assert_eq!(server.hits("/same.js"), 1);
+    assert_eq!(
+        other.hits("/dep.js"),
+        0,
+        "the worker's own script-src 'self'"
+    );
+    let msgs = eval(&mut page, "msgs.join('|')");
+    assert_eq!(msgs, "error", "{msgs}");
+}
+
+#[test]
 fn form_action_blocks_submissions_and_redirects() {
     let server = Server::start(vec![
         (
