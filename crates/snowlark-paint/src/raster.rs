@@ -28,6 +28,7 @@ use crate::display_list::*;
 use crate::filter::FilterRange;
 use crate::geom::{Color, Matrix, Point, Radii, Rect, Sides, Size, Snap};
 use crate::image::{DecodedImage, Pixmap, ShownImage};
+use crate::matrix3d::Matrix3d;
 
 /// Where a list's [`FontId`]s resolve: the [`crate::TextEngine`] that shaped its glyphs, or, on the
 /// far side of the raster seam, a [`crate::raster_tables::FontTable`].
@@ -400,6 +401,14 @@ pub(crate) struct Painter<'a> {
     need: Rect,
     /// Where the painter's device pixel (0, 0) is in the frame's (a tile's top-left corner).
     origin: Point,
+    /// While it paints one plane of a 3D rendering context: its stack depth there. The planes
+    /// that extend the context directly in it (with nothing else open between) are planes of
+    /// their own, painted by the context, so it skips them.
+    plane: Option<usize>,
+    /// Recording a plane that is drawn projected: the backdrop filters at its top level (inside
+    /// their element's own groups only) are drawn by the painter that projects it ([`Painter::projected_backdrop`]), which sees what is
+    /// behind the plane.
+    projected: bool,
 }
 
 /// An open backdrop root: where its content starts, the transform and snapping there, and the
@@ -418,6 +427,10 @@ const MAX_BACKDROP_DEPTH: u32 = 3;
 /// The most device pixels a side of a pattern's tile is recorded at (a larger tile is recorded
 /// smaller and drawn scaled up).
 const MAX_PATTERN_TILE: f32 = 4096.0;
+
+/// How far from a painter's origin, in device pixels, the projection of a 3D plane is drawn (where
+/// nothing bounds what is needed: a recording).
+const MAX_PLANE_EXTENT: f32 = 16384.0;
 
 impl<'a> Painter<'a> {
     /// `base` maps CSS pixels to the target's device pixels; `opaque` says whether the target's
@@ -458,6 +471,8 @@ impl<'a> Painter<'a> {
             drawn: 0,
             need: Rect::infinite(),
             origin: Point::new(0.0, 0.0),
+            plane: None,
+            projected: false,
         }
     }
 
@@ -541,6 +556,20 @@ impl<'a> Painter<'a> {
                 i = end + 1;
                 continue;
             }
+            if let Item::PushTransform3d { flags, .. } = *item {
+                let end = group_end(list, i, range.end);
+                let extends = flags & plane_flags::PRESERVE != 0;
+                // (a plane extending the context this painter paints a plane of is the context's
+                // to paint; one with other groups between starts a context of its own)
+                let skipped = extends && self.plane == Some(self.stack.len());
+                let shows = cull.is_none_or(|(b, area)| b[i].intersects(&area));
+                if !skipped && shows {
+                    // SAFETY: drawing on this painter's context between BeginDraw and EndDraw.
+                    let _ = unsafe { self.context_3d(list, i, end, cull) };
+                }
+                i = end + 1;
+                continue;
+            }
             if let Item::PushFilter { filters, .. } = *item {
                 // The group's items, up to its PopFilter, are its content.
                 let mut depth = 0;
@@ -602,8 +631,13 @@ impl<'a> Painter<'a> {
                 own,
             } = *item
             {
-                // SAFETY: drawing on this painter's context between BeginDraw and EndDraw.
-                let _ = unsafe { self.backdrop_filter(list, i, filters, rect, radii, own, cull) };
+                // (at a projected plane's top level, in its element's own groups only, the
+                // projecting painter's)
+                if !(self.projected && self.stack.len() == own as usize) {
+                    // SAFETY: drawing on this painter's context between BeginDraw and EndDraw.
+                    let _ =
+                        unsafe { self.backdrop_filter(list, i, filters, rect, radii, own, cull) };
+                }
                 i += 1;
                 continue;
             }
@@ -778,6 +812,24 @@ impl<'a> Painter<'a> {
         depth: u32,
         space: (Rect, Point),
     ) -> Result<ID2D1CommandList> {
+        self.record_with(list, range, transform, snap, cull, depth, space, false)
+    }
+
+    /// [`Painter::record_at`]; with `plane`, the range is one plane of a 3D rendering context
+    /// (see [`Painter::plane`]).
+    // SAFETY contract: as `record`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn record_with(
+        &mut self,
+        list: &DisplayList,
+        range: std::ops::Range<usize>,
+        transform: Matrix,
+        snap: Option<Snap>,
+        cull: Option<(&[Rect], Rect)>,
+        depth: u32,
+        space: (Rect, Point),
+        plane: bool,
+    ) -> Result<ID2D1CommandList> {
         let rctx = match self.res.record_ctxs.pop() {
             Some(c) => c,
             None => self
@@ -794,6 +846,8 @@ impl<'a> Painter<'a> {
                 p.root = (range.start, transform, snap);
                 p.depth = depth;
                 (p.need, p.origin) = space;
+                p.plane = plane.then_some(0);
+                p.projected = plane;
                 p.paint_items(list, range, cull);
                 while let Some(open) = p.stack.pop() {
                     p.close(open);
@@ -903,6 +957,238 @@ impl<'a> Painter<'a> {
             D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
             D2D1_COMPOSITE_MODE_SOURCE_OVER,
         );
+        self.ctx.SetTransform(&matrix_3x2(&self.transform));
+        Ok(())
+    }
+
+    /// A 3D rendering context (CSS Transforms 2 §4.1.2): the group pushed at `at` (popped at
+    /// `end`) and the groups in it that extend it ([`plane_flags::PRESERVE`]) are its planes, each
+    /// painted flat and drawn through its accumulated matrix. They are drawn far to near by the
+    /// depth of their centres, equal depths in paint order (the spec intersects the planes by
+    /// Newell's algorithm; this orders them only), and a plane that shows a hidden back face is
+    /// left out (§10).
+    // SAFETY contract: as `record`.
+    unsafe fn context_3d(
+        &mut self,
+        list: &DisplayList,
+        at: usize,
+        end: usize,
+        cull: Option<(&[Rect], Rect)>,
+    ) -> Result<()> {
+        let mut planes = Vec::new();
+        gather_planes(list, at, end, None, &mut planes);
+        let mut order: Vec<(f32, usize)> = planes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.flags & plane_flags::BACKFACE_HIDDEN == 0 || !p.acc.is_back_face_visible()
+            })
+            .map(|(n, p)| {
+                let b = p.bounds;
+                let centre = Point::new(b.x + b.width / 2.0, b.y + b.height / 2.0);
+                (p.acc.depth(centre), n)
+            })
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let world = Matrix3d::from_2d(&self.transform);
+        for (_, n) in order {
+            // (a plane that fails is left out; the others still show)
+            let _ = self.plane_3d(list, at, &planes[n], &world, cull);
+        }
+        Ok(())
+    }
+
+    /// One plane of a 3D rendering context, drawn through `p.acc` and then `world`: in place when
+    /// that is affine on the plane (no perspective: §6, flattening drops z), else recorded flat
+    /// at about the device pixels it covers and projected through Direct2D's 3D transform effect
+    /// (§4.2; a plane wholly behind the viewer is not drawn).
+    // SAFETY contract: as `record`.
+    unsafe fn plane_3d(
+        &mut self,
+        list: &DisplayList,
+        context: usize,
+        p: &Plane,
+        world: &Matrix3d,
+        cull: Option<(&[Rect], Rect)>,
+    ) -> Result<()> {
+        let device = p.acc.then(world);
+        let range = p.range.clone();
+        if let Some(m) = device.to_2d() {
+            let (previous, snap, plane) = (self.transform, self.snap, self.plane);
+            let depth = self.stack.len();
+            self.transform = m;
+            self.snap = None;
+            self.plane = Some(depth);
+            self.ctx.SetTransform(&matrix_3x2(&m));
+            self.paint_items(list, range, cull);
+            while self.stack.len() > depth {
+                if let Some(open) = self.stack.pop() {
+                    self.close(open);
+                }
+            }
+            (self.transform, self.snap, self.plane) = (previous, snap, plane);
+            self.ctx.SetTransform(&matrix_3x2(&previous));
+            return Ok(());
+        }
+        let shown = device.project_rect(&p.bounds);
+        let area = p.bounds.width * p.bounds.height;
+        if shown.is_empty() || area.is_nan() || area <= 0.0 {
+            return Ok(());
+        }
+        // (the scale it is recorded at: the device's, or more where perspective magnifies it, at
+        // most four times that and MAX_PATTERN_TILE pixels a side)
+        let s = self.transform.determinant().abs().sqrt().max(0.25);
+        let magnified = (shown.width * shown.height / area).sqrt();
+        let mut k = magnified.clamp(s, 4.0 * s);
+        let side = p.bounds.width.max(p.bounds.height) * k;
+        if side > MAX_PATTERN_TILE {
+            k *= MAX_PATTERN_TILE / side;
+        }
+        if !(k > 0.0 && k.is_finite()) {
+            return Ok(());
+        }
+        let cmd = self.record_with(
+            list,
+            range.clone(),
+            Matrix::scale(k, k),
+            None,
+            None,
+            self.depth,
+            (Rect::infinite(), Point::new(0.0, 0.0)),
+            true,
+        )?;
+        let image: ID2D1Image = cmd.cast()?;
+        let effect = self.ctx.CreateEffect(&CLSID_D2D13DTransform)?;
+        effect.SetInput(0, &image, true);
+        let m = Matrix3d::from_2d(&Matrix::scale(1.0 / k, 1.0 / k)).then(&device);
+        let bytes: Vec<u8> = m.m.iter().flat_map(|v| v.to_le_bytes()).collect();
+        effect.SetValue(
+            D2D1_3DTRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32,
+            D2D1_PROPERTY_TYPE_MATRIX_4X4,
+            &bytes,
+        )?;
+        let out = effect.GetOutput()?;
+        // (only the projection of the part in front of the viewer, and of that what is needed:
+        // the effect maps the part behind it, w < 0, past the horizon, and a plane near the
+        // viewer projects far past any target, more than Direct2D can tile)
+        let bound = Rect::from_ltrb(
+            -MAX_PLANE_EXTENT,
+            -MAX_PLANE_EXTENT,
+            MAX_PLANE_EXTENT,
+            MAX_PLANE_EXTENT,
+        );
+        let drawn = round_out(&shown.intersect(&self.need).intersect(&bound));
+        if drawn.is_empty() {
+            return Ok(());
+        }
+        // (its backdrop filters, under what it paints: what is behind the plane is here)
+        let mut depth = 0usize;
+        for i in range.clone() {
+            match list.items[i] {
+                Item::BackdropFilter {
+                    filters, rect, own, ..
+                } if depth == own as usize => {
+                    // (one that fails is left out)
+                    let _ = self.projected_backdrop(list, context, filters, &rect, &device);
+                }
+                Item::PushLayer { .. } | Item::PopLayer => {}
+                ref item if is_group_push(item) => depth += 1,
+                Item::PopClip
+                | Item::PopTransform
+                | Item::PopOpacity
+                | Item::PopPlus
+                | Item::PopFilter
+                | Item::PopTransform3d
+                | Item::PopMask => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        self.ctx.SetTransform(&Matrix3x2::identity());
+        self.ctx.DrawImage(
+            &out,
+            Some(&Vector2 {
+                X: drawn.x,
+                Y: drawn.y,
+            }),
+            Some(&rect_f(&drawn)),
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            D2D1_COMPOSITE_MODE_SOURCE_OVER,
+        );
+        self.ctx.SetTransform(&matrix_3x2(&self.transform));
+        Ok(())
+    }
+
+    /// A backdrop filter of a plane in `list` drawn projected through `device` (in the
+    /// 3D rendering context pushed at `context`): what was painted since the backdrop root before
+    /// the context, filtered in device pixels and drawn in the projection of the border box
+    /// `rect` (Filter Effects 2 §3; the filters run on the screen's pixels, not the plane's, and
+    /// the border box's corners are not rounded). The element's own groups do not apply to it.
+    // SAFETY contract: as `record`.
+    unsafe fn projected_backdrop(
+        &mut self,
+        list: &DisplayList,
+        context: usize,
+        filters: FilterRange,
+        rect: &Rect,
+        device: &Matrix3d,
+    ) -> Result<()> {
+        let polygon = device.project_polygon(rect);
+        if polygon.len() < 3 || self.depth >= MAX_BACKDROP_DEPTH {
+            return Ok(());
+        }
+        let bounds = device.project_rect(rect);
+        let crop = round_out(&bounds);
+        let region = round_out(&crop.intersect(&self.need)).intersect(&crop);
+        let max = self.ctx.GetMaximumBitmapSize() as f32;
+        if region.is_empty() || region.width > max || region.height > max {
+            return Ok(());
+        }
+        let ops = list.filter(filters);
+        let (from, transform, snap) = match self.marks.last() {
+            Some(m) => (m.start, m.transform, m.snap),
+            None => self.root,
+        };
+        let reads = crate::filter::source_rect(ops, region).intersect(&crop);
+        let under: ID2D1Image = self
+            .record_at(
+                list,
+                from..context.max(from),
+                transform,
+                snap,
+                None,
+                self.depth + 1,
+                (reads, self.origin),
+            )?
+            .cast()?;
+        let base = match (self.marks.is_empty(), self.canvas) {
+            (true, Some(c)) => c,
+            _ => Color::TRANSPARENT,
+        };
+        self.res.backdrops_made += 1;
+        let bitmap = self.render_backdrop(ops, &under, base, &crop, &region)?;
+        let shape = self.res.factory.CreatePathGeometry()?;
+        let sink = shape.Open()?;
+        sink.BeginFigure(v2(polygon[0]), D2D1_FIGURE_BEGIN_FILLED);
+        for p in &polygon[1..] {
+            sink.AddLine(v2(*p));
+        }
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        let brush = self.ctx.CreateImageBrush(
+            &bitmap.cast::<ID2D1Image>()?,
+            &D2D1_IMAGE_BRUSH_PROPERTIES {
+                sourceRectangle: rect_f(&Rect::new(0.0, 0.0, region.width, region.height)),
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            },
+            Some(&D2D1_BRUSH_PROPERTIES {
+                opacity: 1.0,
+                transform: matrix_3x2(&Matrix::translation(region.x, region.y)),
+            }),
+        )?;
+        self.ctx.SetTransform(&Matrix3x2::identity());
+        self.ctx.FillGeometry(&shape, &brush, None);
         self.ctx.SetTransform(&matrix_3x2(&self.transform));
         Ok(())
     }
@@ -1548,6 +1834,8 @@ impl<'a> Painter<'a> {
                 | Item::MaskContent
                 | Item::PushFilter { .. }
                 | Item::PopFilter
+                | Item::PushTransform3d { .. }
+                | Item::PopTransform3d
                 | Item::BackdropFilter { .. } => {}
                 // (the drawings are added in a layer of their own, whose sum is composited over what
                 // is below once)
@@ -3585,6 +3873,84 @@ impl HeadlessRenderer {
 
 /// The index of the pop that closes the group pushed at `push`, or the last index before `end`
 /// when the list leaves it open.
+/// One piece of a plane of a 3D rendering context ([`Painter::context_3d`]): the items `range`
+/// of the plane, its matrix accumulated to the context's parent, its bounds and flags. A plane
+/// with planes extending the context in it is in pieces: what it paints before the first of
+/// them, between them and after the last, so that what it paints after one of its planes is
+/// drawn over that plane where they are at the same depth (paint order).
+struct Plane {
+    range: std::ops::Range<usize>,
+    acc: Matrix3d,
+    bounds: Rect,
+    flags: u8,
+}
+
+/// The planes of the 3D group pushed at `push` (popped at `end`): its pieces and those extending
+/// its context directly in it (no other group between them), with theirs, accumulated after
+/// `parent`, in paint order.
+fn gather_planes(
+    list: &DisplayList,
+    push: usize,
+    end: usize,
+    parent: Option<&Matrix3d>,
+    out: &mut Vec<Plane>,
+) {
+    let Item::PushTransform3d {
+        matrix,
+        bounds,
+        flags,
+    } = list.items[push]
+    else {
+        return;
+    };
+    let acc = parent.map_or(matrix, |p| matrix.then(p));
+    let piece = |range: std::ops::Range<usize>, out: &mut Vec<Plane>| {
+        if !range.is_empty() {
+            out.push(Plane {
+                range,
+                acc,
+                bounds,
+                flags,
+            });
+        }
+    };
+    let mut start = push + 1;
+    let mut j = push + 1;
+    while j < end {
+        // (a layer group is the compositor's: painted whole, nothing is open there)
+        if !is_group_push(&list.items[j]) || matches!(list.items[j], Item::PushLayer { .. }) {
+            j += 1;
+            continue;
+        }
+        let e = group_end(list, j, end);
+        if let Item::PushTransform3d { flags, .. } = list.items[j] {
+            if flags & plane_flags::PRESERVE != 0 {
+                piece(start..j, out);
+                gather_planes(list, j, e, Some(&acc), out);
+                start = e + 1;
+            }
+        }
+        j = e + 1;
+    }
+    piece(start..end, out);
+}
+
+fn is_group_push(item: &Item) -> bool {
+    matches!(
+        item,
+        Item::PushClipRect { .. }
+            | Item::PushClipRoundedRect { .. }
+            | Item::PushClipPath { .. }
+            | Item::PushTransform { .. }
+            | Item::PushOpacity { .. }
+            | Item::PushLayer { .. }
+            | Item::PushPlus
+            | Item::PushFilter { .. }
+            | Item::PushTransform3d { .. }
+            | Item::PushMask { .. }
+    )
+}
+
 fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
     let mut depth = 0usize;
     for (i, item) in list.items[push..end].iter().enumerate() {
@@ -3597,6 +3963,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PushLayer { .. }
             | Item::PushPlus
             | Item::PushFilter { .. }
+            | Item::PushTransform3d { .. }
             | Item::PushMask { .. } => depth += 1,
             Item::PopClip
             | Item::PopTransform
@@ -3604,6 +3971,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PopLayer
             | Item::PopPlus
             | Item::PopFilter
+            | Item::PopTransform3d
             | Item::PopMask => {
                 depth -= 1;
                 if depth == 0 {

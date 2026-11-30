@@ -37,7 +37,7 @@
 use snowlark_dom::NodeId;
 use snowlark_paint::{
     Border, BoxShadow, Color, DisplayListBuilder, Extend, GradientStop, ImageRendering, LayerKind,
-    Matrix, PathEl, Point, Radii, Rect, Sides, Size, StickyConstraint, TextEngine,
+    Matrix, Matrix3d, PathEl, Point, Radii, Rect, Sides, Size, StickyConstraint, TextEngine,
 };
 
 use crate::clip::ClipGeometry;
@@ -88,6 +88,15 @@ pub(crate) trait Sink<S: Style> {
     fn pop_clip(&mut self);
     fn push_transform(&mut self, m: Matrix);
     fn pop_transform(&mut self);
+    /// A plane of a 3D rendering context through the 4x4 matrix `m` (`snowlark_paint`'s
+    /// `Item::PushTransform3d`: its content within `bounds`, `flags` its `plane_flags`), ended by
+    /// [`Sink::pop_transform_3d`]. A sink without 3D takes the matrix flattened.
+    fn push_transform_3d(&mut self, m: snowlark_paint::Matrix3d, _bounds: Rect, _flags: u8) {
+        self.push_transform(m.flattened());
+    }
+    fn pop_transform_3d(&mut self) {
+        self.pop_transform();
+    }
     fn push_opacity(&mut self, opacity: f32, bounds: Rect);
     fn pop_opacity(&mut self);
     /// Puts what follows, up to [`Sink::pop_filter`], through `ops` (Filter Effects 1 §10); the
@@ -618,10 +627,14 @@ pub(crate) struct Painter<'k, K> {
     pub in_layer: bool,
     /// Painting the content of a layer attached to the viewport ([`LayerKind::Fixed`]).
     pub in_fixed: bool,
-    /// Painting the content of a `transform-style: preserve-3d` stacking context: what is in it is
-    /// in a 3D rendering context, whose accumulated matrices are not computed, so its backface
-    /// visibility is not decided (everything shows).
-    pub in_3d: bool,
+    /// Painting the content of a stacking context whose used `transform-style` is `preserve-3d`:
+    /// its element. The element's children that are transformed participate in its 3D rendering
+    /// context (CSS Transforms 2 §4.1.2), as planes extending it; its other descendants do not.
+    pub in_3d: Option<NodeId>,
+    /// Painting the content of a box with `perspective`: its element and its perspective matrix
+    /// (§4.1.1) in the painted coordinates, for the element's children (§4.1.4: not its other
+    /// descendants, whatever their containing block).
+    pub perspective: Option<(NodeId, snowlark_paint::Matrix3d)>,
     /// Painting the content of a sticky layer that is outside every group: `groups` when it was
     /// pushed (a fixed box in it, with no group opened since, is a fixed layer of its own).
     pub sticky_base: Option<u32>,
@@ -1054,9 +1067,33 @@ impl<K> Painter<'_, K> {
             return;
         };
         let s = &b.style;
-        // (an element that shows its hidden back face renders nothing and takes no hit; one in or
-        // establishing a 3D rendering context is not judged by its own matrix alone)
-        if s.backface_hidden() && !self.in_3d && !s.preserve_3d() {
+        // 3D (CSS Transforms 2 §4.1): a box that participates in a 3D rendering context (its
+        // parent element's used `transform-style` is `preserve-3d`), establishes one, or is
+        // transformed under its parent's perspective or by a matrix that projects is a plane, its
+        // matrix 4x4. Both follow the element tree, not the containing blocks (§4.1.4).
+        let child_of = |owner: Option<NodeId>| owner.is_some() && owner == b.parent_node;
+        let in_context = child_of(self.in_3d);
+        let outer_perspective = self.perspective;
+        let takes_perspective = s.has_transform() || s.preserve_3d();
+        let perspective = outer_perspective
+            .filter(|&(owner, _)| takes_perspective && child_of(Some(owner)))
+            .map(|(_, p)| p);
+        let own_3d = b.used_transform_3d(f.size);
+        // (the element's transform about its border box's place, then its parent's perspective:
+        // §4.1.3 and §4.1.1; one that stays affine is drawn as a 2D transform, snapped as one)
+        let mut matrix_3d = Matrix3d::translation(-at.x, -at.y, 0.0)
+            .then(&own_3d)
+            .then(&Matrix3d::translation(at.x, at.y, 0.0));
+        if let Some(p) = perspective {
+            matrix_3d = matrix_3d.then(&p);
+        }
+        // (every element in a 3D rendering context is a plane of it, transformed or not: it is
+        // ordered by its depth among the others and its back face is its own, §4.1.2 and §10)
+        let plane_3d =
+            s.preserve_3d() || in_context || (s.has_transform() && matrix_3d.to_2d().is_none());
+        // (an element that shows its hidden back face renders nothing and takes no hit; a plane's
+        // is decided by its accumulated matrix where it is drawn)
+        if s.backface_hidden() && !plane_3d {
             return;
         }
         // A direct compositing reason (Blink's `CompositingReasonFinder::DirectReasonsForPaintProperties`:
@@ -1090,9 +1127,15 @@ impl<K> Painter<'_, K> {
         let filter_animated = animations
             .iter()
             .any(|a| a.property() == snowlark_paint::layer_animation::Property::Filter);
-        let transform = b
-            .used_transform(f.size)
-            .or(animated.then_some(Matrix::IDENTITY));
+        // (a compositor runs a box's animations on a 2D transform group: an animated box is drawn
+        // flattened, as it was before 3D planes)
+        let plane_3d = plane_3d && !animated;
+        let transform = if plane_3d {
+            None
+        } else {
+            b.used_transform(f.size)
+                .or(animated.then_some(Matrix::IDENTITY))
+        };
         if let Some(m) = transform {
             let full = Matrix::translation(-at.x, -at.y)
                 .then(&m)
@@ -1100,6 +1143,40 @@ impl<K> Painter<'_, K> {
             self.sink.push_transform(full);
             self.groups += 1;
         }
+        if plane_3d {
+            use snowlark_paint::plane_flags;
+            // (the accumulation through its context is the drawing's)
+            let m = matrix_3d;
+            let mut bounds = f.paint_bounds.translate(at.x, at.y);
+            if adopts_within(adopted, b) {
+                for d in adopted
+                    .range(b.order..=b.subtree_end.max(b.order))
+                    .flat_map(|(_, v)| v)
+                {
+                    bounds = bounds.union(&d.f.paint_bounds.translate(d.at.x, d.at.y));
+                }
+            }
+            let mut flags = 0;
+            if in_context {
+                flags |= plane_flags::PRESERVE;
+            }
+            if s.backface_visibility_hidden() {
+                flags |= plane_flags::BACKFACE_HIDDEN;
+            }
+            self.sink.push_transform_3d(m, bounds, flags);
+            self.groups += 1;
+        }
+        // (its children see its own perspective, in the painted coordinates; a generated or
+        // anonymous box has no element children)
+        self.perspective = match (s.perspective_matrix(f.size), b.node) {
+            (Some(p), Some(node)) => Some((
+                node,
+                snowlark_paint::Matrix3d::translation(-at.x, -at.y, 0.0)
+                    .then(&p)
+                    .then(&snowlark_paint::Matrix3d::translation(at.x, at.y, 0.0)),
+            )),
+            _ => None,
+        };
         let opacity = s.opacity();
         // (a backdrop root groups what it paints, at full opacity if that is all: what its
         // descendants' backdrop filters read starts there, Filter Effects 2 §3.1)
@@ -1188,7 +1265,7 @@ impl<K> Painter<'_, K> {
             self.sink.push_filter(&filters, group_bounds());
             self.groups += 1;
         }
-        let was_3d = std::mem::replace(&mut self.in_3d, s.preserve_3d());
+        let was_3d = std::mem::replace(&mut self.in_3d, b.node.filter(|_| s.preserve_3d()));
         self.stacking_context(f, at, path, adopted, base_clip);
         self.in_3d = was_3d;
         if inner_filter {
@@ -1217,10 +1294,15 @@ impl<K> Painter<'_, K> {
             self.sink.pop_opacity();
             self.groups -= 1;
         }
+        if plane_3d {
+            self.sink.pop_transform_3d();
+            self.groups -= 1;
+        }
         if transform.is_some() {
             self.sink.pop_transform();
             self.groups -= 1;
         }
+        self.perspective = outer_perspective;
     }
 
     /// Collects the stacking context members under `f` (not descending into nested stacking
@@ -3270,6 +3352,16 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
         self.out.pop_transform();
     }
 
+    fn push_transform_3d(&mut self, m: snowlark_paint::Matrix3d, bounds: Rect, flags: u8) {
+        self.transforms += 1;
+        self.out.push_transform_3d(m, bounds, flags);
+    }
+
+    fn pop_transform_3d(&mut self) {
+        self.transforms -= 1;
+        self.out.pop_transform_3d();
+    }
+
     fn wants(&self, bounds: Rect) -> bool {
         // (closed intervals: an empty box's bounds still count where they are, as its shadow or
         // outline paints around it)
@@ -5235,18 +5327,19 @@ pub struct HitTestResult {
 /// contains the point is the answer: each is tested as it comes and only the latest hit is kept (no
 /// allocation per fragment).
 pub(crate) struct HitSink {
-    /// The transforms in effect, each with its inverse: `None` when it is not invertible (CSS
-    /// Transforms 1 §6: such an element and its content are not displayed, so nothing under it is
-    /// hit).
-    transforms: Vec<(Matrix, Option<Matrix>)>,
+    /// The transforms in effect: each the matrix from its coordinates to the page's (a plane's
+    /// flattened into the plane it is drawn in, unless it extends that plane's 3D rendering
+    /// context), how a page point maps into them, and for a 3D plane its matrix accumulated in
+    /// its 3D rendering context (CSS Transforms 2 §4.1.4; a 2D transform in a plane is not one).
+    transforms: Vec<(Matrix3d, ToLocal, Option<Matrix3d>)>,
     /// The clips in effect, each with its radii (CSS Backgrounds 3 §5.3: overflow clips follow the
-    /// padding box curve) and the inverse transform of the coordinates it was set in: a clip
-    /// applies in the space of the box that sets it (CSS Overflow 3 §3, CSS Transforms 1 §3), so
-    /// clips across a transform cannot be intersected as rectangles, and each is tested on its own.
-    clips: Vec<(Rect, Radii, Option<Matrix>)>,
+    /// padding box curve) and the mapping into the coordinates it was set in: a clip applies in
+    /// the space of the box that sets it (CSS Overflow 3 §3, CSS Transforms 1 §3), so clips across
+    /// a transform cannot be intersected as rectangles, and each is tested on its own.
+    clips: Vec<(Rect, Radii, ToLocal)>,
     /// The `clip-path` paths in effect (CSS Masking 1 §5: what they clip out takes no pointer
-    /// events), each with its fill rule and the inverse transform of its coordinates.
-    paths: Vec<(Vec<Vec<Point>>, bool, Option<Matrix>)>,
+    /// events), each with its fill rule and the mapping into its coordinates.
+    paths: Vec<(Vec<Vec<Point>>, bool, ToLocal)>,
     path: Vec<Option<NodeId>>,
     point: Point,
     best: Option<HitTestResult>,
@@ -5258,10 +5351,34 @@ pub(crate) struct HitSink {
     generated: bool,
 }
 
+/// How a page point maps into a hit sink's coordinates: by an inverse matrix (`None` when the
+/// transform is not invertible: CSS Transforms 1 §6, such an element and its content are not
+/// displayed, so nothing under it is hit), or onto a plane drawn in perspective (CSS Transforms 2
+/// §4.2), its point under the page point.
+#[derive(Clone, Copy)]
+enum ToLocal {
+    Affine(Option<Matrix>),
+    Plane(Matrix3d),
+}
+
+impl ToLocal {
+    /// The mapping into the coordinates `forward` maps to the page.
+    fn of(forward: &Matrix3d) -> ToLocal {
+        match forward.to_2d() {
+            Some(m) => ToLocal::Affine(m.inverse()),
+            None => ToLocal::Plane(*forward),
+        }
+    }
+}
+
 impl HitSink {
     pub fn new(point: Point) -> HitSink {
         HitSink {
-            transforms: vec![(Matrix::IDENTITY, Some(Matrix::IDENTITY))],
+            transforms: vec![(
+                Matrix3d::IDENTITY,
+                ToLocal::Affine(Some(Matrix::IDENTITY)),
+                None,
+            )],
             clips: Vec::new(),
             paths: Vec::new(),
             path: Vec::new(),
@@ -5292,7 +5409,7 @@ impl HitSink {
     /// transform that is not invertible. A coordinate within single precision error of the 1/64 px
     /// grid is put on it, so that a point an edge maps to in exact arithmetic (a scaled box's edge
     /// under the point that maps to it) is not moved off the edge by the matrices' rounding.
-    fn mapped(&self, inverse: Option<Matrix>) -> Option<Point> {
+    fn mapped(&self, to: ToLocal) -> Option<Point> {
         const NEAR: f32 = 1.0 / 4096.0;
         let snap = |v: f32| {
             let g = (v * 64.0).round() / 64.0;
@@ -5302,7 +5419,10 @@ impl HitSink {
                 v
             }
         };
-        let p = inverse?.apply(self.point);
+        let p = match to {
+            ToLocal::Affine(inverse) => inverse?.apply(self.point),
+            ToLocal::Plane(m) => m.unproject(self.point)?,
+        };
         Some(Point::new(snap(p.x), snap(p.y)))
     }
 
@@ -5466,8 +5586,8 @@ impl<S: Style> Sink<S> for HitSink {
     fn outline(&mut self, _f: &Fragment<S>, _b: &BoxFragment<S>, _at: Point) {}
 
     fn push_clip(&mut self, rect: Rect, radii: Radii) {
-        let inverse = self.transforms.last().unwrap().1;
-        self.clips.push((rect, radii, inverse));
+        let to = self.transforms.last().unwrap().1;
+        self.clips.push((rect, radii, to));
     }
 
     fn pop_clip(&mut self) {
@@ -5475,8 +5595,8 @@ impl<S: Style> Sink<S> for HitSink {
     }
 
     fn push_clip_path(&mut self, contours: &[Vec<Point>], even_odd: bool) {
-        let inverse = self.transforms.last().unwrap().1;
-        self.paths.push((contours.to_vec(), even_odd, inverse));
+        let to = self.transforms.last().unwrap().1;
+        self.paths.push((contours.to_vec(), even_odd, to));
     }
 
     fn pop_clip_path(&mut self) {
@@ -5484,11 +5604,39 @@ impl<S: Style> Sink<S> for HitSink {
     }
 
     fn push_transform(&mut self, m: Matrix) {
-        let t = m.then(&self.transforms.last().unwrap().0);
-        self.transforms.push((t, t.inverse()));
+        let t = Matrix3d::from_2d(&m).then(&self.transforms.last().unwrap().0);
+        self.transforms.push((t, ToLocal::of(&t), None));
     }
 
     fn pop_transform(&mut self) {
+        self.transforms.pop();
+    }
+
+    fn push_transform_3d(&mut self, m: Matrix3d, _bounds: Rect, flags: u8) {
+        use snowlark_paint::plane_flags;
+        let &(parent, _, parent_acc) = self.transforms.last().unwrap();
+        // (one extending its parent plane's context composes in 3D, its matrix accumulated in the
+        // context; any other starts a context, drawn flat in the plane it is in: its z dropped
+        // before that plane's matrix, §6)
+        let (t, acc) = match parent_acc {
+            Some(p) if flags & plane_flags::PRESERVE != 0 => (m.then(&parent), m.then(&p)),
+            Some(_) => {
+                let mut flatten = Matrix3d::IDENTITY;
+                flatten.m[10] = 0.0;
+                (m.then(&flatten).then(&parent), m)
+            }
+            None => (m.then(&parent), m),
+        };
+        // (a hidden back face takes no hit, §10)
+        let to = if flags & plane_flags::BACKFACE_HIDDEN != 0 && acc.is_back_face_visible() {
+            ToLocal::Affine(None)
+        } else {
+            ToLocal::of(&t)
+        };
+        self.transforms.push((t, to, Some(acc)));
+    }
+
+    fn pop_transform_3d(&mut self) {
         self.transforms.pop();
     }
 

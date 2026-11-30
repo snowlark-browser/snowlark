@@ -5,8 +5,10 @@
 //! CSS View Transitions Level 1 and 2, the same-document API at its minimum: `startViewTransition()`
 //! on a document or an element runs the update callback (in a task, as after the old state's
 //! capture) and settles the transition's promises from it, with no capture, pseudo-elements or
-//! animation: `ready` resolves when the callback's promise does, `finished` right after. What sites
-//! do around a transition (the DOM update, awaiting the promises) proceeds; nothing animates.
+//! animation: `ready` resolves when the callback's promise does, and `finished` when the animation
+//! phase ends, at the next rendering update (no animation is running then). What sites do around a
+//! transition (the DOM update, awaiting the promises, work in the frames between) proceeds; nothing
+//! animates.
 
 use snowlark_bindings::generated::{
     ViewTransitionImpl, ViewTransitionTypeSetImpl, ViewTransitionUpdateCallback,
@@ -30,6 +32,9 @@ pub struct TransitionData {
     pub scope: NodeId,
     /// `ready` was settled (resolved, or rejected by skipping).
     pub ready_settled: bool,
+    /// Its phase is "animating": `ready` resolved, `finished` waits for the rendering update that
+    /// handles its next frame (§7.11 "handle transition frame").
+    pub animating: bool,
 }
 
 impl Engine {
@@ -78,6 +83,7 @@ impl Engine {
             root,
             scope,
             ready_settled: false,
+            animating: false,
         })));
         // A transition already active in the scope is skipped.
         let previous = self.view_transitions.borrow_mut().insert(scope, transition);
@@ -140,11 +146,17 @@ impl Engine {
                     )
                 });
                 match r {
+                    Ok(_) if !settled => {
+                        done.resolve(cx, ());
+                        // "Activate view transition": the phase is "animating" and `ready`
+                        // resolves; `finished` waits for the animation phase to end, at a
+                        // rendering update (`perform_pending_transition_operations`).
+                        e.transition(transition, |t| t.animating = true);
+                        ready.resolve(cx, ());
+                        return;
+                    }
                     Ok(_) => {
                         done.resolve(cx, ());
-                        if !settled {
-                            ready.resolve(cx, ());
-                        }
                         finished.resolve(cx, ());
                     }
                     Err(reason) => {
@@ -167,15 +179,58 @@ impl Engine {
     /// "Skip the view transition": `ready` rejects with an AbortError (handled); the update
     /// callback still runs and settles the rest.
     fn skip_transition_with(&self, cx: &mut Cx, transition: Handle, message: &'static str) {
-        let (ready, settled) = self.transition(transition, |t| {
+        let (ready, settled, animating) = self.transition(transition, |t| {
             (
                 t.ready.clone(),
                 std::mem::replace(&mut t.ready_settled, true),
+                t.animating,
             )
         });
         if !settled {
             ready.reject(cx, exception(ExceptionName::AbortError, message));
             ready.mark_handled(cx);
+        }
+        // (skipped while animating: its update callback is done, so `finished` resolves now)
+        if animating {
+            self.clear_view_transition(cx, transition);
+        }
+    }
+
+    /// "Clear view transition" once its animation phase has ended (or it was skipped then): it is
+    /// no longer the active transition of its scope, and `finished` resolves.
+    fn clear_view_transition(&self, cx: &mut Cx, transition: Handle) {
+        let (finished, scope) = self.transition(transition, |t| {
+            t.animating = false;
+            (t.finished.clone(), t.scope)
+        });
+        {
+            let mut active = self.view_transitions.borrow_mut();
+            if active.get(&scope) == Some(&transition) {
+                active.remove(&scope);
+            }
+        }
+        finished.resolve(cx, ());
+    }
+
+    /// Whether a transition waits in its animation phase for a rendering update.
+    pub(crate) fn view_transition_frame_pending(&self) -> bool {
+        let active: Vec<Handle> = self.view_transitions.borrow().values().copied().collect();
+        active
+            .into_iter()
+            .any(|h| self.transition(h, |t| t.animating))
+    }
+
+    /// CSS View Transitions 1 "perform pending transition operations", in "update the rendering"
+    /// after the intersection observations: "handle transition frame" for each transition in its
+    /// animation phase. With no pseudo-elements, no animation of them is running, so the phase
+    /// ends at its first frame: the transition is cleared and `finished` resolves (after this
+    /// update's animation frame callbacks, which ran first).
+    pub(crate) fn perform_pending_transition_operations(&self, cx: &mut Cx) {
+        let active: Vec<Handle> = self.view_transitions.borrow().values().copied().collect();
+        for h in active {
+            if self.transition(h, |t| t.animating) {
+                self.clear_view_transition(cx, h);
+            }
         }
     }
 }

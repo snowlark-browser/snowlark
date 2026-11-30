@@ -29,8 +29,8 @@
 // The platform-free modules live in `snowlark-graphics`; they are re-exported under the same paths.
 // (`image`, `text` and `text_cache` are modules of this crate that re-export theirs.)
 pub use snowlark_graphics::{
-    animation, color_profile, display_list, filter, geom, layer_animation, scroll_curve,
-    svg_filter, ticks,
+    animation, color_profile, display_list, filter, geom, layer_animation, matrix3d, scroll_curve,
+    svg_filter, ticks, Matrix3d,
 };
 
 // Modules with a half per platform: Windows' in `<name>.rs`, Linux's in `linux/<name>.rs`, with

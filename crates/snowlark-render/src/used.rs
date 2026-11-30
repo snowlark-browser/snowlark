@@ -53,10 +53,11 @@ impl NodeUsedValues {
         }
     }
 
-    /// The used values of an SVG element, which has no CSS box.
-    pub fn boxless(values: ServoArc<ComputedValues>) -> Self {
+    /// The used values of an SVG element, which has no CSS box: `transform` and `transform-origin`
+    /// resolve against its `reference` box (CSS Transforms 1 §3).
+    pub fn boxless(values: ServoArc<ComputedValues>, reference: Rect) -> Self {
         let none = BoxRects {
-            border_box: Rect::ZERO,
+            border_box: reference,
             padding_box: Rect::ZERO,
             content_box: Rect::ZERO,
             inline: false,
@@ -186,7 +187,12 @@ impl UsedValues for NodeUsedValues {
     fn used_value(&self, property: LonghandId) -> Option<String> {
         use style::properties::longhands::box_sizing::computed_value::T as BoxSizing;
         use style::values::generics::font::GenericLineHeight;
-        if self.boxless && property != LonghandId::Transform {
+        if self.boxless
+            && !matches!(
+                property,
+                LonghandId::Transform | LonghandId::TransformOrigin
+            )
+        {
             return None;
         }
         let g = &self.geometry;
@@ -227,7 +233,7 @@ impl UsedValues for NodeUsedValues {
                 }
                 GenericLineHeight::Length(l) => l.0.px(),
             },
-            // (the reference box is the border box)
+            // (the reference box is the border box, an SVG element's from `transform-box`)
             LonghandId::Transform => {
                 return snowlark_style::computed::transform_matrix(
                     &self.values,
@@ -247,6 +253,19 @@ impl UsedValues for NodeUsedValues {
                 } else {
                     format!("{} {} {}", px(x), px(y), px(z))
                 });
+            }
+            // CSS Transforms 2 §perspective-origin: the resolved value is the used value, its
+            // percentages against the border box (the reference box: perspective applies to boxes
+            // only, so an SVG element has none).
+            // Its lengths are zoomed, as layout's are; the resolved value is in CSS pixels of the
+            // element's effective zoom (CSS Viewport §zoom: an explicitly inherited length keeps
+            // its value).
+            LonghandId::PerspectiveOrigin => {
+                let o = &self.values.get_box().perspective_origin;
+                let zoom = self.values.effective_zoom.value();
+                let x = o.horizontal.resolve(Length::new(g.border_box.width)).px() / zoom;
+                let y = o.vertical.resolve(Length::new(g.border_box.height)).px() / zoom;
+                return Some(format!("{} {}", px(x), px(y)));
             }
             _ => return None,
         };

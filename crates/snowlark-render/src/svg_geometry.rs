@@ -409,31 +409,7 @@ impl SvgQuery<'_> {
         if !s.has_transform() {
             return Matrix::IDENTITY;
         }
-        use crate::adapter::{svg_reference_box, SvgReferenceBox};
-        let kind = st
-            .data
-            .styles(n)
-            .map_or(SvgReferenceBox::View, svg_reference_box);
-        let options = BBoxOptions {
-            stroke: kind == SvgReferenceBox::Stroke,
-            ..BBoxOptions::default()
-        };
-        let reference = match kind {
-            SvgReferenceBox::View => None,
-            _ => self.bbox(n, options),
-        };
-        let reference = match reference {
-            Some(b) => snowlark_paint::Rect::new(
-                b.x0 as f32,
-                b.y0 as f32,
-                b.width() as f32,
-                b.height() as f32,
-            ),
-            None => {
-                let (width, height) = self.viewport_of(n).unwrap_or((0.0, 0.0));
-                snowlark_paint::Rect::new(0.0, 0.0, width, height)
-            }
-        };
+        let reference = self.reference_box(n);
         s.transform(reference).map_or(Matrix::IDENTITY, |m| {
             Matrix::new([
                 m.m11 as f64,
@@ -444,6 +420,39 @@ impl SvgQuery<'_> {
                 m.dy as f64,
             ])
         })
+    }
+
+    /// The reference box of an SVG element without a CSS box, in its user space (CSS Transforms 1 §3
+    /// `transform-box`): its object bounding box for `fill-box` and `content-box`, with the stroke for
+    /// `stroke-box` and `border-box`, else the nearest SVG viewport (`view-box`), whose origin is the
+    /// user space's.
+    pub fn reference_box(&self, n: NodeId) -> snowlark_paint::Rect {
+        use crate::adapter::{svg_reference_box, SvgReferenceBox};
+        let kind = self
+            .style
+            .as_ref()
+            .and_then(|st| st.data.styles(n))
+            .map_or(SvgReferenceBox::View, svg_reference_box);
+        let options = BBoxOptions {
+            stroke: kind == SvgReferenceBox::Stroke,
+            ..BBoxOptions::default()
+        };
+        let reference = match kind {
+            SvgReferenceBox::View => None,
+            _ => self.bbox(n, options),
+        };
+        match reference {
+            Some(b) => snowlark_paint::Rect::new(
+                b.x0 as f32,
+                b.y0 as f32,
+                b.width() as f32,
+                b.height() as f32,
+            ),
+            None => {
+                let (width, height) = self.viewport_of(n).unwrap_or((0.0, 0.0));
+                snowlark_paint::Rect::new(0.0, 0.0, width, height)
+            }
+        }
     }
 
     /// The transform list attribute `name`'s matrix.

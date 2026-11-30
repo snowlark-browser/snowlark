@@ -444,6 +444,36 @@ impl<S: Style> BoxTree<S> {
         }
     }
 
+    /// The element whose child the element of box `id` is (its originating element, for a
+    /// generated box), as the DOM has it: through the anonymous boxes around it and the inline
+    /// boxes a block-level box was split out of, past its containing block when it is out of
+    /// flow. `None` for an anonymous box. CSS Transforms 2 applies `perspective` (§4.1.1) and
+    /// extends a 3D rendering context (§4.1.2) to an element's children only.
+    pub(crate) fn parent_element(&self, id: BoxId) -> Option<NodeId> {
+        let b = self.b(id);
+        if b.is_anonymous() {
+            return None;
+        }
+        if b.node.is_none() {
+            return b.pseudo_of;
+        }
+        // (a block-level box in an inline box is a sibling of the inline's pieces in the box tree)
+        if let Some(&inline) = self.split_inline_ancestors(id).first() {
+            return self.b(inline).node;
+        }
+        let mut cur = b.parent;
+        while let Some(p) = cur {
+            let pb = self.b(p);
+            // (the other boxes of the same element, a table's wrapper, and anonymous boxes)
+            if (pb.node == b.node && pb.pseudo.is_none()) || pb.is_anonymous() {
+                cur = pb.parent;
+                continue;
+            }
+            return pb.node.or(pb.pseudo_of);
+        }
+        None
+    }
+
     #[inline]
     pub(crate) fn b(&self, id: BoxId) -> &LayoutBox<S> {
         let b = self.boxes[id.index as usize].as_ref().expect("dead box id");

@@ -22,6 +22,7 @@ const CSS: &str = "<!DOCTYPE html><style>
     #t.radius { border-radius: 4px }
     #t.z { position: relative } #t.z.z2 { z-index: 3 }
     #t.opacity { opacity: 0.5 }
+    #t.vtn { view-transition-name: a }
     #t.tf { transform: rotate(10deg) } #t.tf.tf2 { transform: rotate(20deg) }
     #t.width { width: 120px }
     #t.margin { margin-left: 5px }
@@ -93,6 +94,9 @@ fn stacking_and_clipping_properties_are_repaint() {
     assert_eq!(own("", "radius"), StyleChange::Repaint);
     assert_eq!(own("z", "z z2"), StyleChange::Repaint);
     assert_eq!(own("", "opacity"), StyleChange::Repaint);
+    // (`view-transition-name` other than `none` is a grouping property: CSS Transforms 2 §7.1)
+    assert_eq!(own("", "vtn"), StyleChange::Repaint);
+    assert_eq!(own("vtn", ""), StyleChange::Repaint);
     // Between two transforms; gaining one makes the box the containing block of its positioned
     // descendants, which the boxes below find again.
     assert_eq!(own("tf", "tf tf2"), StyleChange::Repaint);

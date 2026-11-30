@@ -742,6 +742,7 @@ impl Engine {
         wanted(&top)
             || self.frame_renders.borrow().values().any(wanted)
             || self.fullscreen_events_pending()
+            || self.view_transition_frame_pending()
     }
 
     /// When an animated image in view next shows another frame (HTML §4.8.4.3; images out of view
@@ -861,6 +862,7 @@ impl Engine {
             (self.resize_pending(), "resize observers"),
             (self.event_timing_pending(), "event timing"),
             (self.animations_need_frame(), "script animations"),
+            (self.view_transition_frame_pending(), "view transitions"),
         ] {
             if on {
                 why.push(what.into());
@@ -1447,6 +1449,8 @@ impl Engine {
         self.focus_fixup(cx, &self.rendered_documents());
         // Intersection Observer: "run the update intersection observations steps".
         self.update_intersection_observations(cx);
+        // CSS View Transitions 1: "perform pending transition operations".
+        self.perform_pending_transition_operations(cx);
         // (the password manager: a login form that left the rendering after a sign-in by script)
         self.password_forms_after_layout();
         // CSS Font Loading "update the font loading status".

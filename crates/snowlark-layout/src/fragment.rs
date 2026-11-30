@@ -159,6 +159,9 @@ pub struct BoxFragment<S: Style> {
     pub pseudo: Option<PseudoElement>,
     /// The originating element of a generated `::before` or `::after` box.
     pub pseudo_of: Option<NodeId>,
+    /// The parent element of the generating element ([`crate::boxes::BoxTree::parent_element`]):
+    /// whose `perspective` and 3D rendering context it takes part in.
+    pub parent_node: Option<NodeId>,
     /// Used border widths (zero on the sliced sides of an inline box piece; collapsed-border halves
     /// for cells in the collapsing model).
     pub border: Sides,
@@ -214,6 +217,22 @@ impl<S: Style> BoxFragment<S> {
         }
         self.style
             .transform_in(reference, self.containing.get().as_ref())
+    }
+
+    /// [`BoxFragment::used_transform`] as a 4x4 matrix (CSS Transforms 2 §4.1.3: z included);
+    /// the identity without a transform.
+    pub fn used_transform_3d(&self, size: Size) -> snowlark_paint::Matrix3d {
+        if !self.style.has_transform() {
+            return snowlark_paint::Matrix3d::IDENTITY;
+        }
+        let mut reference = snowlark_paint::Rect::new(0.0, 0.0, size.width, size.height);
+        if self.style.transform_box_is_content() {
+            reference = reference.deflate(&self.border).deflate(&self.padding);
+        }
+        let containing = self.containing.get();
+        self.style
+            .transform_3d(reference, containing.as_ref())
+            .unwrap_or(snowlark_paint::Matrix3d::IDENTITY)
     }
 }
 

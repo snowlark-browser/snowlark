@@ -307,6 +307,7 @@ impl<S: Style> Refresh<'_, S> {
                     node: b.node,
                     pseudo: b.pseudo,
                     pseudo_of: b.pseudo_of,
+                    parent_node: b.parent_node,
                     border: b.border,
                     padding: b.padding,
                     scrollbar: b.scrollbar,

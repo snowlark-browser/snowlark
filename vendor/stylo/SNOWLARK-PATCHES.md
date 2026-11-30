@@ -718,6 +718,9 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
 114. **Intrinsic tracks in `repeat(auto-fill | auto-fit, ...)`** (css-grid-3 §3.1.1, `values/specified/grid.rs`
    `TrackRepeat::parse_with_repeat_type`): while `layout.css.display-grid-lanes.enabled` is on, an
    `<auto-repeat>` takes any `<track-size>`; the tracks outside it must still be fixed sizes.
+115. **`perspective` and `transform` are zoom-dependent** (`properties/data.py`): their computed lengths are
+   zoomed like the others, so an explicitly inherited value is zoomed again by the inheriting element's
+   effective zoom (CSS Viewport 1 §zoom) instead of keeping the parent's zoomed length.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

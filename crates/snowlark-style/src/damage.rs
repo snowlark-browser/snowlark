@@ -449,10 +449,12 @@ pub fn classify(old: &ComputedValues, new: &ComputedValues) -> Classification {
                 animation_range_end, animation_range_start, animation_timeline,
                 animation_timing_function, animation_composition, transition_behavior,
                 transition_delay, transition_duration, transition_property,
-                transition_timing_function, view_transition_class, view_transition_name)
+                transition_timing_function, view_transition_class)
         },
         |p, n| copy_fields!(p, n; user_select),
-        |_, _| {},
+        // (`view-transition-name` other than `none` is a grouping property, CSS Transforms 2 §7.1:
+        // it flattens a `preserve-3d` element, as `isolation` does)
+        |p, n| copy_fields!(p, n; view_transition_name),
     ));
     // Everything else is layout.
     if differs(old.get_column(), new.get_column())

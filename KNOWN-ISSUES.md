@@ -282,8 +282,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Wheel scrolling picks its box by geometry.** The box a wheel turn scrolls is the smallest scroll container
   under the pointer, not the nearest scrollable ancestor of the element hit there: a scroller with
   `pointer-events: none`, or one covered by another element, still scrolls. (ref 979)
-- **3D transforms are flattened.** `perspective`, `translateZ()` and `transform-style: preserve-3d` are drawn and
-  hit tested as 2D transforms. (ref 980)
+- **3D transforms.** Planes that intersect are not split (they are ordered by the depth of their centres); 3D
+  animations and client rects are flattened, and so is all 3D drawing on Linux. (ref 980)
 - **Hover after a layout change.** When content moves under a pointer that stays still, the new element's
   `mouseover` comes before its `:hover` style applies. (ref 981)
 

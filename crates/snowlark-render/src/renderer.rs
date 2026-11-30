@@ -5397,9 +5397,16 @@ impl Renderer {
         let dom = doc.dom.borrow();
         let values = doc.data.styles_arc(node)?;
         let Some(geometry) = doc.layout.box_rects(node) else {
-            // (an SVG element has no CSS box; its `transform` still resolves to a matrix)
+            // (an SVG element has no CSS box; its `transform` and `transform-origin` resolve
+            // against its reference box)
             let svg = dom.element(node).is_some_and(|e| e.name().ns == ns!(svg));
-            return svg.then(|| NodeUsedValues::boxless(values));
+            if !svg {
+                return None;
+            }
+            let reference = self
+                .svg_query()
+                .map_or(snowlark_paint::Rect::ZERO, |q| q.reference_box(node));
+            return Some(NodeUsedValues::boxless(values, reference));
         };
         let grid = doc.layout.grid_track_lists(node);
         Some(self.used_values_of(doc, &dom, values, geometry, dom.parent_element(node), grid))

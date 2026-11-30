@@ -878,6 +878,7 @@ impl Engine {
             || self.audio_pending()
             || self.canvas_frames_pending()
             || self.fullscreen_events_pending()
+            || self.view_transition_frame_pending()
     }
 
     /// The waker of this loop.

@@ -528,6 +528,8 @@ class Longhand(Property):
             "NonNegativeLengthPercentage",
             "NonNegativeLengthPercentageOrAuto",
             "NonNegativeLengthPercentageOrNormal",
+            # Snowlark patch: their lengths are zoomed (SNOWLARK-PATCHES.md 115).
+            "Perspective",
             "Position",
             "PositionOrAuto",
             "SimpleShadow",
@@ -540,6 +542,8 @@ class Longhand(Property):
             "TextDecorationLength",
             "TextDecorationInset",
             "TextIndent",
+            # Snowlark patch (SNOWLARK-PATCHES.md 115).
+            "Transform",
             "WordSpacing",
         }
 

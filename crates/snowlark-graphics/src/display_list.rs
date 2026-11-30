@@ -16,7 +16,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::filter::{ColorFilters, FilterOp, FilterRange};
 use crate::geom::{Color, Matrix, Point, Radii, Rect, Sides, Size};
+use crate::matrix3d::Matrix3d;
 use crate::svg_filter::SvgFilter;
+
+/// The flags of an [`Item::PushTransform3d`].
+pub mod plane_flags {
+    /// The group extends the enclosing 3D group's rendering context.
+    pub const PRESERVE: u8 = 1;
+    /// `backface-visibility: hidden`.
+    pub const BACKFACE_HIDDEN: u8 = 2;
+    pub const ALL: u8 = PRESERVE | BACKFACE_HIDDEN;
+}
 
 /// A font face registered with the `TextEngine` (`snowlark-paint`) that shaped the glyphs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -676,6 +686,22 @@ pub enum Item {
         matrix: Matrix,
     },
     PopTransform,
+    /// A plane of a 3D rendering context (CSS Transforms 2 §4.1.2): what follows, up to the matching
+    /// [`Item::PopTransform3d`], is painted flat in the pushed coordinates (within `bounds`, local
+    /// coordinates), then drawn through `matrix` (as [`Item::PushTransform`]'s, but 4x4: perspective
+    /// projects it, §4.2). Without [`plane_flags::PRESERVE`] the group starts a 3D rendering context:
+    /// its plane and the planes of the groups in it that extend it are drawn, ordered by depth, where
+    /// the group is. With it (directly inside another 3D group, no other group between them) the
+    /// group extends the enclosing group's context: its matrix applies after the enclosing group's
+    /// in 3D, and it is a plane of that context rather than part of the enclosing plane. With
+    /// [`plane_flags::BACKFACE_HIDDEN`] the plane is not drawn when its accumulated matrix shows its
+    /// back face (§10).
+    PushTransform3d {
+        matrix: Matrix3d,
+        bounds: Rect,
+        flags: u8,
+    },
+    PopTransform3d,
     /// Paints what follows, up to the matching pop, into a group composited with `opacity`. `bounds`
     /// (local coordinates) bound the group's content; it limits the intermediate surface.
     PushOpacity {
@@ -790,6 +816,8 @@ impl Item {
                 | Item::PopOpacity
                 | Item::PushFilter { .. }
                 | Item::PopFilter
+                | Item::PushTransform3d { .. }
+                | Item::PopTransform3d
                 | Item::PushLayer { .. }
                 | Item::PopLayer
                 | Item::PushMask { .. }
@@ -805,9 +833,9 @@ impl Item {
 impl Item {
     /// Whether the item's bounds ([`DisplayList::item_bounds`]) are an area it can paint: a
     /// drawing, or a filter group, whose result reaches past its content (a blur's or a shadow's
-    /// spread, Filter Effects 1 §5).
+    /// spread, Filter Effects 1 §5), or a 3D group, whose content is drawn projected.
     fn covers_area(&self) -> bool {
-        self.is_drawing() || matches!(self, Item::PushFilter { .. })
+        self.is_drawing() || matches!(self, Item::PushFilter { .. } | Item::PushTransform3d { .. })
     }
 }
 
@@ -819,6 +847,8 @@ enum Group {
     Opacity,
     /// A filter group ([`Item::PushFilter`]).
     Filter,
+    /// A 3D plane ([`Item::PushTransform3d`]).
+    Transform3d,
     Layer,
     /// A mask's items ([`Item::PushMask`] up to [`Item::MaskContent`]).
     Mask,
@@ -906,6 +936,7 @@ impl DisplayList {
         // (per clip and group pushed: whether it is one a transparent quad cannot show)
         let mut clips: Vec<bool> = Vec::new();
         let mut groups = 0u32;
+        let mut planes = 0u32;
         for (i, item) in self.items.iter().enumerate() {
             match item {
                 Item::PushClipRect { .. } => clips.push(false),
@@ -927,8 +958,11 @@ impl DisplayList {
                 Item::PopOpacity | Item::PopFilter | Item::PopMask | Item::PopPlus => {
                     groups = groups.saturating_sub(1)
                 }
+                Item::PushTransform3d { .. } => planes += 1,
+                Item::PopTransform3d => planes = planes.saturating_sub(1),
                 Item::Video { .. } | Item::ProtectedVideo { .. } => {
-                    let aligned = transforms.last().unwrap().is_axis_aligned();
+                    // (a plane is drawn projected: no quad over the tiles shows it)
+                    let aligned = transforms.last().unwrap().is_axis_aligned() && planes == 0;
                     let plain = groups == 0 && !clips.iter().any(|&c| c);
                     let transparent = matches!(
                         item,
@@ -1140,6 +1174,13 @@ impl DisplayList {
                     stack.push(Group::Clip)
                 }
                 Item::PushTransform { .. } => stack.push(Group::Transform),
+                Item::PushTransform3d { flags, .. } => {
+                    if flags & !plane_flags::ALL != 0 {
+                        return Err(ListError::BadValue(i));
+                    }
+                    stack.push(Group::Transform3d)
+                }
+                Item::PopTransform3d => pop(&mut stack, Group::Transform3d)?,
                 Item::PushFilter { filters, .. } => {
                     if !self.filter_ok(*filters) {
                         return Err(ListError::BadRange(i));
@@ -1392,9 +1433,80 @@ impl DisplayList {
         // (transform, clip in device space) per open group
         let mut transforms: Vec<Matrix> = vec![*base];
         let mut clips: Vec<Rect> = vec![Rect::infinite()];
-        for item in &self.items {
+        // (per open 3D group: its context root's index, the accumulated matrix from its plane to
+        // the device, the device clip at the root, its plane's projected bounds and how many
+        // groups were open around it; layer groups, which painting ignores, uncounted)
+        let mut planes: Vec<(usize, Matrix3d, Rect, Rect, usize)> = Vec::new();
+        let mut open = 0usize;
+        for (i, item) in self.items.iter().enumerate() {
             let m = *transforms.last().unwrap();
             let clip = *clips.last().unwrap();
+            match *item {
+                Item::PushTransform3d {
+                    matrix,
+                    bounds,
+                    flags,
+                } => {
+                    let project = |device: &Matrix3d, clip: &Rect| {
+                        device
+                            .project_rect(&bounds)
+                            .inflate(1.0, 1.0)
+                            .intersect(clip)
+                    };
+                    let (root, device, clip, shown) = match planes.last().copied() {
+                        // (extending its context: a plane of it, directly in its parent plane)
+                        Some((root, acc, clip, _, depth))
+                            if flags & plane_flags::PRESERVE != 0 && open == depth + 1 =>
+                        {
+                            let device = matrix.then(&acc);
+                            (root, device, clip, project(&device, &clip))
+                        }
+                        // (a context of its own drawn flat in a plane: within that plane's
+                        // projection, as all the plane's content)
+                        Some((_, acc, clip, shown, _)) => (i, acc, clip, shown),
+                        None => {
+                            let device = matrix.then(&Matrix3d::from_2d(&m));
+                            (i, device, clip, project(&device, &clip))
+                        }
+                    };
+                    out.push(shown);
+                    if root != i {
+                        // (a plane of the context shows where the context's group does)
+                        out[root] = out[root].union(&shown);
+                    }
+                    planes.push((root, device, clip, shown, open));
+                    open += 1;
+                    continue;
+                }
+                Item::PopTransform3d => {
+                    planes.pop();
+                    open = open.saturating_sub(1);
+                    out.push(Rect::ZERO);
+                    continue;
+                }
+                Item::PushClipRect { .. }
+                | Item::PushClipRoundedRect { .. }
+                | Item::PushClipPath { .. }
+                | Item::PushTransform { .. }
+                | Item::PushOpacity { .. }
+                | Item::PushFilter { .. }
+                | Item::PushMask { .. }
+                | Item::PushPlus => open += 1,
+                Item::PopClip
+                | Item::PopTransform
+                | Item::PopOpacity
+                | Item::PopFilter
+                | Item::PopMask
+                | Item::PopPlus => open = open.saturating_sub(1),
+                _ => {}
+            }
+            if let Some(&(.., shown, _)) = planes.last() {
+                // (in a plane, everything shows within the plane's projection)
+                if item.is_drawing() || matches!(item, Item::PushFilter { .. }) {
+                    out.push(shown);
+                    continue;
+                }
+            }
             let local = match item {
                 Item::FillRect { rect, .. }
                 | Item::FillRoundedRect { rect, .. }
@@ -1470,7 +1582,9 @@ impl DisplayList {
                 | Item::MaskLayer { .. }
                 | Item::MaskContent
                 | Item::PushPlus
-                | Item::PopPlus => None,
+                | Item::PopPlus
+                | Item::PushTransform3d { .. }
+                | Item::PopTransform3d => None,
             };
             out.push(match local {
                 // (one more pixel for antialiasing)
@@ -1498,6 +1612,7 @@ impl DisplayList {
                 | Item::PushLayer { .. }
                 | Item::PushPlus
                 | Item::PushFilter { .. }
+                | Item::PushTransform3d { .. }
                 | Item::PushMask { .. } => open.push((i, Rect::ZERO)),
                 Item::PopClip
                 | Item::PopTransform
@@ -1505,14 +1620,17 @@ impl DisplayList {
                 | Item::PopLayer
                 | Item::PopPlus
                 | Item::PopFilter
+                | Item::PopTransform3d
                 | Item::PopMask => {
                     let Some((at, content)) = open.pop() else {
                         continue;
                     };
                     let shown = match self.items[at] {
                         // (a filter's or a mask's push keeps its own bounds; what it can change
-                        // reaches its filter region)
-                        Item::PushFilter { .. } => content.union(&bounds[at]),
+                        // reaches its filter region; a 3D group's, its planes' projections)
+                        Item::PushFilter { .. } | Item::PushTransform3d { .. } => {
+                            content.union(&bounds[at])
+                        }
                         Item::PushMask { .. } => content,
                         _ => {
                             bounds[at] = content;
@@ -1780,7 +1898,8 @@ impl DisplayList {
             for item in inner {
                 match item {
                     Item::PushOpacity { opacity, .. } => open.push(Open::Opacity(*opacity <= 0.0)),
-                    Item::PushMask { .. } => open.push(Open::Mask),
+                    // (a plane is painted on its own, then projected: a backdrop root)
+                    Item::PushMask { .. } | Item::PushTransform3d { .. } => open.push(Open::Mask),
                     Item::PushClipRect { .. } => open.push(Open::Through),
                     // (a scale and a translation: no rotation of the backdrop's corners)
                     Item::PushTransform { matrix } if matrix.m12 == 0.0 && matrix.m21 == 0.0 => {
@@ -1798,6 +1917,7 @@ impl DisplayList {
                     | Item::PopFilter
                     | Item::PopLayer
                     | Item::PopMask
+                    | Item::PopTransform3d
                     | Item::PopPlus => {
                         open.pop();
                     }
@@ -1880,6 +2000,7 @@ impl DisplayList {
                     Item::PushTransform { .. } => Group::Transform,
                     Item::PushOpacity { .. } => Group::Opacity,
                     Item::PushFilter { .. } => Group::Filter,
+                    Item::PushTransform3d { .. } => Group::Transform3d,
                     Item::PushMask { .. } => Group::Mask,
                     _ => Group::Plus,
                 });
@@ -2090,7 +2211,12 @@ impl DisplayList {
                         .groups
                         .iter()
                         .filter(|&&g| {
-                            matches!(items[g], Item::PushOpacity { .. } | Item::PushMask { .. })
+                            matches!(
+                                items[g],
+                                Item::PushOpacity { .. }
+                                    | Item::PushMask { .. }
+                                    | Item::PushTransform3d { .. }
+                            )
                         })
                         .count();
                     if contexts.len() > 1
@@ -2112,6 +2238,10 @@ impl DisplayList {
                 Item::PushTransform { .. } => {
                     contexts.last_mut().unwrap().groups.push(i);
                     current.stack.push(Group::Transform);
+                }
+                Item::PushTransform3d { .. } => {
+                    contexts.last_mut().unwrap().groups.push(i);
+                    current.stack.push(Group::Transform3d);
                 }
                 Item::PushOpacity { .. } => {
                     contexts.last_mut().unwrap().groups.push(i);
@@ -2137,6 +2267,7 @@ impl DisplayList {
                 | Item::PopTransform
                 | Item::PopOpacity
                 | Item::PopFilter
+                | Item::PopTransform3d
                 | Item::PopMask
                 | Item::PopPlus => {
                     contexts.last_mut().unwrap().groups.pop();
@@ -2165,6 +2296,7 @@ impl DisplayList {
                 Item::PushOpacity { .. } => open.push("opacity"),
                 Item::PushFilter { .. } => open.push("filter"),
                 Item::PushMask { .. } => open.push("mask"),
+                Item::PushTransform3d { .. } => open.push("3D plane"),
                 Item::PushPlus => open.push("plus-lighter"),
                 Item::PushLayer { kind } => open.push(match kind {
                     LayerKind::Fixed => "fixed layer",
@@ -2178,6 +2310,7 @@ impl DisplayList {
                 | Item::PopFilter
                 | Item::PopMask
                 | Item::PopPlus
+                | Item::PopTransform3d
                 | Item::PopLayer => {
                     open.pop();
                 }
@@ -2286,6 +2419,7 @@ impl DisplayList {
                 | Item::PushFilter { .. }
                 | Item::PushLayer { .. }
                 | Item::PushMask { .. }
+                | Item::PushTransform3d { .. }
                 | Item::PushPlus => open.push((i, false)),
                 Item::PopClip
                 | Item::PopTransform
@@ -2293,6 +2427,7 @@ impl DisplayList {
                 | Item::PopFilter
                 | Item::PopLayer
                 | Item::PopMask
+                | Item::PopTransform3d
                 | Item::PopPlus => {
                     let Some((start, drew)) = open.pop() else {
                         return;
@@ -2782,6 +2917,7 @@ fn item_finite(item: &Item) -> bool {
                 && s.spread.is_finite()
         }
         Item::PushTransform { matrix } => matrix.is_finite(),
+        Item::PushTransform3d { matrix, bounds, .. } => matrix.is_finite() && rect_finite(bounds),
         Item::PushOpacity { opacity, bounds } => opacity.is_finite() && rect_finite(bounds),
         Item::PushFilter { bounds, .. } => rect_finite(bounds),
         Item::BackdropFilter { rect, radii, .. } => rect_finite(rect) && radii_finite(radii),
@@ -2801,6 +2937,7 @@ fn item_finite(item: &Item) -> bool {
         | Item::PopTransform
         | Item::PopOpacity
         | Item::PopFilter
+        | Item::PopTransform3d
         | Item::PopLayer
         | Item::MaskLayer { .. }
         | Item::MaskContent
@@ -2853,6 +2990,7 @@ impl DisplayListBuilder {
                 Group::Transform => Item::PopTransform,
                 Group::Opacity => Item::PopOpacity,
                 Group::Filter => Item::PopFilter,
+                Group::Transform3d => Item::PopTransform3d,
                 Group::Layer => Item::PopLayer,
                 Group::Mask | Group::MaskBody => Item::PopMask,
                 Group::Plus => Item::PopPlus,
@@ -3348,6 +3486,20 @@ impl DisplayListBuilder {
 
     pub fn pop_transform(&mut self) {
         self.pop(Group::Transform, Item::PopTransform);
+    }
+
+    /// Starts a 3D plane ([`Item::PushTransform3d`]); `flags` are [`plane_flags`].
+    pub fn push_transform_3d(&mut self, matrix: Matrix3d, bounds: Rect, flags: u8) {
+        self.stack.push(Group::Transform3d);
+        self.list.items.push(Item::PushTransform3d {
+            matrix,
+            bounds,
+            flags: flags & plane_flags::ALL,
+        });
+    }
+
+    pub fn pop_transform_3d(&mut self) {
+        self.pop(Group::Transform3d, Item::PopTransform3d);
     }
 
     pub fn push_opacity(&mut self, opacity: f32, bounds: Rect) {
@@ -3960,6 +4112,19 @@ impl Enc<'_> {
                 }
             }
             Item::PopTransform => self.u8(15),
+            Item::PushTransform3d {
+                matrix,
+                bounds,
+                flags,
+            } => {
+                self.u8(36);
+                for v in matrix.m {
+                    self.f32(v);
+                }
+                self.rect(bounds);
+                self.u8(*flags);
+            }
+            Item::PopTransform3d => self.u8(37),
             Item::PushOpacity { opacity, bounds } => {
                 self.u8(16);
                 self.f32(*opacity);
@@ -4766,6 +4931,24 @@ impl<'a> Dec<'a> {
                     luminance,
                 }
             }
+            36 => {
+                let mut matrix = Matrix3d::IDENTITY;
+                for v in &mut matrix.m {
+                    *v = self.f32()?;
+                }
+                let bounds = self.rect()?;
+                let p = self.pos;
+                let flags = self.u8()?;
+                if flags & !plane_flags::ALL != 0 {
+                    return Err(ListError::BadTag(p));
+                }
+                Item::PushTransform3d {
+                    matrix,
+                    bounds,
+                    flags,
+                }
+            }
+            37 => Item::PopTransform3d,
             _ => return Err(ListError::BadTag(at)),
         })
     }
@@ -5236,6 +5419,62 @@ mod tests {
         let mut bytes = Vec::new();
         list.encode(&mut bytes);
         assert_eq!(DisplayList::decode(&bytes), Ok(list));
+    }
+
+    /// A 3D plane round-trips; bad flags or a NaN in its matrix are refused; its bounds are its
+    /// content projected, a plane extending it included.
+    #[test]
+    fn a_3d_plane_round_trips_and_bounds_its_projection() {
+        let mut b = DisplayListBuilder::new();
+        let far = Matrix3d::translation(0.0, 0.0, -100.0).then(&Matrix3d::perspective(100.0));
+        b.push_transform_3d(far, Rect::new(0.0, 0.0, 100.0, 100.0), 0);
+        b.fill_rect(Rect::new(0.0, 0.0, 100.0, 100.0), Color::BLACK);
+        let near = Matrix3d::translation(0.0, 0.0, 150.0);
+        b.push_transform_3d(near, Rect::new(0.0, 0.0, 10.0, 10.0), plane_flags::PRESERVE);
+        b.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::WHITE);
+        let list = b.build();
+        assert_eq!(list.validate(), Ok(()));
+        let mut bytes = Vec::new();
+        list.encode(&mut bytes);
+        assert_eq!(DisplayList::decode(&bytes), Ok(list.clone()));
+        let mut bounds = Vec::new();
+        list.item_bounds(&Matrix::IDENTITY, &mut bounds);
+        // (half size at twice the distance; the inner plane, 50px in front of the viewer at the
+        // context's z, twice its size: 0..20, within the outer)
+        let near_eq = |a: Rect, b: Rect| {
+            [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height]
+                .iter()
+                .all(|d| d.abs() < 1e-3)
+        };
+        assert!(
+            near_eq(bounds[0], Rect::new(-1.0, -1.0, 52.0, 52.0)),
+            "{:?}",
+            bounds[0]
+        );
+        assert!(
+            near_eq(bounds[3], Rect::new(-1.0, -1.0, 22.0, 22.0)),
+            "{:?}",
+            bounds[3]
+        );
+        let mut bad = list.clone();
+        bad.items[0] = Item::PushTransform3d {
+            matrix: far,
+            bounds: Rect::ZERO,
+            flags: 4,
+        };
+        let mut bytes = Vec::new();
+        bad.encode(&mut bytes);
+        assert!(DisplayList::decode(&bytes).is_err());
+        let mut nan = far;
+        nan.m[3] = f32::NAN;
+        bad.items[0] = Item::PushTransform3d {
+            matrix: nan,
+            bounds: Rect::ZERO,
+            flags: 0,
+        };
+        let mut bytes = Vec::new();
+        bad.encode(&mut bytes);
+        assert_eq!(DisplayList::decode(&bytes), Err(ListError::BadValue(0)));
     }
 
     #[test]

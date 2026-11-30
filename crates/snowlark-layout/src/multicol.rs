@@ -2253,6 +2253,7 @@ fn piece<S: Style>(
             node: b.node,
             pseudo: b.pseudo,
             pseudo_of: b.pseudo_of,
+            parent_node: b.parent_node,
             border,
             padding,
             scrollbar: b.scrollbar,

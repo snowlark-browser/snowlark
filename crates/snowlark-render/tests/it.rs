@@ -16,6 +16,7 @@ mod render;
 mod shared_dom;
 mod style_image_requests;
 mod svg_paint;
+mod transforms;
 
 /// `autotests = false` means a file in `tests/` that is not a module above would never run.
 #[test]

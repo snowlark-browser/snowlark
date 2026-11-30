@@ -137,6 +137,7 @@ fn map_fragment_inner<S: Style>(f: &Fragment<S>, m: Flip, view: Flip, line: bool
                 node: b.node,
                 pseudo: b.pseudo,
                 pseudo_of: b.pseudo_of,
+                parent_node: b.parent_node,
                 border: m.sides(b.border),
                 padding: m.sides(b.padding),
                 scrollbar: m.sides(b.scrollbar),

@@ -944,6 +944,7 @@ pub(crate) fn box_fragment<S: Style>(
             node: b.node,
             pseudo: b.pseudo,
             pseudo_of: b.pseudo_of,
+            parent_node: cx.tree.parent_element(id),
             border,
             padding,
             scrollbar: Sides::default(),

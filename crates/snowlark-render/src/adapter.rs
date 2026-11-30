@@ -705,13 +705,35 @@ pub(crate) fn has_css_transform(values: &ComputedValues) -> bool {
 }
 
 /// The 2D transformation matrix of `values` about `transform-origin` in the `reference` box (CSS
-/// Transforms 2 §4), `None` without a transform.
+/// Transforms 2 §4), `None` without a transform: [`css_transform_3d`] flattened (§6: z dropped).
 pub(crate) fn css_transform(
     values: &ComputedValues,
     reference: Rect,
     containing: Option<&ls::ContainingBoxes>,
     motion_path: Option<&str>,
 ) -> Option<Matrix> {
+    css_transform_3d(values, reference, containing, motion_path).map(|m| m.flattened())
+}
+
+/// A row-vector 4x4 matrix from stylo's (euclid's `Transform3D` is in that convention too).
+fn matrix_3d(t: &euclid::default::Transform3D<f32>) -> snowlark_paint::Matrix3d {
+    snowlark_paint::Matrix3d {
+        m: [
+            t.m11, t.m12, t.m13, t.m14, t.m21, t.m22, t.m23, t.m24, t.m31, t.m32, t.m33, t.m34,
+            t.m41, t.m42, t.m43, t.m44,
+        ],
+    }
+}
+
+/// The transformation matrix of `values` about `transform-origin` (its depth included) in the
+/// `reference` box (CSS Transforms 2 §4.1.3), as a 4x4 matrix, `None` without a transform.
+pub(crate) fn css_transform_3d(
+    values: &ComputedValues,
+    reference: Rect,
+    containing: Option<&ls::ContainingBoxes>,
+    motion_path: Option<&str>,
+) -> Option<snowlark_paint::Matrix3d> {
+    use snowlark_paint::Matrix3d;
     if !has_css_transform(values) {
         return None;
     }
@@ -721,24 +743,115 @@ pub(crate) fn css_transform(
         euclid::default::Size2D::new(Length::new(reference.width), Length::new(reference.height)),
     );
     let origin = transform_origin(values, reference);
-    let (ox, oy) = (origin.x, origin.y);
+    let (ox, oy, oz) = (origin.x, origin.y, b.transform_origin.depth.px());
     // CSS Transforms 2 §4: the matrix is translate × rotate × scale × offset × transform about the
     // origin, so a point goes through `transform` first and `translate` last; with row vectors the
     // matrix applied first comes first in `then`.
-    let mut m = Matrix::IDENTITY;
+    let mut m = Matrix3d::IDENTITY;
     if let Ok((t, _)) = b.transform.to_transform_3d_matrix(Some(&basis)) {
-        m = Matrix::new(t.m11, t.m12, t.m21, t.m22, t.m41, t.m42);
+        m = matrix_3d(&t);
     }
     if let Some(offset) =
         crate::motion::offset_matrix(values, reference, origin, containing, motion_path)
     {
-        m = m.then(&offset);
+        m = m.then(&Matrix3d::from_2d(&offset));
     }
-    m = m.then(&individual_transforms(values, reference));
-    let full = Matrix::translation(-ox, -oy)
+    m = m.then(&individual_transforms_3d(values, &basis));
+    let full = Matrix3d::translation(-ox, -oy, -oz)
         .then(&m)
-        .then(&Matrix::translation(ox, oy));
+        .then(&Matrix3d::translation(ox, oy, oz));
     full.is_finite().then_some(full)
+}
+
+/// `scale`, then `rotate`, then `translate` as a 4x4 matrix (CSS Transforms 2 §4): the transform
+/// list `translate() rotate3d() scale3d()` of their values, through stylo's own matrices.
+fn individual_transforms_3d(
+    values: &ComputedValues,
+    basis: &euclid::default::Rect<Length>,
+) -> snowlark_paint::Matrix3d {
+    use style::values::computed::transform::TransformOperation as Op;
+    use style::values::generics::transform::{GenericRotate, GenericScale, GenericTranslate};
+    let b = values.get_box();
+    let mut ops = Vec::new();
+    if let GenericTranslate::Translate(x, y, z) = &b.translate {
+        ops.push(Op::Translate3D(x.clone(), y.clone(), *z));
+    }
+    match &b.rotate {
+        GenericRotate::None => {}
+        GenericRotate::Rotate(a) => ops.push(Op::Rotate(*a)),
+        GenericRotate::Rotate3D(x, y, z, a) => ops.push(Op::Rotate3D(*x, *y, *z, *a)),
+    }
+    if let GenericScale::Scale(x, y, z) = &b.scale {
+        ops.push(Op::Scale3D(*x, *y, *z));
+    }
+    if ops.is_empty() {
+        return snowlark_paint::Matrix3d::IDENTITY;
+    }
+    let list = style::values::generics::transform::GenericTransform(ops.into());
+    list.to_transform_3d_matrix(Some(basis))
+        .map_or(snowlark_paint::Matrix3d::IDENTITY, |(t, _)| matrix_3d(&t))
+}
+
+/// The perspective matrix `values`' `perspective` gives the element's children (CSS Transforms 2
+/// §4.1.1): `perspective()` of the length about `perspective-origin` in the border box of `size`,
+/// in the element's local coordinates. `None` for `perspective: none`.
+pub(crate) fn perspective_matrix(
+    values: &ComputedValues,
+    size: snowlark_paint::Size,
+) -> Option<snowlark_paint::Matrix3d> {
+    use snowlark_paint::Matrix3d;
+    use style::values::generics::box_::GenericPerspective;
+    let b = values.get_box();
+    let d = match b.perspective {
+        GenericPerspective::Length(l) => l.px(),
+        GenericPerspective::None => return None,
+    };
+    let o = &b.perspective_origin;
+    let x = o.horizontal.resolve(Length::new(size.width)).px();
+    let y = o.vertical.resolve(Length::new(size.height)).px();
+    let m = Matrix3d::translation(-x, -y, 0.0)
+        .then(&Matrix3d::perspective(d))
+        .then(&Matrix3d::translation(x, y, 0.0));
+    m.is_finite().then_some(m)
+}
+
+/// The used value of `transform-style` is `preserve-3d` (CSS Transforms 2 §7): specified so, on a
+/// transformable element (a box: the caller's), with no grouping property (§7.1) making it flat.
+pub(crate) fn preserves_3d(values: &ComputedValues) -> bool {
+    use style::computed_values::isolation::T as Isolation;
+    use style::computed_values::mix_blend_mode::T as MixBlendMode;
+    use style::values::computed::{Overflow, TransformStyle};
+    let b = values.get_box();
+    if b.transform_style != TransformStyle::Preserve3d {
+        return false;
+    }
+    let shown = |o: Overflow| matches!(o, Overflow::Visible | Overflow::Clip);
+    let effects = values.get_effects();
+    let svg = values.get_svg();
+    let grouped = !shown(b.overflow_x)
+        || !shown(b.overflow_y)
+        || effects.opacity < 1.0
+        || !effects.filter.0.is_empty()
+        || !matches!(effects.clip, style::values::generics::ClipRectOrAuto::Auto)
+        || !matches!(
+            svg.clip_path,
+            style::values::generics::basic_shape::GenericClipPath::None
+        )
+        || b.isolation == Isolation::Isolate
+        || svg
+            .mask_image
+            .0
+            .iter()
+            .any(|i| !matches!(i, style::values::generics::image::GenericImage::None))
+        || effects.mix_blend_mode != MixBlendMode::Normal
+        // (CSS View Transitions 1 §view-transition-name: a value other than `none` is one)
+        || {
+            use style::values::generics::position::IsTreeScoped;
+            values.get_ui().view_transition_name.value.is_tree_scoped()
+        };
+    // (paint containment, the last grouping property, is the caller's: `RenderStyle`'s
+    // `paint_containment` knows `content-visibility` too)
+    !grouped
 }
 
 /// CSS Transforms 2 §11: `backface-visibility: hidden` and the element's 3D transformation matrix
@@ -3597,7 +3710,34 @@ impl ls::Style for RenderStyle {
     }
 
     fn preserve_3d(&self) -> bool {
-        self.values.get_box().transform_style == style::values::computed::TransformStyle::Preserve3d
+        preserves_3d(&self.values) && !self.paint_containment()
+    }
+
+    fn backface_visibility_hidden(&self) -> bool {
+        self.values.get_box().backface_visibility
+            == style::values::computed::BackfaceVisibility::Hidden
+    }
+
+    fn perspective_matrix(&self, size: snowlark_paint::Size) -> Option<snowlark_paint::Matrix3d> {
+        perspective_matrix(&self.values, size)
+    }
+
+    fn transform_3d(
+        &self,
+        reference: Rect,
+        containing: Option<&ls::ContainingBoxes>,
+    ) -> Option<snowlark_paint::Matrix3d> {
+        // (a writing mode's flipped view of the box is 2D: through the 2D path)
+        if !self.view().is_identity() {
+            return self
+                .transform_in(reference, containing)
+                .map(|m| snowlark_paint::Matrix3d::from_2d(&m));
+        }
+        let path = crate::motion::url_fragment(&self.values).and_then(|id| {
+            let paths = self.env.motion_paths.read().ok()?;
+            paths.get(&id).cloned()
+        });
+        css_transform_3d(&self.values, reference, containing, path.as_deref())
     }
 
     fn phys_transform(&self, reference: Rect) -> Option<Matrix> {
@@ -3663,6 +3803,13 @@ impl ls::Style for RenderStyle {
                 .0
                 .iter()
                 .any(|i| !matches!(i, c::Image::None))
+            // (CSS Transforms 2 §6 and §7: `perspective` and `transform-style: preserve-3d` on a
+            // transformable element: not a non-replaced inline box)
+            || (b.display != style::values::computed::Display::Inline
+                && (!matches!(
+                    b.perspective,
+                    style::values::generics::box_::GenericPerspective::None
+                ) || b.transform_style == style::values::computed::TransformStyle::Preserve3d))
             || b.will_change.bits.intersects(
                 WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
                     | WillChangeBits::TRANSFORM

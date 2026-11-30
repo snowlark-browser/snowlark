@@ -691,6 +691,15 @@ impl<'a> Painter<'a> {
                     .and_then(|_| Snap::of(&self.transform));
                 canvas.concat(&matrix(&m));
             }
+            // (3D planes are drawn flattened here: their 2D part, nested in paint order)
+            Item::PushTransform3d { matrix: m3, .. } => {
+                let m = m3.flattened();
+                let count = canvas.save();
+                self.push(count, OpenKind::Plain);
+                self.transform = m.then(&self.transform);
+                self.snap = None;
+                canvas.concat(&matrix(&m));
+            }
             Item::PushOpacity { opacity, bounds } => {
                 let count = if opacity >= 1.0 {
                     canvas.save()
@@ -727,6 +736,7 @@ impl<'a> Painter<'a> {
             Item::PushFilter { .. } | Item::PopFilter => {}
             Item::PopClip
             | Item::PopTransform
+            | Item::PopTransform3d
             | Item::PopOpacity
             | Item::PopMask
             | Item::PopPlus => {
@@ -1237,9 +1247,11 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PushLayer { .. }
             | Item::PushPlus
             | Item::PushFilter { .. }
+            | Item::PushTransform3d { .. }
             | Item::PushMask { .. } => depth += 1,
             Item::PopClip
             | Item::PopTransform
+            | Item::PopTransform3d
             | Item::PopOpacity
             | Item::PopLayer
             | Item::PopPlus

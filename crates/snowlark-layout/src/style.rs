@@ -2881,10 +2881,31 @@ pub trait Style: Clone {
     fn backface_hidden(&self) -> bool {
         false
     }
-    /// `transform-style: preserve-3d`: the element's children are in a 3D rendering context, where
-    /// backface visibility follows the accumulated matrix (CSS Transforms 2 §6).
+    /// The used `transform-style` is `preserve-3d` (CSS Transforms 2 §7: `flat` when a grouping
+    /// property is present): the element's children are in a 3D rendering context, where backface
+    /// visibility follows the accumulated matrix (§4.1.2).
     fn preserve_3d(&self) -> bool {
         false
+    }
+    /// `backface-visibility: hidden` (CSS Transforms 2 §10), whatever the matrix.
+    fn backface_visibility_hidden(&self) -> bool {
+        false
+    }
+    /// The perspective matrix the element's `perspective` gives its children (CSS Transforms 2
+    /// §4.1.1: about `perspective-origin` against the border box of `size`), in its local
+    /// coordinates; `None` for `perspective: none`.
+    fn perspective_matrix(&self, _size: snowlark_paint::Size) -> Option<snowlark_paint::Matrix3d> {
+        None
+    }
+    /// [`Style::transform_in`] as a 4x4 matrix (CSS Transforms 2 §4.1.3: z, perspective
+    /// functions and 3D rotations kept), `None` when there is no transform.
+    fn transform_3d(
+        &self,
+        reference: Rect,
+        containing: Option<&ContainingBoxes>,
+    ) -> Option<snowlark_paint::Matrix3d> {
+        self.transform_in(reference, containing)
+            .map(|m| snowlark_paint::Matrix3d::from_2d(&m))
     }
     /// The transform as a 2D matrix in the box's local coordinates (origin at the border box's top-left),
     /// with `transform-origin` applied, for a reference box (the border box) `reference`. `None` when

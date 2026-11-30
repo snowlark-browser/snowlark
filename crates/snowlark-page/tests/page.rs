@@ -1601,6 +1601,48 @@ fn document_all_is_an_undetectable_callable_collection() {
 }
 
 #[test]
+fn a_view_transition_finishes_after_its_animation_phase() {
+    // CSS View Transitions 1: `ready` resolves as the transition becomes active; `finished` only
+    // when its animation phase ends, at a rendering update ("handle transition frame"), after that
+    // update's animation frame callbacks.
+    let mut page = page_with(
+        r#"<!doctype html><script>
+        var log = [];
+        const t = document.startViewTransition(() => log.push('update'));
+        t.ready.then(() => {
+            log.push('ready');
+            requestAnimationFrame(() => log.push('raf'));
+        });
+        t.finished.then(() => log.push('finished'));
+        </script>"#,
+    );
+    page.run_until_settled(Duration::from_secs(60));
+    assert_eq!(
+        eval(&mut page, "log.join(' ')"),
+        "update ready raf finished"
+    );
+}
+
+#[test]
+fn a_view_transition_in_its_animation_phase_keeps_the_page_rendering() {
+    // CSS View Transitions 1: a transition whose phase is "animating" is handled at each rendering
+    // update ("perform pending transition operations"), so the page is not idle while it waits,
+    // even when nothing else asks for a frame.
+    let mut page = page_with(
+        r#"<!doctype html><script>
+        var log = [];
+        onload = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+            const t = document.startViewTransition(() => log.push('update'));
+            t.ready.then(() => log.push('ready'));
+            t.finished.then(() => log.push('finished'));
+        }));
+        </script>"#,
+    );
+    page.run_until_settled(Duration::from_secs(60));
+    assert_eq!(eval(&mut page, "log.join(' ')"), "update ready finished");
+}
+
+#[test]
 fn idle_callbacks_run_in_idle_periods_between_frames_and_timers() {
     // requestIdleCallback §5: an idle period starts whenever the event loop has no task and no
     // rendering opportunity due, also on a page that animates every frame and runs timers.
