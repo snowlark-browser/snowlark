@@ -10,9 +10,10 @@
 //! have arrived) with `FontFace`.
 
 use snowlark_bindings::generated::{
-    self as g, CSSFontFaceDescriptorsImpl, CSSImpl, CSSStyleDeclarationImpl,
-    CSSStylePropertiesImpl, ElementCSSInlineStyleImpl, EventListener, FontFaceLoadStatus,
-    FontFaceSetLoadEventImpl, FontFaceSourceImpl, MediaQueryListEventImpl, MediaQueryListImpl,
+    self as g, CSSFontFaceDescriptorsImpl, CSSImpl, CSSPositionTryDescriptorsImpl,
+    CSSStyleDeclarationImpl, CSSStylePropertiesImpl, ElementCSSInlineStyleImpl, EventListener,
+    FontFaceLoadStatus, FontFaceSetLoadEventImpl, FontFaceSourceImpl, MediaQueryListEventImpl,
+    MediaQueryListImpl,
 };
 use snowlark_bindings::rt::{self, Cx, DomStr, ExceptionName, Handle, JsPromise, JsValue};
 use snowlark_bindings::InterfaceId;
@@ -52,6 +53,9 @@ pub enum Decl {
     /// `CSSFontFaceRule.style` (CSS Fonts 5 `CSSFontFaceDescriptors`): the descriptors of the
     /// `@font-face` rule object given.
     FontFace(Handle),
+    /// `CSSPositionTryRule.style` (CSS Anchor Positioning 1 `CSSPositionTryDescriptors`): the
+    /// declarations of the `@position-try` rule object given.
+    PositionTry(Handle),
 }
 
 /// A `MediaQueryList`. It lives while script reaches it or it has a `change` listener
@@ -330,7 +334,9 @@ impl Engine {
         match self.decl(h) {
             Decl::Inline(el) => self.with_inline(el, |b| b.property_value(property)),
             Decl::Computed(el, pseudo) => self.computed_value(el, pseudo, property),
-            Decl::Rule(r) => self.with_rule_decls(r, |b| (b.property_value(property), false)),
+            Decl::Rule(r) | Decl::PositionTry(r) => {
+                self.with_rule_decls(r, |b| (b.property_value(property), false))
+            }
             Decl::FontFace(r) => self
                 .rule_of(r)
                 .font_face_descriptor(property)
@@ -364,8 +370,14 @@ impl Engine {
             (r, c)
         });
         if changed {
+            let position_try =
+                self.rule_of(rule).kind() == snowlark_style::cssom::RuleKind::PositionTry;
             self.for_each_renderer(|r, st| {
-                r.stylesheets_changed();
+                if position_try {
+                    r.position_try_rule_edited();
+                } else {
+                    r.stylesheets_changed();
+                }
                 st.dirty = true;
             });
         }
@@ -388,7 +400,7 @@ impl Engine {
                 Ok(())
             }
             Decl::Computed(..) => Err(read_only()),
-            Decl::Rule(r) => {
+            Decl::Rule(r) | Decl::PositionTry(r) => {
                 self.with_rule_decls(r, |b| ((), b.set_property(property, value, priority)));
                 Ok(())
             }
@@ -535,7 +547,7 @@ fn read_only() -> rt::Error {
 impl CSSStyleDeclarationImpl for Engine {
     fn parent_rule(&self, this: Handle) -> Option<Handle> {
         match self.decl(this) {
-            Decl::Rule(r) | Decl::FontFace(r) => Some(r),
+            Decl::Rule(r) | Decl::FontFace(r) | Decl::PositionTry(r) => Some(r),
             _ => None,
         }
     }
@@ -544,7 +556,9 @@ impl CSSStyleDeclarationImpl for Engine {
             Decl::Inline(el) => DomStr::Owned(self.with_inline(el, |b| b.css_text())),
             // CSSOM §6.6: the computed flag's cssText is the empty string.
             Decl::Computed(..) => DomStr::Borrowed(""),
-            Decl::Rule(r) => DomStr::Owned(self.with_rule_decls(r, |b| (b.css_text(), false))),
+            Decl::Rule(r) | Decl::PositionTry(r) => {
+                DomStr::Owned(self.with_rule_decls(r, |b| (b.css_text(), false)))
+            }
             Decl::FontFace(r) => DomStr::Owned(self.rule_of(r).font_face_css_text()),
         }
     }
@@ -556,7 +570,7 @@ impl CSSStyleDeclarationImpl for Engine {
                 Ok(())
             }
             Decl::Computed(..) => Err(read_only()),
-            Decl::Rule(r) => {
+            Decl::Rule(r) | Decl::PositionTry(r) => {
                 self.with_rule_decls(r, |b| {
                     b.set_css_text(value);
                     ((), true)
@@ -579,7 +593,9 @@ impl CSSStyleDeclarationImpl for Engine {
                     0
                 }
             }
-            Decl::Rule(r) => self.with_rule_decls(r, |b| (b.len() as u32, false)),
+            Decl::Rule(r) | Decl::PositionTry(r) => {
+                self.with_rule_decls(r, |b| (b.len() as u32, false))
+            }
             Decl::FontFace(r) => self.rule_of(r).font_face_len() as u32,
         }
     }
@@ -591,7 +607,7 @@ impl CSSStyleDeclarationImpl for Engine {
             Decl::Computed(..) => snowlark_style::computed::computed_property_names()
                 .get(index as usize)
                 .map(|n| DomStr::Borrowed(n)),
-            Decl::Rule(r) => self
+            Decl::Rule(r) | Decl::PositionTry(r) => self
                 .with_rule_decls(r, |b| (b.item(index as usize), false))
                 .map(DomStr::Owned),
             Decl::FontFace(r) => self
@@ -619,7 +635,7 @@ impl CSSStyleDeclarationImpl for Engine {
                 DomStr::Borrowed(self.with_inline(el, |b| b.property_priority(property)))
             }
             Decl::Computed(..) => DomStr::Borrowed(""),
-            Decl::Rule(r) => DomStr::Borrowed(
+            Decl::Rule(r) | Decl::PositionTry(r) => DomStr::Borrowed(
                 self.with_rule_decls(r, |b| (b.property_priority(property), false)),
             ),
             Decl::FontFace(_) => DomStr::Borrowed(""),
@@ -645,7 +661,7 @@ impl CSSStyleDeclarationImpl for Engine {
                 Ok(DomStr::Owned(old))
             }
             Decl::Computed(..) => Err(read_only()),
-            Decl::Rule(r) => Ok(DomStr::Owned(
+            Decl::Rule(r) | Decl::PositionTry(r) => Ok(DomStr::Owned(
                 self.with_rule_decls(r, |b| (b.remove_property(property).0, false))
                     .to_owned(),
             )),
@@ -655,6 +671,21 @@ impl CSSStyleDeclarationImpl for Engine {
                 Ok(DomStr::Owned(old))
             }
         }
+    }
+}
+
+impl CSSPositionTryDescriptorsImpl for Engine {
+    fn css_property(&self, this: Handle, property: &'static str) -> DomStr<'_> {
+        DomStr::Owned(self.decl_value(this, property))
+    }
+    fn set_css_property(
+        &self,
+        cx: &mut Cx,
+        this: Handle,
+        property: &'static str,
+        value: &str,
+    ) -> rt::Result<()> {
+        self.decl_set(cx, this, property, value, "")
     }
 }
 

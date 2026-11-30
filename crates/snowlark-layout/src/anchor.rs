@@ -105,19 +105,42 @@ impl<S: Style> Lookup<'_, S> {
         }
     }
 
+    /// §2.2 `anchor-scope`: the name of `anchor` is in scope for the positioned box: the nearest
+    /// element at or above the anchor that scopes the name, if any, has the box in its subtree.
+    fn in_scope(&self, anchor: BoxId, name: &str) -> bool {
+        let mut cur = Some(anchor);
+        while let Some(c) = cur {
+            let b = self.tree.b(c);
+            if !b.is_anonymous() && b.style.scopes_anchor_name(name) {
+                let mut p = Some(self.pos);
+                while let Some(x) = p {
+                    if x == c {
+                        return true;
+                    }
+                    p = self.tree.b(x).parent;
+                }
+                return false;
+            }
+            cur = b.parent;
+        }
+        true
+    }
+
     /// The target anchor element for a name (§2.3): the nearest acceptable ancestor with the name,
-    /// else the last acceptable box with it in tree order.
+    /// else the last acceptable box with it in tree order; only boxes whose name is in scope for
+    /// the positioned box (§2.2).
     fn named(&self, name: &str) -> Option<BoxId> {
         let index = self.index.get_or_init(|| AnchorIndex::build(self.tree));
         let boxes = index.by_name.get(name)?;
+        let ok = |b: BoxId| self.acceptable(b) && self.in_scope(b, name);
         let mut cur = self.tree.b(self.pos).parent;
         while let Some(c) = cur {
-            if boxes.contains(&c) && self.acceptable(c) {
+            if boxes.contains(&c) && ok(c) {
                 return Some(c);
             }
             cur = self.tree.b(c).parent;
         }
-        boxes.iter().rev().copied().find(|&b| self.acceptable(b))
+        boxes.iter().rev().copied().find(|&b| ok(b))
     }
 
     /// The implicit anchor element (§2.4.1): the style's, or a pseudo-element's originating

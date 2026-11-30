@@ -1333,6 +1333,9 @@ impl Engine {
             Object::StyleDeclaration(cssom::Decl::FontFace(_)) => {
                 InterfaceId::CSSFontFaceDescriptors
             }
+            Object::StyleDeclaration(cssom::Decl::PositionTry(_)) => {
+                InterfaceId::CSSPositionTryDescriptors
+            }
             Object::StyleDeclaration(_) => InterfaceId::CSSStyleProperties,
             Object::MediaQueryList(_) => InterfaceId::MediaQueryList,
             Object::FontFaceSet { .. } => InterfaceId::FontFaceSet,

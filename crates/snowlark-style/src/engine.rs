@@ -1635,6 +1635,12 @@ impl StyleEngine {
         std::mem::take(&mut self.position_try_changed)
     }
 
+    /// The declarations of an `@position-try` rule were changed in place (through the CSSOM): the
+    /// cascade sees the same rule, so the change is recorded here.
+    pub fn position_try_rule_edited(&mut self) {
+        self.position_try_changed = true;
+    }
+
     /// Something inside the sheets changed (CSSOM rule insertion, `disabled`): rebuild the cascade data
     /// and restyle what it affects.
     pub fn sheets_changed(&mut self) {

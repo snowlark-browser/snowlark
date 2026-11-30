@@ -3255,6 +3255,50 @@ fn font_face_rule_style_reads_and_writes_descriptors() {
     assert!(eval(&mut page, "rules[1].cssText").contains("font-weight: 900"));
 }
 
+/// CSS Anchor Positioning 1 `CSSPositionTryRule`: its name, and its `style`, a
+/// `CSSPositionTryDescriptors` that takes only the properties a `@position-try` rule accepts, and
+/// whose changes position fallback sees.
+#[test]
+fn position_try_rule_exposes_and_edits_its_declarations() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>\
+         @position-try --pf { top: anchor(top); left: 0; color: red; --x: 1px }\
+         #a, #t { position: absolute; width: 100px; height: 100px }\
+         #a { top: 100px; left: 0; anchor-name: --a }\
+         #t { position-anchor: --a; position-try-fallbacks: --pf; left: 999999px }\
+         </style><div id=a></div><div id=t></div>",
+    );
+    let r = eval(
+        &mut page,
+        "const rule = document.styleSheets[0].cssRules[0], st = rule.style;\
+         [rule instanceof CSSPositionTryRule, rule.name, st instanceof CSSPositionTryDescriptors,\
+          st === rule.style, st.parentRule === rule, st.length, st.item(0), st.left, st['margin-top'],\
+          st.color === undefined, rule.cssText].join('|')",
+    );
+    assert_eq!(
+        r,
+        "true|--pf|true|true|true|2|top|0px||true|@position-try --pf { top: anchor(top); left: 0px; }"
+    );
+    // A property the rule does not take is refused by every setter.
+    let r = eval(
+        &mut page,
+        "st.cssText = 'color: red; top: 10px; left: 5px'; st.setProperty('position', 'unset');\
+         st.setProperty('display', 'none'); st.marginLeft = '3px';\
+         [st.length, st.getPropertyValue('position'), st.display, st.top, st.marginLeft].join()",
+    );
+    assert_eq!(r, "3,,,10px,3px");
+    // Position fallback uses the declarations as edited after the box was laid out.
+    let r = eval(
+        &mut page,
+        "st.cssText = 'top: anchor(top); left: 0';\
+         const t = document.getElementById('t'), a = t.getBoundingClientRect().left;\
+         st.setProperty('left', 'anchor(right)'); [a, t.getBoundingClientRect().left].join()",
+    );
+    assert_eq!(r, "0,100");
+}
+
 /// A `button` with an inline `display` behaves as `inline-block` (button layout, HTML §15.5.3), so
 /// it has a content area of its own: `clientWidth` is its shrink-to-fit padding box, not the 0 of
 /// an inline box. A `span` still gives 0.

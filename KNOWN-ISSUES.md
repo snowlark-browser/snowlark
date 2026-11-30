@@ -71,9 +71,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Anchor positioning and scrolling.** A box positioned with `anchor()` or `position-area` is placed against its
   anchor as laid out, but does not move when a container between them scrolls: a tooltip anchored to an item of
   a scrolled list stays where the item was. (ref 756)
-- **Anchor positioning, the rest.** `CSSPositionTryRule` is missing from the CSSOM, `anchor-scope` and
-  `position-visibility` parse but have no effect, and `@position-try` rules inside shadow trees are not found.
-  (ref 757)
+- **Anchor positioning, the rest.** `position-visibility` parses but hides nothing; `anchor-scope` does not
+  apply on `display: contents` elements or across shadow trees; `@position-try` rules in shadow trees are not
+  found. (ref 757)
 - **Custom scroll bars.** `::-webkit-scrollbar` and its thumb and track style a box's scroll bars (hidden, thinner,
   colored) and take layout space beside the content, and `:horizontal`/`:vertical` style each bar, but their
   `:hover` and `:active` rules do not apply and the buttons and track pieces are not drawn. The spin, search,

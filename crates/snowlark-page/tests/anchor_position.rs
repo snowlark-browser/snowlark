@@ -161,3 +161,29 @@ fn a_popover_is_anchored_to_its_invoker() {
     );
     assert_eq!(r, "100 70 30 10");
 }
+
+/// §2.2 `anchor-scope`: a name an element scopes is found only by boxes in its subtree, so each
+/// item's box takes the item's own anchor instead of the last one in tree order; `all` scopes
+/// every name, and a box outside every scope finds none.
+#[test]
+fn anchor_scope_limits_names_to_the_subtree() {
+    let (_net, mut page) = page_with(
+        "<!doctype html><style>
+            body { margin: 0 }
+            #cb { position: relative }
+            .item { height: 50px }
+            .a { width: 20px; height: 10px; anchor-name: --a }
+            .t { position: absolute; width: 5px; height: 5px; top: anchor(--a bottom, 999px) }
+            #i1 { anchor-scope: --a }
+            #i2 { anchor-scope: all }
+         </style><div id=cb>
+         <div class=item id=i1><div class=a></div><div class=t id=t1></div></div>
+         <div class=item id=i2><div class=a></div><div class=t id=t2></div></div>
+         <div class=t id=t3></div></div>",
+    );
+    let r = eval(
+        &mut page,
+        &format!("{RECT} [rect('t1'), rect('t2'), rect('t3')].join()"),
+    );
+    assert_eq!(r, "0 10 5 5,0 60 5 5,0 999 5 5");
+}

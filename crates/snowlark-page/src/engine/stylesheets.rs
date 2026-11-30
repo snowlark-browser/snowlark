@@ -12,9 +12,9 @@ use snowlark_bindings::generated::{
     self as g, CSSConditionRuleImpl, CSSContainerRuleImpl, CSSFontFaceRuleImpl,
     CSSFontFeatureValuesRuleImpl, CSSFontPaletteValuesRuleImpl, CSSGroupingRuleImpl,
     CSSImportRuleImpl, CSSKeyframeRuleImpl, CSSKeyframesRuleImpl, CSSLayerBlockRuleImpl,
-    CSSLayerStatementRuleImpl, CSSMediaRuleImpl, CSSNamespaceRuleImpl, CSSPropertyRuleImpl,
-    CSSRuleImpl, CSSRuleListImpl, CSSStyleRuleImpl, CSSStyleSheetImpl, CSSSupportsRuleImpl,
-    LinkStyleImpl, MediaListImpl, StyleSheetImpl, StyleSheetListImpl,
+    CSSLayerStatementRuleImpl, CSSMediaRuleImpl, CSSNamespaceRuleImpl, CSSPositionTryRuleImpl,
+    CSSPropertyRuleImpl, CSSRuleImpl, CSSRuleListImpl, CSSStyleRuleImpl, CSSStyleSheetImpl,
+    CSSSupportsRuleImpl, LinkStyleImpl, MediaListImpl, StyleSheetImpl, StyleSheetListImpl,
 };
 use snowlark_bindings::rt::{self, Cx, DomStr, ExceptionName, Handle, JsPromise};
 use snowlark_bindings::InterfaceId;
@@ -258,6 +258,7 @@ impl Engine {
             RuleKind::FontFeatureValues => InterfaceId::CSSFontFeatureValuesRule,
             RuleKind::FontPaletteValues => InterfaceId::CSSFontPaletteValuesRule,
             RuleKind::Property => InterfaceId::CSSPropertyRule,
+            RuleKind::PositionTry => InterfaceId::CSSPositionTryRule,
             _ => InterfaceId::CSSRule,
         }
     }
@@ -866,6 +867,17 @@ impl CSSContainerRuleImpl for Engine {
 impl CSSFontFaceRuleImpl for Engine {
     fn style(&self, this: Handle) -> Handle {
         self.alloc(Object::StyleDeclaration(Decl::FontFace(this)))
+    }
+}
+
+/// CSS Anchor Positioning 1 `CSSPositionTryRule`.
+impl CSSPositionTryRuleImpl for Engine {
+    fn name(&self, this: Handle) -> DomStr<'_> {
+        DomStr::Owned(self.rule_of(this).position_try_name().unwrap_or_default())
+    }
+    fn style(&self, this: Handle) -> Handle {
+        // ([SameObject]: the bindings keep the first object.)
+        self.alloc(Object::StyleDeclaration(Decl::PositionTry(this)))
     }
 }
 

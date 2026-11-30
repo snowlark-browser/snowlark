@@ -273,7 +273,9 @@ fn refs(o: &Object, r: &mut Refs) {
             None => c.gc_refs(&mut r.nodes),
         },
         Object::StyleDeclaration(Decl::Computed(n, _)) => r.nodes.push(*n),
-        Object::StyleDeclaration(Decl::Rule(h) | Decl::FontFace(h)) => r.objects.push(*h),
+        Object::StyleDeclaration(Decl::Rule(h) | Decl::FontFace(h) | Decl::PositionTry(h)) => {
+            r.objects.push(*h)
+        }
         Object::WebGl(o) => o.gc_refs(&mut r.nodes, &mut r.objects),
         Object::Canvas2D(c) => {
             // (an OffscreenCanvas's 2D context is in its canvas's wrapper group: [`Engine::keep`])

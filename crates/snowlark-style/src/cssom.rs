@@ -85,6 +85,8 @@ pub enum RuleKind {
     Property,
     FontFeatureValues,
     FontPaletteValues,
+    /// `@position-try` (CSS Anchor Positioning 1).
+    PositionTry,
     /// A rule CSSOM has an interface for that this engine does not expose yet.
     Other,
 }
@@ -334,6 +336,7 @@ impl Rule {
             CssRule::Property(_) => RuleKind::Property,
             CssRule::FontFeatureValues(_) => RuleKind::FontFeatureValues,
             CssRule::FontPaletteValues(_) => RuleKind::FontPaletteValues,
+            CssRule::PositionTry(_) => RuleKind::PositionTry,
             _ => RuleKind::Other,
         }
     }
@@ -423,6 +426,21 @@ impl Rule {
                 .as_ref()
                 .map(|v| v.css_text().to_owned()),
         })
+    }
+
+    /// `CSSPositionTryRule.name` (CSS Anchor Positioning 1): the rule's `<dashed-ident>`,
+    /// serialized as an identifier.
+    pub fn position_try_name(&self) -> Option<String> {
+        let CssRule::PositionTry(r) = &self.rule else {
+            return None;
+        };
+        let guard = lock(&self.sheet).read();
+        let mut out = String::new();
+        let _ = r
+            .read_with(&guard)
+            .name
+            .to_css(&mut style_traits::CssWriter::new(&mut out));
+        Some(out)
     }
 
     /// `CSSFontFeatureValuesRule.fontFamily` (CSS Fonts 4 §8.1.1): the rule's family names,
@@ -539,13 +557,18 @@ impl Rule {
         })
     }
 
-    /// The declarations of a style rule (`CSSStyleRule.style`).
+    /// The declarations of a style rule (`CSSStyleRule.style`), a keyframe, a `@page` rule, or a
+    /// `@position-try` rule (`CSSPositionTryRule.style`, CSS Anchor Positioning 1, which takes
+    /// only the properties that rule accepts).
     pub fn declarations(&self) -> Option<RuleDeclarations> {
         let guard = lock(&self.sheet).read();
-        let block = match (&self.keyframe, &self.rule) {
-            (Some(k), _) => k.read_with(&guard).block.clone(),
-            (None, CssRule::Style(r)) => r.read_with(&guard).block.clone(),
-            (None, CssRule::Page(r)) => r.read_with(&guard).block.clone(),
+        let (block, rule_type) = match (&self.keyframe, &self.rule) {
+            (Some(k), _) => (k.read_with(&guard).block.clone(), CssRuleType::Style),
+            (None, CssRule::Style(r)) => (r.read_with(&guard).block.clone(), CssRuleType::Style),
+            (None, CssRule::Page(r)) => (r.read_with(&guard).block.clone(), CssRuleType::Style),
+            (None, CssRule::PositionTry(r)) => {
+                (r.read_with(&guard).block.clone(), CssRuleType::PositionTry)
+            }
             _ => return None,
         };
         let url = self.sheet.0 .0.contents(&guard).url_data.clone();
@@ -553,6 +576,7 @@ impl Rule {
             block,
             sheet: self.sheet.clone(),
             url,
+            rule_type,
         })
     }
 
@@ -923,6 +947,7 @@ pub struct RuleDeclarations {
     block: Arc<Locked<style::properties::PropertyDeclarationBlock>>,
     sheet: Sheet,
     url: style::stylesheets::UrlExtraData,
+    rule_type: CssRuleType,
 }
 
 impl RuleDeclarations {
@@ -933,7 +958,7 @@ impl RuleDeclarations {
             let guard = lock(&self.sheet).read();
             self.block.read_with(&guard).clone()
         };
-        let mut d = crate::DeclarationBlock::from_parts(block, self.url.clone());
+        let mut d = crate::DeclarationBlock::from_parts(block, self.url.clone(), self.rule_type);
         let (r, changed) = f(&mut d);
         if changed {
             let mut guard = lock(&self.sheet).write();

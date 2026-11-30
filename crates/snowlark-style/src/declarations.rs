@@ -25,6 +25,9 @@ use crate::computed::property_id;
 pub struct DeclarationBlock {
     block: PropertyDeclarationBlock,
     url: UrlExtraData,
+    /// The rule the declarations are in, which decides the properties they take (a `@position-try`
+    /// rule takes only the inset, margin, sizing, self-alignment and anchoring properties).
+    rule_type: CssRuleType,
 }
 
 impl DeclarationBlock {
@@ -34,15 +37,21 @@ impl DeclarationBlock {
         DeclarationBlock {
             block: PropertyDeclarationBlock::new(),
             url: UrlExtraData::from(base.clone()),
+            rule_type: CssRuleType::Style,
         }
     }
 
-    /// A block from stylo's parts (a style rule's declarations).
+    /// A block from stylo's parts (the declarations of a rule of type `rule_type`).
     pub(crate) fn from_parts(
         block: PropertyDeclarationBlock,
         url: UrlExtraData,
+        rule_type: CssRuleType,
     ) -> DeclarationBlock {
-        DeclarationBlock { block, url }
+        DeclarationBlock {
+            block,
+            url,
+            rule_type,
+        }
     }
 
     pub(crate) fn into_block(self) -> PropertyDeclarationBlock {
@@ -64,7 +73,11 @@ impl DeclarationBlock {
             style::context::QuirksMode::NoQuirks,
             CssRuleType::Style,
         );
-        DeclarationBlock { block, url }
+        DeclarationBlock {
+            block,
+            url,
+            rule_type: CssRuleType::Style,
+        }
     }
 
     /// CSSOM "serialize a CSS declaration block" (`cssText`).
@@ -118,6 +131,10 @@ impl DeclarationBlock {
         if value.is_empty() {
             return self.remove(&id).1;
         }
+        // (the property must be one the rule takes, whatever the value: a CSS-wide keyword too)
+        if !id.allowed_in_rule(self.rule_type.into()) {
+            return false;
+        }
         let importance = if priority.is_empty() {
             Importance::Normal
         } else if priority.eq_ignore_ascii_case("important") {
@@ -135,7 +152,7 @@ impl DeclarationBlock {
             None,
             ParsingMode::DEFAULT,
             style::context::QuirksMode::NoQuirks,
-            CssRuleType::Style,
+            self.rule_type,
         )
         .is_err()
         {
@@ -200,7 +217,7 @@ impl DeclarationBlock {
             &url,
             None,
             style::context::QuirksMode::NoQuirks,
-            CssRuleType::Style,
+            self.rule_type,
         );
     }
 }

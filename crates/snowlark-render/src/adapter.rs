@@ -3745,6 +3745,18 @@ impl ls::Style for RenderStyle {
         }
     }
 
+    fn scopes_anchor_name(&self, name: &str) -> bool {
+        let scope = &self.values.get_box().anchor_scope;
+        if scope.is_none() {
+            return false;
+        }
+        // (`all`, or the names: the list's serialization, as its items are not public)
+        let mut list = String::new();
+        let _ =
+            style_traits::ToCss::to_css(&scope.value, &mut style_traits::CssWriter::new(&mut list));
+        list == "all" || list.split(", ").any(|n| n == name)
+    }
+
     fn resolve_anchors(&self, q: &dyn ls::AnchorQuery<Self>) -> Option<ls::Anchored<Self>> {
         if !self.values.get_box().position.is_absolutely_positioned() {
             return None;

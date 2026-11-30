@@ -368,6 +368,8 @@ pub const SCOPE: &[&str] = &[
     "CSSLayerBlockRule",
     "CSSLayerStatementRule",
     "CSSPropertyRule",
+    "CSSPositionTryRule",
+    "CSSPositionTryDescriptors",
     "MediaQueryList",
     "MediaQueryListEvent",
     // Session history.
@@ -2546,10 +2548,14 @@ impl<'m> Plan<'m> {
         let ty = self.prune(&a.ty);
         // CSSOM §6.6.1: the attributes of every supported CSS property (synthesized by the model
         // loader from `data/css-properties.txt`) all route to one getter and one setter by property.
-        // So do those of CSS Fonts 5 `CSSFontFaceDescriptors`, by the descriptor each stands for: its
-        // name with a dash before each upper-case letter, lower-cased (CSSOM "IDL attribute to CSS
-        // property").
-        let descriptor = (iface == "CSSFontFaceDescriptors").then(|| {
+        // So do those of CSS Fonts 5 `CSSFontFaceDescriptors` and CSS Anchor Positioning 1
+        // `CSSPositionTryDescriptors`, by the descriptor or property each stands for: its name with
+        // a dash before each upper-case letter, lower-cased (CSSOM "IDL attribute to CSS property").
+        let descriptor = matches!(
+            iface,
+            "CSSFontFaceDescriptors" | "CSSPositionTryDescriptors"
+        )
+        .then(|| {
             let mut out = String::new();
             for c in a.name.chars() {
                 if c.is_ascii_uppercase() {

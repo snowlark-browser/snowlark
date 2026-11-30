@@ -3020,6 +3020,11 @@ pub trait Style: Clone {
     fn resolve_anchors(&self, _q: &dyn AnchorQuery<Self>) -> Option<Anchored<Self>> {
         None
     }
+    /// `anchor-scope` (§2.2): whether the element scopes anchor name `name` to its subtree (the
+    /// name is in its list, or the list is `all`).
+    fn scopes_anchor_name(&self, _name: &str) -> bool {
+        false
+    }
     /// The element's implicit anchor element (§2.4.1; a popover's invoker, HTML §6.12), set by
     /// the style source.
     fn implicit_anchor(&self) -> Option<snowlark_dom::NodeId> {

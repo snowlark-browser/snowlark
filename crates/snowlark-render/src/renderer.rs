@@ -2991,6 +2991,15 @@ impl Renderer {
         }
     }
 
+    /// The declarations of an `@position-try` rule changed in place (`CSSPositionTryRule.style`):
+    /// the position options of the boxes naming it are taken again.
+    pub fn position_try_rule_edited(&mut self) {
+        if let Some(d) = self.doc.as_deref_mut() {
+            d.engine.position_try_rule_edited();
+        }
+        self.stylesheets_changed();
+    }
+
     /// Adds a user-origin style sheet made of `css` (the content blocker's cosmetic filters). It is
     /// none of the document's sheets: the CSSOM does not list it.
     pub fn add_user_css(&mut self, css: &str) {
