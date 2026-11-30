@@ -476,6 +476,99 @@ fn grid_lanes_items_go_to_the_highest_tracks_within_the_tie_threshold() {
 }
 
 #[test]
+fn a_size_contained_grid_with_an_intrinsic_width_keyword_takes_its_contain_intrinsic_size() {
+    // CSS Contain 2 §3.2, CSS Sizing 4 §5.1 (grid-lanes-contain-intrinsic-size-004): under size
+    // containment the min-content width of a grid (or grid lanes) container is that of the box with
+    // no content, `contain-intrinsic-width` here, also when its own `width` is `min-content`.
+    for lanes in [false, true] {
+        let mut t = T::new();
+        let r0 = t.root();
+        let grid = t.doc.block(r0, |s| {
+            s.display = Display::GRID;
+            s.grid_lanes = lanes;
+            s.width = SizeValue::MinContent;
+            s.size_containment = SizeContainment {
+                width: true,
+                height: true,
+                intrinsic_width: Some(111.0),
+                intrinsic_height: Some(222.0),
+            };
+        });
+        let f = t.run(400.0, 400.0);
+        let g = rect(&f, grid);
+        assert_eq!((g.width, g.height), (111.0, 222.0), "lanes: {lanes}");
+    }
+}
+
+#[test]
+fn a_row_lanes_items_sizing_keyword_width_counts_in_the_containers_min_content_width() {
+    // css-grid-3 §5 (row-intrinsic-inline-container-size): stacked in the inline axis, an item with
+    // `width: max-content` takes its max-content width when the container is measured for its
+    // min-content width, as a grid item's contributions do (css-grid-2 §6.6).
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::MinContent;
+        s.grid_template_rows = tracks(vec![px_track(20.0), px_track(20.0)]);
+    });
+    let item = t.doc.block(grid, |s| s.width = SizeValue::MaxContent);
+    for _ in 0..2 {
+        t.doc.block(item, |s| {
+            s.float = Float::Left;
+            s.width = SizeValue::px(50.0);
+            s.height = SizeValue::px(10.0);
+        });
+    }
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, item).width, 100.0);
+    assert_eq!(rect(&f, grid).width, 100.0);
+}
+
+#[test]
+fn auto_repetitions_count_a_percentage_min_width_of_a_shrink_to_fit_grid() {
+    // css-grid-2 §7.2.3.2 (grid-lanes column-auto-repeat-006): an inline grid with `min-width: 60%`
+    // of a 100px containing block has the smallest number of 50px repetitions that fills 60px, two,
+    // so it is 100px wide, also after the containing block's width changes from zero.
+    for lanes in [false, true] {
+        let mut t = T::new();
+        let r0 = t.root();
+        let p = t.doc.block(r0, |s| s.width = SizeValue::px(0.0));
+        let grid = t.doc.element(p, "span", |s| {
+            s.display = Display::INLINE_GRID;
+            s.grid_lanes = lanes;
+            s.height = SizeValue::px(10.0);
+            s.min_width = SizeValue::percent(60.0);
+            s.grid_template_columns = tracks(vec![TrackListItem::Repeat {
+                count: RepeatCount::AutoFill,
+                tracks: vec![TrackSize::Breadth(TrackBreadth::LengthPercentage(
+                    LengthPercentage::px(50.0),
+                ))],
+                line_names: Vec::new(),
+            }]);
+        });
+        t.run(400.0, 400.0);
+        t.doc.restyle(p, |s| s.width = SizeValue::px(100.0));
+        t.layout.update(
+            &t.doc.dom,
+            t.doc.document,
+            &t.doc.styles,
+            &crate::TreeChanges {
+                restyled: vec![crate::ElementChange::restyled(
+                    p,
+                    crate::BoxDamage::Relayout,
+                    false,
+                )],
+                ..Default::default()
+            },
+        );
+        let f = t.relayout();
+        assert_eq!(rect(&f, grid).width, 100.0, "lanes: {lanes}");
+    }
+}
+
+#[test]
 fn grid_lanes_row_lanes_stack_items_inline_at_their_own_width() {
     // css-grid-3 §2.3: with only `grid-template-rows`, the rows are the grid axis and items stack
     // in the inline axis, each at its fit-content width (§6.4: at the start of its slot).

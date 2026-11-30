@@ -688,7 +688,7 @@ impl GridItem {
     /// Override the available space in each axis whose size style is a sizing keyword that
     /// measures the item under a specific available space constraint
     /// (min-content, max-content, fit-content, fit-content(...))
-    fn keyword_adjusted_available_space(
+    pub(crate) fn keyword_adjusted_available_space(
         &self,
         grid_area_size: Size<Option<f32>>,
         available_space: Size<AvailableSpace>,

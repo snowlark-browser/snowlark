@@ -698,6 +698,8 @@ fn stacking_outer_size(
             let mut available = Size { width: AvailableSpace::MaxContent, height: AvailableSpace::MaxContent };
             available.set(grid_axis, AvailableSpace::Definite(f32_max(0.0, area - grid_margin)));
             available.set(stack_axis, stack_space.map_definite_value(|space| f32_max(0.0, space - stack_margin)));
+            // (a sizing keyword measures the item under the space it names, as for a grid item's contributions)
+            let available = item.keyword_adjusted_available_space(area_size, available, tree);
             tree.measure_child_size(
                 item.node,
                 known_dimensions,

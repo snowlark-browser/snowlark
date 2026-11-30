@@ -602,7 +602,10 @@ impl<'a, S: Style> Cx<'a, S> {
             // (sizes that depend on a height basis are cached with it, apart from the box's own)
             let b = self.tree.b(id);
             if let Some((pass, at, sizes)) = b.cache.intrinsic_at {
-                if at == basis && (pass == self.pass || !b.is_dirty()) {
+                // (a grid's repetitions counting a percentage width follow its parent's width, which
+                // may change with this box clean: `flex_grid::content_sizes`)
+                let clean = !b.is_dirty() && !crate::flex_grid::repeats_by_percentage_width(b);
+                if at == basis && (pass == self.pass || clean) {
                     return sizes;
                 }
             }
@@ -613,10 +616,12 @@ impl<'a, S: Style> Cx<'a, S> {
         let b = self.tree.b(id);
         if let Some((pass, sizes)) = b.cache.intrinsic {
             // (a flex or grid container's percentage height follows its parent's, which may change
-            // with this box clean: `flex_grid::content_sizes`)
+            // with this box clean, and so do a grid's repetitions counting a percentage width:
+            // `flex_grid::content_sizes`)
             let follows_parent = || {
-                matches!(b.kind, BoxKind::Flex | BoxKind::Grid)
-                    && matches!(b.style.height(), SizeValue::LengthPercentage(l) if l.has_percent())
+                (matches!(b.kind, BoxKind::Flex | BoxKind::Grid)
+                    && matches!(b.style.height(), SizeValue::LengthPercentage(l) if l.has_percent()))
+                    || crate::flex_grid::repeats_by_percentage_width(b)
             };
             if pass == self.pass || (!b.is_dirty() && !follows_parent()) {
                 return sizes;

@@ -109,8 +109,10 @@ the source; `git log -p vendor/taffy` shows the diff.
     and stacked; the stacking range sizes the container (§5) and is aligned by the stacking axis's
     content alignment (§6.3). `align_and_position_item` takes the stacking axis (items start their
     slot there, the area may be unbounded) and an indefinite percentage basis, and returns the item's
-    size and margins. Not yet: dense packing, stacking-axis self-alignment, the baseline sharing of
-    §6.5, subgrids, `repeat()` with intrinsic tracks (§3.1.1), fragmentation.
+    size and margins. A sizing keyword on an item measures it under the space it names
+    (`GridItem::keyword_adjusted_available_space`, now `pub(crate)`). Not yet: dense packing,
+    stacking-axis self-alignment, the baseline sharing of §6.5, subgrids, `repeat()` with intrinsic
+    tracks (§3.1.1), fragmentation.
 
 To move to a newer taffy: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `.\dev.ps1 test --release --package snowlark-layout`.

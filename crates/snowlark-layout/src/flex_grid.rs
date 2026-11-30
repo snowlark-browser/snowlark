@@ -1378,7 +1378,11 @@ fn contained_inputs<S: Style>(
         return inputs;
     }
     let parent = inputs.parent_size;
+    // (measuring the content size, the box's own sizes do not apply: its intrinsic sizes are those
+    // of the box with no content whatever its `width` says, such as `min-content`)
+    let content = inputs.sizing_mode == SizingMode::ContentSize;
     let auto = |v: SizeValue, basis: Option<f32>| match v {
+        _ if content => true,
         SizeValue::Auto => true,
         SizeValue::LengthPercentage(lp) => lp.has_percent() && basis.is_none(),
         _ => false,
@@ -1619,8 +1623,20 @@ impl<S: Style> taffy::LayoutGridContainer for Tree<'_, '_, S> {
 /// Min-content and max-content content widths of a flex or grid container.
 pub(crate) fn content_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentSizes {
     ensure_nodes(cx, id);
+    // css-grid-2 §7.2.3.2: the number of automatic repetitions counts a percentage minimum or
+    // maximum width, definite where the containing block's width does not depend on the container
+    // (here: a parent with a length width)
+    let width_basis = repeats_by_percentage_width(cx.tree.b(id))
+        .then(|| parent_length_width(cx, id))
+        .flatten();
+    if width_basis.is_some() {
+        // (taffy's cache does not key its measures by the parent's width)
+        if let Some(node) = cx.tree.b_mut(id).cache.taffy.as_mut() {
+            node.cache.clear();
+        }
+    }
     let style = &cx.tree.b(id).style;
-    let edges = Edges::of(style, 0.0);
+    let edges = Edges::of(style, width_basis.unwrap_or(0.0));
     // A height that is definite without a containing block (a length) is known while the widths are
     // measured: the items' cross sizes and percentages depend on it (css-flexbox-1 §9.8), and the
     // container's inline size is computed after it only in writing modes we don't have.
@@ -1654,7 +1670,10 @@ pub(crate) fn content_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentS
                 width: true,
                 height: true,
             },
-            parent_size: taffy::Size::NONE,
+            parent_size: taffy::Size {
+                width: width_basis,
+                height: None,
+            },
             available_space: taffy::Size {
                 width: space,
                 height: AvailableSpace::MaxContent,
@@ -1673,6 +1692,41 @@ pub(crate) fn content_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentS
         min: (min - edges.pb_h()).max(0.0),
         max: (max - edges.pb_h()).max(min - edges.pb_h()).max(0.0),
     }
+}
+
+/// Whether box `b` is a grid container whose columns repeat automatically and whose minimum or maximum
+/// width is a percentage: the repetitions, and so its intrinsic widths, then follow its containing
+/// block's width ([`content_sizes`]).
+pub(crate) fn repeats_by_percentage_width<S: Style>(b: &LayoutBox<S>) -> bool {
+    let s = &b.style;
+    b.kind == BoxKind::Grid
+        && (matches!(s.min_width(), SizeValue::LengthPercentage(l) if l.has_percent())
+            || matches!(s.max_width(), MaxSizeValue::LengthPercentage(l) if l.has_percent()))
+        && s.grid_template_columns().items.iter().any(|item| {
+            matches!(
+                item,
+                TrackListItem::Repeat {
+                    count: RepeatCount::AutoFill | RepeatCount::AutoFit,
+                    ..
+                }
+            )
+        })
+}
+
+/// The content width of the nearest box above `id` that is neither anonymous nor an inline box (its
+/// containing block when that is in flow), where its `width` is a length.
+fn parent_length_width<S: Style>(cx: &Cx<'_, S>, id: BoxId) -> Option<f32> {
+    let mut p = cx.tree.b(id).parent?;
+    while cx.tree.b(p).is_anonymous() || cx.tree.b(p).kind == BoxKind::Inline {
+        p = cx.tree.b(p).parent?;
+    }
+    let parent = cx.tree.b(p);
+    let ps = &parent.style;
+    if ps.view() != cx.tree.b(id).style.view() {
+        return None;
+    }
+    let e = Edges::of(ps, 0.0);
+    resolve_height(ps.width(), None, e.pb_h(), ps.box_sizing()).map(|w| (w - e.pb_h()).max(0.0))
 }
 
 /// Lays out a flex or grid container in our flow: the width from our block rules, the rest by taffy.
