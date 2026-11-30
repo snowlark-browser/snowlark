@@ -8807,6 +8807,9 @@
   "/xhr/formdata/append.any.html": [
    "testFormDataAppendEmptyBlob"
   ],
+  "/xhr/formdata/append.any.worker.html": [
+   "testFormDataAppendEmptyBlob"
+  ],
   "/xhr/responsexml-document-properties.htm": [
    "cookie"
   ],

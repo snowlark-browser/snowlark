@@ -109,6 +109,47 @@ fn host_context_matches_the_host_or_an_ancestor() {
     );
 }
 
+/// A shadow root whose (adopted) sheets have a `:host-context()` rule goes when its host is removed and
+/// collected: a later change of another element restyles without reaching the freed root.
+#[test]
+fn host_context_rules_go_with_a_freed_shadow_root() {
+    let mut p = rendered("<!doctype html><div id=keep></div>");
+    assert_eq!(
+        eval(
+            &mut p,
+            "(() => { \
+               const sheet = new CSSStyleSheet(); \
+               sheet.replaceSync(':host-context(.a) { color: rgb(2, 2, 2) }'); \
+               for (let i = 0; i < 2; i++) { \
+                 const h = document.body.appendChild(document.createElement('div')); \
+                 h.attachShadow({ mode: 'open' }).adoptedStyleSheets = [sheet]; \
+               } \
+               keep.attachShadow({ mode: 'open' }).adoptedStyleSheets = [sheet]; \
+               const r = getComputedStyle(document.body.lastChild).color; \
+               for (const h of [...document.body.children].slice(1)) h.remove(); \
+               return r; \
+             })()"
+        ),
+        "rgb(0, 0, 0)"
+    );
+    let before = p.engine().gc_stats().nodes_freed;
+    for _ in 0..4 {
+        assert!(p.collect_garbage());
+    }
+    assert!(
+        p.engine().gc_stats().nodes_freed > before,
+        "the removed hosts were freed"
+    );
+    // The class change is invalidated against every `:host-context()` rule.
+    assert_eq!(
+        eval(
+            &mut p,
+            "document.body.className = 'a'; getComputedStyle(keep).color"
+        ),
+        "rgb(2, 2, 2)"
+    );
+}
+
 /// CSS Scoping 1 §3.2, Selectors 4 §3.6: `:host:has(S)` matches the shadow host when a descendant
 /// matches S; `:has(S)` alone never matches a featureless host, nor does `:not(:has(S))`.
 #[test]

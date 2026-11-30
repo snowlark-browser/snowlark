@@ -1651,6 +1651,23 @@ impl StyleEngine {
         self.dirty_shadows.extend(roots);
     }
 
+    /// The nodes in `freed` are gone: the sheets and cascade data of the shadow roots among them go too,
+    /// so no later restyle reaches a root that no longer exists (`:host-context()` rules are visited
+    /// for any element's change, CSS Scoping 1 §3.2).
+    pub fn nodes_freed(&mut self, freed: &snowlark_dom::NodeSet) {
+        if self.shadow_sheets.is_empty() && self.shadows.is_empty() {
+            return;
+        }
+        self.shadow_sheets.retain(|root, _| !freed.contains(root));
+        self.dirty_shadows.retain(|root| !freed.contains(root));
+        let before = self.shadows.len();
+        self.shadows.retain(|root, _| !freed.contains(root));
+        if self.shadows.len() != before {
+            self.stylist.remove_unique_author_data_cache_entries();
+            self.shadows.refresh_host_context();
+        }
+    }
+
     /// Rebuilds the cascade data of the shadow roots whose sheets changed, and restyles their hosts'
     /// subtrees (`:host` rules match the host).
     fn flush_shadows(&mut self, dom: &Dom, data: &StyleData) {

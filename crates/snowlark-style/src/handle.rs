@@ -1182,9 +1182,17 @@ impl<'a> TElement for StyleElement<'a> {
     {
         let view = self.view();
         for &root in &view.shadows.host_context {
+            // (the engine drops a freed root's data, see `StyleEngine::nodes_freed`; a host out of the
+            // document is not styled, so its rules have nothing to invalidate)
+            if !view.dom.is_alive(root) {
+                continue;
+            }
             let (Some(styles), Some(host)) = (view.shadows.get(&root), view.dom.host(root)) else {
                 continue;
             };
+            if !view.dom.is_connected(host) {
+                continue;
+            }
             f(&styles.data, view.element(host));
         }
     }

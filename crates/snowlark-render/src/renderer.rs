@@ -6181,6 +6181,7 @@ impl Renderer {
         doc.changes.restyled.retain(|c| !freed.contains(&c.node));
         doc.changes.children.retain(|n| !freed.contains(n));
         doc.changes.text.retain(|n| !freed.contains(n));
+        doc.engine.nodes_freed(freed);
     }
 
     /// The document's top layer changed (a modal dialog shown or closed, a popover...): the boxes
