@@ -431,6 +431,7 @@ impl Page {
             closing: false,
             terminated: false,
             creator: init.creator,
+            creator_link: init.creator_link,
             blob_url_entry: init.blob_url_entry,
             module: init.module,
             load_failed: false,

@@ -35,11 +35,11 @@ pub enum GraphDone {
 }
 
 /// How a module worker's module scripts are fetched (HTML "fetch a module worker script graph"):
-/// destination `worker` and the worker's credentials mode for all of them; the main script in
-/// `same-origin` mode with the creator as its client.
+/// destination `worker` for all of them; the main script in `same-origin` mode with the creator
+/// as its client. (The worker's credentials mode is the script fetch options' own
+/// [`ModuleOptions::credentials`], which an `import()` inside the worker inherits too.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerModuleFetch {
-    pub credentials: snowlark_net::CredentialsMode,
     pub top_level: bool,
 }
 
@@ -147,10 +147,7 @@ impl ModuleOptions {
             integrity: String::new(),
             render_blocking: false,
             integrity_given: false,
-            worker: self.worker.map(|w| WorkerModuleFetch {
-                top_level: false,
-                ..w
-            }),
+            worker: self.worker.map(|_| WorkerModuleFetch { top_level: false }),
             ..self.clone()
         }
     }

@@ -680,55 +680,100 @@ fn worker_src_blocks_workers_and_workers_keep_their_own_policy() {
     assert!(v.contains("\"d\":\"worker-src\""), "{v}");
 }
 
-#[test]
-fn a_module_worker_takes_its_policy_from_its_main_script_before_its_imports() {
-    // HTML "run a worker": the main script's response initializes the worker's policy container
-    // before a module worker fetches its imports, so its own script-src decides them.
-    let other = Server::start(vec![(
-        "/dep.js",
-        resource("text/javascript", "postMessage('dep ran');"),
-    )]);
-    let mut worker = resource(
-        "text/javascript",
-        format!(
-            "import '/same.js'; import '{}'; postMessage('worker ran');",
-            other.url("/dep.js")
-        ),
-    );
-    worker
-        .headers
-        .push(("Content-Security-Policy".into(), "script-src 'self'".into()));
-    let server = Server::start(vec![
-        (
-            "/",
-            html(
-                "<script>window.msgs = []; const w = new Worker('/w.js', {type: 'module'});\
-                 w.onmessage = e => msgs.push(e.data); w.onerror = () => msgs.push('error');</script>",
-            ),
-        ),
-        ("/w.js", worker),
-        ("/same.js", resource("text/javascript", "")),
-    ]);
-    let net = net();
-    let mut page = page(&net, false);
-    load(&mut page, server.url("/"));
+/// A resource any origin may read (module scripts are fetched in CORS mode).
+fn cors(mut r: Resource) -> Resource {
+    r.headers
+        .push(("Access-Control-Allow-Origin".into(), "*".into()));
+    r
+}
+
+/// Waits until the page's `msgs` has an entry, then a little longer.
+fn wait_for_msgs(page: &mut Page) -> String {
     let start = Instant::now();
-    while server.hits("/same.js") == 0 && start.elapsed() < Duration::from_secs(60) {
-        page.run_for(Duration::from_millis(10));
-    }
-    let start = Instant::now();
-    while eval(&mut page, "msgs.length") == "0" && start.elapsed() < Duration::from_secs(10) {
+    while eval(page, "msgs.length") == "0" && start.elapsed() < Duration::from_secs(60) {
         page.run_for(Duration::from_millis(10));
     }
     page.run_for(Duration::from_millis(200));
-    assert_eq!(server.hits("/same.js"), 1);
-    assert_eq!(
-        other.hits("/dep.js"),
-        0,
-        "the worker's own script-src 'self'"
+    eval(page, "msgs.join('|')")
+}
+
+#[test]
+fn a_module_workers_static_imports_are_the_creators_fetches_and_its_dynamic_ones_its_own() {
+    // HTML "fetch a module worker script graph": every script of the graph, imports too, is
+    // fetched with the creator's settings object as the client and destination `worker`, so the
+    // creator's policy decides them (worker-src, falling back to script-src) and the violation is
+    // reported at the creator; an `import()` inside the worker is the worker's own fetch, decided
+    // by the policy container its main script's response initialized ("run a worker").
+    let other = Server::start(vec![
+        (
+            "/dep.js",
+            resource("text/javascript", "postMessage('dep ran');"),
+        ),
+        ("/static.js", cors(resource("text/javascript", ""))),
+        ("/dynamic.js", cors(resource("text/javascript", ""))),
+    ]);
+    let mut dynamic = resource(
+        "text/javascript",
+        format!(
+            "import '{}'; import('{}').then(() => postMessage('dynamic ran'), \
+             () => postMessage('dynamic failed'));",
+            other.url("/static.js"),
+            other.url("/dynamic.js")
+        ),
     );
-    let msgs = eval(&mut page, "msgs.join('|')");
-    assert_eq!(msgs, "error", "{msgs}");
+    dynamic
+        .headers
+        .push(("Content-Security-Policy".into(), "script-src 'self'".into()));
+    let start_worker = "<script>window.msgs = []; const w = new Worker(location.hash.slice(1), \
+                        {type: 'module'}); w.onmessage = e => msgs.push(e.data); \
+                        w.onerror = () => msgs.push('error');</script>";
+    let server = Server::start(vec![
+        (
+            "/strict",
+            with_csp(
+                html(&format!("{RECORD}{start_worker}")),
+                "script-src 'self' 'unsafe-inline'",
+            ),
+        ),
+        ("/open", html(start_worker)),
+        (
+            "/w.js",
+            resource(
+                "text/javascript",
+                format!(
+                    "import '/same.js'; import '{}'; postMessage('worker ran');",
+                    other.url("/dep.js")
+                ),
+            ),
+        ),
+        ("/d.js", dynamic),
+        ("/same.js", resource("text/javascript", "")),
+    ]);
+    let net = net();
+
+    // The creator's script-src 'self' blocks the worker's cross-origin static import (the worker's
+    // own response has no policy), and the creator's document gets the violation.
+    let mut strict = page(&net, false);
+    let mut url = server.url("/strict");
+    url.set_fragment(Some("/w.js"));
+    load(&mut strict, url);
+    assert_eq!(wait_for_msgs(&mut strict), "error");
+    assert_eq!(server.hits("/same.js"), 1);
+    assert_eq!(other.hits("/dep.js"), 0, "the creator's script-src 'self'");
+    let v = violations(&mut strict);
+    assert!(v.contains("\"d\":\"worker-src\""), "{v}");
+    assert!(v.contains("dep.js"), "{v}");
+    assert!(v.contains("\"t\":\"document\""), "{v}");
+
+    // A creator without a policy: the worker's own script-src 'self' does not decide its static
+    // import, and does block its `import()`.
+    let mut open = page(&net, false);
+    let mut url = server.url("/open");
+    url.set_fragment(Some("/d.js"));
+    load(&mut open, url);
+    assert_eq!(wait_for_msgs(&mut open), "dynamic failed");
+    assert_eq!(other.hits("/static.js"), 1);
+    assert_eq!(other.hits("/dynamic.js"), 0, "the worker's own script-src");
 }
 
 #[test]

@@ -35,6 +35,7 @@ fn serve(files: Vec<(&'static str, &'static str, &'static str)>) -> String {
                     return;
                 }
                 let mut length = 0usize;
+                let mut cookie = String::new();
                 loop {
                     let mut h = String::new();
                     if reader.read_line(&mut h).is_err() || h == "\r\n" || h.is_empty() {
@@ -43,18 +44,26 @@ fn serve(files: Vec<(&'static str, &'static str, &'static str)>) -> String {
                     if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = v.trim().parse().unwrap_or(0);
                     }
+                    if h.to_ascii_lowercase().starts_with("cookie:") {
+                        cookie = h["cookie:".len()..].trim().to_owned();
+                    }
                 }
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 let path = first.split(' ').nth(1).unwrap_or("/");
                 let path = path.split('?').next().unwrap_or("/");
                 let response = match files.iter().find(|(p, _, _)| *p == path) {
-                    Some((_, mime, body)) => format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    ),
+                    // (`{cookie}` in a file is the request's `Cookie` header)
+                    Some((_, mime, body)) => {
+                        let body = body.replace("{cookie}", &cookie);
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    }
                     None => {
-                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into()
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .into()
                     }
                 };
                 let _ = stream.write_all(response.as_bytes());
@@ -826,4 +835,52 @@ fn module_workers_run_their_module_graph() {
         .collect();
     got.sort();
     assert_eq!(got, ["Event", "early,dep,TypeError,function"]);
+}
+
+/// HTML "fetch a module worker script graph": the worker's `credentials` option is the script
+/// fetch options' credentials mode, so a module worker's static imports and the `import()`s its
+/// scripts make (HostLoadImportedModule: the referencing script's descendant fetch options) send
+/// cookies as it says: none for `omit`, same-origin ones by default.
+#[test]
+fn module_workers_fetch_their_imports_with_their_credentials_mode() {
+    let base = serve(vec![
+        ("/index.html", "text/html", "<!doctype html>"),
+        ("/cookie.js", "text/javascript", "export default '{cookie}';"),
+        (
+            "/static.js",
+            "text/javascript",
+            "import c from '/cookie.js?static'; postMessage(self.name + ':static:' + c);",
+        ),
+        (
+            "/dynamic.js",
+            "text/javascript",
+            "import('/cookie.js?' + self.name).then(m => postMessage(self.name + ':dynamic:' + m.default));",
+        ),
+    ]);
+    let (mut page, _net) = page_at(&base, "/index.html");
+    eval(
+        &mut page,
+        "document.cookie = 'c=1'; var log = []; \
+         for (const script of ['/static.js', '/dynamic.js']) { \
+           for (const credentials of ['omit', 'same-origin']) { \
+             const w = new Worker(script, { type: 'module', credentials, name: credentials }); \
+             w.onmessage = e => log.push(e.data); \
+           } \
+         } 'ok'",
+    );
+    wait_for(&mut page, "log.length >= 4");
+    let mut got: Vec<String> = eval(&mut page, "log.join('|')")
+        .split('|')
+        .map(str::to_owned)
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "omit:dynamic:",
+            "omit:static:",
+            "same-origin:dynamic:c=1",
+            "same-origin:static:c=1"
+        ]
+    );
 }

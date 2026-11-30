@@ -233,7 +233,11 @@ impl SharedWorkerImpl for Engine {
         let (outside, inside) = self.new_entangled_ports(global);
         let h = self.alloc(Object::SharedWorker { port: outside });
         let (client, rx) = mpsc::channel();
-        self.workers.borrow_mut().push(WorkerLink { worker: h, rx });
+        self.workers.borrow_mut().push(WorkerLink {
+            worker: h,
+            rx,
+            creator: Some(doc),
+        });
         // The creator's request policy decides whether the script is fetched at all.
         let creator = self.request_client(doc);
         if creator.csp.is_some() {
@@ -257,6 +261,9 @@ impl SharedWorkerImpl for Engine {
         };
         let key: Key = (storage_key, url.to_string(), name.clone());
         let wanted = (module, credentials, extended_lifetime);
+        // (a worker this constructor starts reports its graph fetches' violations here: they are
+        // made with this document's client)
+        let creator_link = (client.clone(), self.waker());
         let connect = Connect {
             port: Box::new(self.export_port(inside)),
             client,
@@ -320,6 +327,7 @@ impl SharedWorkerImpl for Engine {
                 to_parent,
                 inbox,
                 creator: Some(creator),
+                creator_link: Some(creator_link),
                 blob_url_entry,
                 module: module.then_some(credentials),
             };

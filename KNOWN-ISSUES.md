@@ -169,8 +169,6 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   what `Date.now()` returns right after it. (ref 920)
 - A `fetch()` or XMLHttpRequest whose header value holds a control byte (other than tab) fails instead of sending it.
   (ref 902)
-- A module worker (`new Worker(url, {type: 'module'})`, or a `SharedWorker`) does not follow its `credentials`
-  option when it fetches its script: with `omit` and with `include` the wrong cookies can be sent. (ref 1048)
 - **Service workers.** `navigator.serviceWorker` is missing: no registration, no worker that controls pages, no fetch
   interception. The Cache API (`caches`) works in windows and dedicated workers, but its storage is per origin (not
   partitioned by the top-level site), it does not count towards `navigator.storage.estimate()`, and a cache name with
@@ -204,6 +202,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **WebAssembly modules through message ports.** A `WebAssembly.Module` crosses to a worker or a same-site window
   with `postMessage`, but not through a `MessagePort` or a `BroadcastChannel` (a `DataCloneError`), and a
   `WebAssembly.Memory` or `Module` in a transfer list does not throw a `DataCloneError`. (ref 752)
+- **Web Audio: no script or media element sources.** `createScriptProcessor()`, `audioWorklet` and
+  `createMediaElementSource()` are missing, so games and players that feed their own sound into Web Audio (many
+  Emscripten builds) stop with a `TypeError` while starting. (ref 1061)
 - **Web Audio output device change.** An `AudioContext` stops with an `error` event when the default output device
   changes or is removed, instead of moving to the new device. (ref 125)
 

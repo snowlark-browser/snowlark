@@ -664,6 +664,7 @@ impl Engine {
             to_parent,
             inbox,
             creator: None,
+            creator_link: None,
             blob_url_entry: None,
             module: None,
             service_worker: Some(SwStart {

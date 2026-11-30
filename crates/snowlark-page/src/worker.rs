@@ -55,6 +55,10 @@ pub enum FromWorker {
     },
     /// The script could not be fetched or did not compile: a plain `error` event.
     LoadFailed,
+    /// A CSP violation of one of the worker's module script graph fetches, whose client is the
+    /// creator's settings object (HTML "fetch a module worker script graph"): the creator reports
+    /// it (CSP §5.3).
+    Violation(snowlark_net::csp::Violation),
     Closed,
 }
 
@@ -79,6 +83,9 @@ pub struct WorkerObject {
 pub struct WorkerLink {
     pub worker: Handle,
     pub rx: mpsc::Receiver<FromWorker>,
+    /// The document of the settings object that created the worker, where its graph fetches'
+    /// violations are reported ([`FromWorker::Violation`]).
+    pub creator: Option<snowlark_dom::NodeId>,
 }
 
 /// The worker side's link to its parent.
@@ -91,6 +98,9 @@ pub struct WorkerScope {
     /// The creating document's request client: the main script's fetch is the creator's, and a
     /// `blob:` or `data:` worker takes its CSP list.
     pub creator: Option<Arc<snowlark_net::Client>>,
+    /// Where the creator hears of the CSP violations of fetches made with its client
+    /// ([`FromWorker::Violation`]).
+    pub creator_link: Option<(mpsc::Sender<FromWorker>, Arc<Waker>)>,
     /// The script URL's blob URL entry, held by the creator when it parsed the URL
     /// ([`snowlark_net::Request::blob_url_entry`]).
     pub blob_url_entry: Option<u64>,
@@ -120,6 +130,8 @@ pub struct WorkerInit {
     pub inbox: mpsc::Receiver<ToWorker>,
     /// The creating document's request client.
     pub creator: Option<Arc<snowlark_net::Client>>,
+    /// Where the creator hears of violations ([`WorkerScope::creator_link`]).
+    pub creator_link: Option<(mpsc::Sender<FromWorker>, Arc<Waker>)>,
     /// The script URL's blob URL entry ([`WorkerScope::blob_url_entry`]).
     pub blob_url_entry: Option<u64>,
     /// A module worker's credentials mode ([`WorkerScope::module`]).
@@ -545,13 +557,13 @@ impl Engine {
         let module = self.worker_scope.borrow().as_ref().and_then(|w| w.module);
         if let Some(credentials) = module {
             let key = crate::script::module_key(self.module_map_id(cx), url.as_str(), "javascript");
+            // ("fetch a worklet/module worker script graph" step 1: the options' credentials mode is
+            // the worker's, so its imports and `import()`s fetch with it too)
             self.modules.borrow_mut().options.insert(
                 key,
                 crate::script::ModuleOptions {
-                    worker: Some(crate::script::WorkerModuleFetch {
-                        credentials,
-                        top_level: true,
-                    }),
+                    worker: Some(crate::script::WorkerModuleFetch { top_level: true }),
+                    credentials,
                     ..Default::default()
                 },
             );
@@ -606,20 +618,19 @@ impl Engine {
     // ----- the parent side ---------------------------------------------------------------------------
 
     /// Takes the workers' messages and queues their events. Returns whether anything arrived.
-    pub(crate) fn poll_workers(&self, _cx: &mut Cx) -> bool {
+    pub(crate) fn poll_workers(&self, cx: &mut Cx) -> bool {
         let mut progressed = false;
         let mut i = 0;
         loop {
-            let (worker, msg) = {
+            let (worker, creator, msg) = {
                 let links = self.workers.borrow();
                 let Some(link) = links.get(i) else { break };
-                match link.rx.try_recv() {
-                    Ok(m) => (link.worker, Some(m)),
-                    Err(mpsc::TryRecvError::Empty) => (link.worker, None),
-                    Err(mpsc::TryRecvError::Disconnected) => {
-                        (link.worker, Some(FromWorker::Closed))
-                    }
-                }
+                let msg = match link.rx.try_recv() {
+                    Ok(m) => Some(m),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => Some(FromWorker::Closed),
+                };
+                (link.worker, link.creator, msg)
             };
             let Some(msg) = msg else {
                 i += 1;
@@ -635,6 +646,12 @@ impl Engine {
                 FromWorker::Closed => {
                     self.workers.borrow_mut().remove(i);
                     continue;
+                }
+                // (the creator's own violation: reported whether or not the worker still runs)
+                FromWorker::Violation(v) => {
+                    if let Some(doc) = creator.filter(|&d| self.dom().is_alive(d)) {
+                        self.report_violation(cx, doc, None, &v, None);
+                    }
                 }
                 _ if terminated => {}
                 FromWorker::Message(bytes, transferred) => {
@@ -837,6 +854,7 @@ impl WorkerImpl for Engine {
                 sw_backend: Some(self.sw_backend()),
                 service_worker: None,
                 shared: None,
+                creator_link: Some((to_parent.clone(), self.waker())),
                 to_parent,
                 inbox,
                 creator,
@@ -854,7 +872,11 @@ impl WorkerImpl for Engine {
             waker,
             terminated: false,
         })));
-        self.workers.borrow_mut().push(WorkerLink { worker: h, rx });
+        self.workers.borrow_mut().push(WorkerLink {
+            worker: h,
+            rx,
+            creator: creator_doc,
+        });
         Ok(h)
     }
 }

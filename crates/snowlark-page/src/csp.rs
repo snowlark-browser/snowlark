@@ -594,6 +594,24 @@ impl Engine {
         })
     }
 
+    /// In a worker, for a fetch whose client is the creator's settings object (a module worker's
+    /// script graph): an observer that sends its CSP violations to the creator, whose policy they
+    /// are (CSP §5.3 "report a violation": the violation's global object is the client's).
+    fn creator_violation_observer(&self, client: &Arc<Client>) -> Option<Observer> {
+        let ws = self.worker_scope.borrow();
+        let ws = ws.as_ref()?;
+        if !ws.creator.as_ref().is_some_and(|c| Arc::ptr_eq(c, client)) {
+            return None;
+        }
+        let (tx, waker) = ws.creator_link.clone()?;
+        Some(Arc::new(move |e: &FetchEvent| {
+            if let FetchEvent::Violation(v) = e {
+                let _ = tx.send(crate::worker::FromWorker::Violation(v.clone()));
+                waker.wake();
+            }
+        }))
+    }
+
     /// The request client and violation observer for the document's renderer's fetches.
     pub(crate) fn fetch_policy(&self, doc: NodeId) -> snowlark_render::FetchPolicy {
         let client = self.request_client(doc);
@@ -618,8 +636,11 @@ impl Engine {
         let reports = request
             .client
             .as_ref()
-            .is_some_and(|c| c.csp.is_some())
-            .then(|| self.violation_observer(doc));
+            .filter(|c| c.csp.is_some())
+            .map(|c| {
+                self.creator_violation_observer(c)
+                    .unwrap_or_else(|| self.violation_observer(doc))
+            });
         let observer: Option<Observer> = match (observer, reports) {
             (Some(a), Some(b)) => Some(Arc::new(move |e: &FetchEvent| {
                 a(e);

@@ -883,19 +883,20 @@ impl Engine {
                             if let Ok(u) = url::Url::parse(&o.referrer) {
                                 r.referrer = snowlark_net::Referrer::Url(u);
                             }
-                            // A module worker's scripts (HTML "fetch a single module script"): its
-                            // credentials mode and destination; its main script same-origin, the
-                            // creator's fetch (as a classic worker's main script is).
+                            // A module worker's script graph (HTML "fetch a module worker script
+                            // graph"): every script of it, imports too, is fetched with the
+                            // creator's settings object as the client and the worker's
+                            // destination, so the creator's policy decides them (and hears of
+                            // their violations); its main script in same-origin mode.
                             if let Some(w) = o.worker {
-                                r.credentials = w.credentials;
                                 r.destination = self.worker_destination();
-                                if w.top_level {
-                                    r.mode = snowlark_net::Mode::SameOrigin;
-                                    let ws = self.worker_scope.borrow();
-                                    if let Some(ws) = ws.as_ref() {
-                                        if let Some(c) = &ws.creator {
-                                            r.client = Some(c.clone());
-                                        }
+                                let ws = self.worker_scope.borrow();
+                                if let Some(ws) = ws.as_ref() {
+                                    if let Some(c) = &ws.creator {
+                                        r.client = Some(c.clone());
+                                    }
+                                    if w.top_level {
+                                        r.mode = snowlark_net::Mode::SameOrigin;
                                         r.blob_url_entry = ws.blob_url_entry;
                                     }
                                 }
