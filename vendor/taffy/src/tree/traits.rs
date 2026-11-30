@@ -361,6 +361,12 @@ pub trait LayoutGridContainer: LayoutPartialTree {
     fn set_subgrid_tracks(&mut self, _node_id: NodeId, _tracks: &crate::style::SubgridTracks<Self::CustomIdent>) -> bool {
         false
     }
+
+    /// Snowlark patch: whether `node_id` is being measured as if it had no children, as size containment
+    /// measures a box (CSS Contain 2 §3.2), rather than having none
+    fn children_ignored(&self, _node_id: NodeId) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "block_layout")]

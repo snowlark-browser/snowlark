@@ -676,6 +676,204 @@ fn auto_repetitions_floor_each_track_at_one_pixel() {
 }
 
 #[test]
+fn grid_lanes_auto_fit_occupies_the_unoccupied_tracks_among_the_first_n() {
+    // css-grid-3 §3.3.1: with items in tracks 1 and 3 and three auto-placed items (N = 3), tracks 1 to 3 are
+    // occupied and the auto-fit tracks after them collapse, so no auto-placed item goes to track 4: the second
+    // and third auto-placed items stack in tracks 3 and 1.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(1000.0);
+        s.fit_tolerance = Some(LengthPercentage::px(0.0));
+        s.grid_template_columns = tracks(vec![TrackListItem::Repeat {
+            count: RepeatCount::AutoFit,
+            tracks: vec![TrackSize::Breadth(TrackBreadth::LengthPercentage(
+                LengthPercentage::px(100.0),
+            ))],
+            line_names: Vec::new(),
+        }]);
+    });
+    for col in [1, 3] {
+        t.doc.block(grid, |s| {
+            s.height = SizeValue::px(100.0);
+            s.grid_column_start = GridLine::Line(col);
+            s.grid_column_end = GridLine::Line(col + 1);
+        });
+    }
+    let auto: Vec<_> = (0..3)
+        .map(|_| t.doc.block(grid, |s| s.height = SizeValue::px(100.0)))
+        .collect();
+    let f = t.run(1200.0, 600.0);
+    let g = rect(&f, grid);
+    let at = |node| {
+        let r = rect(&f, node);
+        (r.x - g.x, r.y - g.y)
+    };
+    assert_eq!(at(auto[0]), (100.0, 0.0));
+    assert_eq!(at(auto[1]), (200.0, 100.0));
+    assert_eq!(at(auto[2]), (0.0, 100.0));
+}
+
+#[test]
+fn an_empty_row_lanes_container_takes_no_block_size_from_its_tracks() {
+    // css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-006: `min-height: 60px` gives two 50px
+    // auto-fill rows (css-grid-2 §7.2.3.2), but with no item in them the container is only its min-height tall.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(100.0);
+        s.min_height = SizeValue::px(60.0);
+        s.grid_template_rows = tracks(vec![TrackListItem::Repeat {
+            count: RepeatCount::AutoFill,
+            tracks: vec![TrackSize::Breadth(TrackBreadth::LengthPercentage(
+                LengthPercentage::px(50.0),
+            ))],
+            line_names: Vec::new(),
+        }]);
+    });
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, grid).height, 60.0);
+
+    // grid-lanes-contain-intrinsic-size-row-004: under size containment the items are ignored, not missing,
+    // and the container is as tall as its rows (two 35px rows and a 5px gap)
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(100.0);
+        s.row_gap = Some(LengthPercentage::px(5.0));
+        s.size_containment = SizeContainment {
+            width: true,
+            height: true,
+            ..Default::default()
+        };
+        s.grid_template_rows = tracks(vec![px_track(35.0), px_track(35.0)]);
+    });
+    for _ in 0..4 {
+        t.doc.block(grid, |s| s.height = SizeValue::px(20.0));
+    }
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, grid).height, 75.0);
+}
+
+#[test]
+fn a_subgrids_areas_add_no_tracks_in_its_subgridded_axis() {
+    // css-grid/grid-lanes/subgrid/.../column-line-names-013: a subgrid spanning one column whose
+    // `grid-template-areas` is two columns wide; its explicit grid there is its span (css-grid-2 §9), so the
+    // item in the area fills the one column (an item past the parent's tracks panicked)
+    for lanes in [false, true] {
+        let mut t = T::new();
+        let r0 = t.root();
+        let grid = t.doc.block(r0, |s| {
+            s.display = Display::GRID;
+            s.grid_lanes = lanes;
+            s.width = SizeValue::px(100.0);
+            s.grid_template_columns = tracks(vec![px_track(100.0)]);
+        });
+        let sub = t.doc.block(grid, |s| {
+            s.display = Display::GRID;
+            s.grid_template_subgrid = (true, false);
+            s.grid_template_areas = Some(GridTemplateAreas {
+                areas: vec![GridArea {
+                    name: "item".into(),
+                    row_start: 1,
+                    row_end: 3,
+                    column_start: 1,
+                    column_end: 3,
+                }],
+                rows: 2,
+                columns: 2,
+            });
+        });
+        let item = t.doc.block(sub, |s| {
+            s.height = SizeValue::px(100.0);
+            s.grid_row_start = GridLine::Named("item".into(), 0);
+            s.grid_row_end = GridLine::Named("item".into(), 0);
+            s.grid_column_start = GridLine::Named("item".into(), 0);
+            s.grid_column_end = GridLine::Named("item".into(), 0);
+        });
+        let f = t.run(400.0, 400.0);
+        let r = rect(&f, item);
+        assert_eq!((r.width, r.height), (100.0, 100.0), "lanes: {lanes}");
+    }
+}
+
+#[test]
+fn an_auto_placed_subgrid_in_grid_lanes_takes_none_of_its_line_names() {
+    // css-grid/grid-lanes/subgrid/.../column-line-names-016: an auto-placed subgrid's place in a grid lanes
+    // container is only known after track sizing, so it takes none of the container's line names. With no
+    // line `a` in the subgrid, `span a / a 8` spans the whole subgrid (the implicit lines named `a` are
+    // clamped away); with the container's `a` on its last line it would span only the last column.
+    let mut t = T::new();
+    let r0 = t.root();
+    let a: std::sync::Arc<str> = "a".into();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(40.0);
+        s.grid_template_columns = TrackList {
+            items: (0..4).map(|_| px_track(10.0)).collect(),
+            line_names: vec![
+                Vec::new(),
+                Vec::new(),
+                vec![a.clone()],
+                vec![a.clone()],
+                vec![a.clone()],
+            ],
+        };
+    });
+    let sub = t.doc.block(grid, |s| {
+        s.display = Display::GRID;
+        s.grid_template_subgrid = (true, false);
+        s.grid_column_start = GridLine::Auto;
+        s.grid_column_end = GridLine::Span(2);
+    });
+    let x = t.doc.block(sub, |s| {
+        s.height = SizeValue::px(10.0);
+        s.grid_column_start = GridLine::NamedSpan(a.clone(), 1);
+        s.grid_column_end = GridLine::Named(a.clone(), 8);
+    });
+    let f = t.run(400.0, 400.0);
+    let (g, r) = (rect(&f, grid), rect(&f, x));
+    assert_eq!((r.x - g.x, r.width), (0.0, 20.0));
+}
+
+#[test]
+fn a_row_subgrid_in_row_lanes_takes_the_lanes_rows() {
+    // css-grid-3 §3.2: a subgrid in a grid lanes container takes the container's tracks in the grid axis,
+    // and its items size them: the second row grows to the subgrid's 70px item
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(300.0);
+        s.grid_template_rows = tracks(vec![
+            px_track(50.0),
+            TrackListItem::Track(TrackSize::Breadth(TrackBreadth::Auto)),
+        ]);
+    });
+    let sub = t.doc.block(grid, |s| {
+        s.display = Display::GRID;
+        s.grid_template_subgrid = (false, true);
+        s.grid_template_columns = tracks(vec![px_track(40.0)]);
+        s.grid_row_start = GridLine::Line(1);
+        s.grid_row_end = GridLine::Line(3);
+    });
+    let first = t.doc.block(sub, |s| s.height = SizeValue::px(10.0));
+    let second = t.doc.block(sub, |s| s.height = SizeValue::px(70.0));
+    let f = t.run(400.0, 400.0);
+    let (g, a, b) = (rect(&f, grid), rect(&f, first), rect(&f, second));
+    assert_eq!((a.y - g.y, b.y - g.y), (0.0, 50.0));
+    assert_eq!(g.height, 120.0);
+}
+
+#[test]
 fn grid_lanes_row_lanes_stack_items_inline_at_their_own_width() {
     // css-grid-3 §2.3: with only `grid-template-rows`, the rows are the grid axis and items stack
     // in the inline axis, each at its fit-content width (§6.4: at the start of its slot).

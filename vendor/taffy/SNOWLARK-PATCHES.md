@@ -55,7 +55,8 @@ the source; `git log -p vendor/taffy` shows the diff.
     subgrid itself takes no part there and is stretched. The parent then hands the subgrid its used tracks
     (`LayoutGridContainer::set_subgrid_tracks`), and the tree lays it out with `Style::subgrid_view`: those
     tracks at fixed sizes, the parent's line names before its own, its gutter (its gap, or the parent's for
-    `normal`), and its items clamped to that explicit grid. Upstream had no subgrid.
+    `normal`), and its items clamped to that explicit grid. In a subgridded axis the explicit grid is the
+    subgrid's span: its `grid-template-areas` names lines but adds no tracks. Upstream had no subgrid.
 12. **An item's percentage padding counts in its flex base size** (`compute/flexbox.rs`,
     `determine_flex_base_size`): the item is measured without a main-axis parent size, so its own
     percentage padding and border resolved to zero there in a row container. css-flexbox-1 §4.2 resolves
@@ -114,8 +115,15 @@ the source; `git log -p vendor/taffy` shows the diff.
     collapse, explicit placement ignored, tracks not stretched) and the repetitions counted with those
     sizes (`explicit_grid.rs` `compute_explicit_grid_size_in_axis_with`; a regular grid repeats such a
     listing once). A sizing keyword on an item measures it under the space it names
-    (`GridItem::keyword_adjusted_available_space`, now `pub(crate)`). Not yet: dense packing,
-    stacking-axis self-alignment, the baseline sharing of §6.5, subgrids, fragmentation.
+    (`GridItem::keyword_adjusted_available_space`, now `pub(crate)`). The auto-fit heuristic counts its N
+    tracks from the first track of the grid, occupied or not (the reading WPT's auto-fit tests take). An
+    empty container with rows as its grid axis takes no block size from its tracks, unless it is measured
+    without its children for size containment (`LayoutGridContainer::children_ignored`). Not yet: dense packing,
+    stacking-axis self-alignment, the baseline sharing of §6.5, fragmentation. A subgrid item (§3.2) is
+    subgridded in the grid axis only: its items take part in the grid axis's track sizing from each place it
+    could have (`subgrid::collect_lanes_subgrids`), and once placed it is told the tracks it spans
+    (`subgrid::set_lanes_subgrid_tracks`); an auto-placed one takes none of the container's line names, its
+    place being unknown when they would be mapped.
 19. **Auto repetitions floor each track at 1px** (`explicit_grid.rs`
     `compute_explicit_grid_size_in_axis_with`): css-grid-2 §7.2.3.2 has the UA floor each repeated track's
     size when counting repetitions, suggesting 1px. Upstream divided by the gaps alone, so zero-sized

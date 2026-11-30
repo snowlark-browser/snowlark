@@ -1616,6 +1616,10 @@ impl<S: Style> taffy::LayoutGridContainer for Tree<'_, '_, S> {
         n.cache.clear();
         true
     }
+
+    fn children_ignored(&self, node: taffy::NodeId) -> bool {
+        self.empty == Some(node)
+    }
 }
 
 // ----- entry points -----

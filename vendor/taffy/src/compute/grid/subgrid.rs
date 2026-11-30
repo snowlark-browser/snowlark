@@ -116,6 +116,33 @@ pub(super) fn collect_subgrids<Tree: LayoutGridContainer>(
     subgrids
 }
 
+/// The subgrids among a grid lanes container's items, as [`collect_subgrids`]; an auto-placed one
+/// (`auto_placed`, by index) takes none of the container's line names, since its place is only known after
+/// track sizing
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_lanes_subgrids<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    items: &mut [GridItem],
+    auto_placed: &[bool],
+    column_names: &GridLineNames<Tree::CustomIdent>,
+    row_names: &GridLineNames<Tree::CustomIdent>,
+    parent_gap: Size<f32>,
+    inner_width: Option<f32>,
+) -> Vec<Subgrid<Tree::CustomIdent>> {
+    let none = GridLineNames::default();
+    let mut subgrids = Vec::new();
+    for (index, item) in items.iter_mut().enumerate() {
+        if item.subgrid.width || item.subgrid.height {
+            let (columns, rows) =
+                if auto_placed.get(index).copied().unwrap_or(false) { (&none, &none) } else { (column_names, row_names) };
+            if let Some(subgrid) = make_subgrid(tree, item, index, columns, rows, parent_gap, inner_width) {
+                subgrids.push(subgrid);
+            }
+        }
+    }
+    subgrids
+}
+
 /// A subgrid for `item`, told its tracks (sizes unknown yet), with its own items placed; `None` (and the
 /// item made an ordinary one) when the tree does not lay it out as a subgrid
 fn make_subgrid<Tree: LayoutGridContainer>(
@@ -230,8 +257,11 @@ fn place_subgrid_items<Tree: LayoutGridContainer>(tree: &mut Tree, subgrid: &mut
         AbsoluteAxis::Vertical,
     );
     let mut name_resolver = NamedLineResolver::new(&style, col_repetitions, row_repetitions);
-    let explicit_cols = template_cols.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS);
-    let explicit_rows = template_rows.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS);
+    // In a subgridded axis the explicit grid is the subgrid's span: its areas name lines but add no tracks
+    let area_cols = if subgrid.axes.width { 0 } else { name_resolver.area_column_count() };
+    let area_rows = if subgrid.axes.height { 0 } else { name_resolver.area_row_count() };
+    let explicit_cols = template_cols.max(area_cols).min(MAX_GRID_TRACKS);
+    let explicit_rows = template_rows.max(area_rows).min(MAX_GRID_TRACKS);
     name_resolver.set_explicit_column_count(explicit_cols);
     name_resolver.set_explicit_row_count(explicit_rows);
     let (align_items, justify_items) = (style.align_items(), style.justify_items());
@@ -484,6 +514,29 @@ fn flatten<Tree: LayoutGridContainer>(
         out.push(item);
     }
     subgrid.nested = nested;
+}
+
+/// Tell `item`, a grid lanes container's item that is a subgrid in the grid axis, its used tracks at the place
+/// it was given (its lines and track indexes set; the tracks aligned); an auto-placed one takes none of the
+/// container's line names
+#[allow(clippy::too_many_arguments)]
+pub(super) fn set_lanes_subgrid_tracks<Tree: LayoutGridContainer>(
+    tree: &mut Tree,
+    item: &mut GridItem,
+    auto_placed: bool,
+    column_names: &GridLineNames<Tree::CustomIdent>,
+    row_names: &GridLineNames<Tree::CustomIdent>,
+    parent_gap: Size<f32>,
+    inner_width: Option<f32>,
+    columns: &[GridTrack],
+    rows: &[GridTrack],
+    rtl: bool,
+) {
+    let none = GridLineNames::default();
+    let (column_names, row_names) = if auto_placed { (&none, &none) } else { (column_names, row_names) };
+    if let Some(subgrid) = make_subgrid(tree, item, 0, column_names, row_names, parent_gap, inner_width) {
+        set_subgrid_tracks(tree, core::slice::from_ref(&subgrid), core::slice::from_ref(item), columns, rows, true, rtl);
+    }
 }
 
 /// Remove the items of the subgrids subgridded in rows only (to add them again for new column sizes)

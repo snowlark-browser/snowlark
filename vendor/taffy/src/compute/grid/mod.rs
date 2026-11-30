@@ -387,8 +387,13 @@ fn grid_layout<Tree: LayoutGridContainer>(tree: &mut Tree, node: NodeId, inputs:
 
     // Clamp the explicit grid to MAX_GRID_TRACKS tracks in each axis
     // https://www.w3.org/TR/css-grid-1/#overlarge-grids
-    let explicit_col_count = grid_template_col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS);
-    let explicit_row_count = grid_template_row_count.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS);
+    // Snowlark patch: in a subgridded axis the explicit grid is the subgrid's span (css-grid-2 §9): its own
+    // `grid-template-areas` names lines but adds no tracks
+    let subgridded = style.subgridded();
+    let area_columns = if subgridded.width { 0 } else { name_resolver.area_column_count() };
+    let area_rows = if subgridded.height { 0 } else { name_resolver.area_row_count() };
+    let explicit_col_count = grid_template_col_count.max(area_columns).min(MAX_GRID_TRACKS);
+    let explicit_row_count = grid_template_row_count.max(area_rows).min(MAX_GRID_TRACKS);
 
     name_resolver.set_explicit_column_count(explicit_col_count);
     name_resolver.set_explicit_row_count(explicit_row_count);
@@ -443,7 +448,6 @@ fn grid_layout<Tree: LayoutGridContainer>(tree: &mut Tree, node: NodeId, inputs:
     #[allow(unused_mut)]
     let mut final_row_counts = *cell_occupancy_matrix.track_counts(AbsoluteAxis::Vertical);
     // Snowlark patch: a subgrid has no implicit tracks in its subgridded axes (css-grid-2 §9)
-    let subgridded = style.subgridded();
     if subgridded.width {
         subgrid::clamp_to_subgrid(&mut items, &mut final_col_counts, AbsoluteAxis::Horizontal);
     }

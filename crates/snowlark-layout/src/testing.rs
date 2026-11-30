@@ -72,6 +72,8 @@ pub struct TestStyle {
     pub grid_lanes: bool,
     /// `fit-tolerance` (`None` is `infinite`).
     pub fit_tolerance: Option<LengthPercentage>,
+    /// `grid-template-columns`/`-rows` is `subgrid` (columns, rows).
+    pub grid_template_subgrid: (bool, bool),
     pub grid_row_start: GridLine,
     pub grid_row_end: GridLine,
     pub grid_column_start: GridLine,
@@ -234,6 +236,7 @@ impl Default for TestStyle {
             grid_auto_flow: GridAutoFlow::default(),
             grid_lanes: false,
             fit_tolerance: Some(LengthPercentage::px(16.0)),
+            grid_template_subgrid: (false, false),
             grid_row_start: GridLine::Auto,
             grid_row_end: GridLine::Auto,
             grid_column_start: GridLine::Auto,
@@ -616,6 +619,9 @@ impl Style for Arc<TestStyle> {
     }
     fn fit_tolerance(&self) -> Option<LengthPercentage> {
         self.fit_tolerance
+    }
+    fn grid_template_subgrid(&self) -> (bool, bool) {
+        self.grid_template_subgrid
     }
     fn grid_row_start(&self) -> GridLine {
         self.grid_row_start.clone()

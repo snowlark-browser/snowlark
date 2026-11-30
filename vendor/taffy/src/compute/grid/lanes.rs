@@ -7,6 +7,7 @@
 use super::super::common::scrollable_overflow::{ScrollableOverflowContainer, finalize_scrollable_overflow};
 use super::alignment::{align_and_position_item, align_tracks};
 use super::explicit_grid::{AutoRepeatStrategy, compute_explicit_grid_size_in_axis_with, initialize_grid_tracks};
+use super::subgrid;
 use super::track_sizing::{
     determine_if_item_crosses_flexible_or_intrinsic_tracks, resolve_item_track_indexes, track_sizing_algorithm,
 };
@@ -168,7 +169,16 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
         } else {
             name_resolver.resolve_column_names(&child_style.grid_column()).into_origin_zero(explicit)
         });
+        // §3.2: a subgrid takes the container's tracks in the grid axis; the stacking axis has none to give
+        let subgrid_axes = child_style.subgrid();
+        let subgrid_axes = Size {
+            width: subgrid_axes.width && !rows_are_grid,
+            height: subgrid_axes.height && rows_are_grid,
+        };
         let mut item = GridItem::new_with_style_and_order(child, child_style, align_items, justify_items, index as u16);
+        if subgrid_axes.width || subgrid_axes.height {
+            subgrid::mark_subgrid(&mut item, subgrid_axes);
+        }
         start_in_stacking_axis(&mut item, stack_axis);
         items.push(item);
     }
@@ -208,23 +218,15 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
     let counts = TrackCounts::from_raw(negative, explicit, positive);
     let track_count = counts.len();
 
-    // §3.3.1: an auto-fit repetition's tracks are occupied when an explicitly placed item is in them, and so are
-    // the first unoccupied tracks up to the sum of the spans of the auto-placed items
-    let mut occupied: Vec<bool> = (0..track_count).map(|_| false).collect();
+    // §3.3.1: an auto-fit repetition's tracks are occupied when an explicitly placed item is in them, and the
+    // unoccupied tracks are occupied up to the Nth track of the grid, N the sum of the spans of the auto-placed
+    // items (the tracks are counted from the first one, occupied or not: with items in tracks 1 and 3 and three
+    // auto-placed items, tracks 1 to 3 are occupied and track 4 is collapsed)
+    let mut occupied: Vec<bool> = (0..track_count).map(|index| index < auto_span_sum).collect();
     for lines in definite.iter().flatten() {
         let range = counts.oz_line_range_to_track_range(*lines);
         for track in range.start.max(0) as usize..(range.end.max(0) as usize).min(track_count) {
             occupied[track] = true;
-        }
-    }
-    let mut unclaimed = auto_span_sum;
-    for slot in occupied.iter_mut() {
-        if unclaimed == 0 {
-            break;
-        }
-        if !*slot {
-            *slot = true;
-            unclaimed -= 1;
         }
     }
     let mut grid_tracks: Vec<GridTrack> = GridTrackVec::new();
@@ -255,12 +257,16 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
     // it were placed at every line it could start at
     let (column_counts, row_counts) = if rows_are_grid { (stack_counts, counts) } else { (counts, stack_counts) };
     let mut sizing_items: Vec<GridItem> = Vec::new();
+    let mut sizing_auto: Vec<bool> = Vec::new();
     for (index, item) in items.iter().enumerate() {
         let span = spans[index] as usize;
         let mut add = |tree: &mut Tree, lines: Line<OriginZeroLine>| {
             let child_style = tree.get_grid_child_style(item.node);
             let mut copy =
                 GridItem::new_with_style_and_order(item.node, child_style, align_items, justify_items, item.source_order);
+            if item.subgrid.width || item.subgrid.height {
+                subgrid::mark_subgrid(&mut copy, item.subgrid);
+            }
             start_in_stacking_axis(&mut copy, stack_axis);
             set_lines(&mut copy, rows_are_grid, lines);
             sizing_items.push(copy);
@@ -276,11 +282,41 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
                 }
             }
         }
+        sizing_auto.resize(sizing_items.len(), definite[index].is_none());
     }
     resolve_item_track_indexes(&mut sizing_items, column_counts, row_counts);
     {
         let (columns, rows) = by_abs(rows_are_grid, &mut grid_tracks, &mut stack_tracks);
         determine_if_item_crosses_flexible_or_intrinsic_tracks(&mut sizing_items, columns, rows);
+    }
+    // §3.2 (css-grid-2 §9): the items of a subgrid take part in the sizing of the grid axis's tracks, from
+    // each place the subgrid could have, as the subgrid's own contributions would
+    let subgrid_gap = Size {
+        width: gap.width.resolve_or_zero(inner_node_size.width, |val, basis| tree.calc(val, basis)),
+        height: gap.height.resolve_or_zero(inner_node_size.width, |val, basis| tree.calc(val, basis)),
+    };
+    if sizing_items.iter().any(|item| item.subgrid.width || item.subgrid.height) {
+        let mut subgrids = subgrid::collect_lanes_subgrids(
+            tree,
+            &mut sizing_items,
+            &sizing_auto,
+            &detailed_column_line_names,
+            &detailed_row_line_names,
+            subgrid_gap,
+            inner_node_size.width,
+        );
+        let (columns, rows) = by_abs(rows_are_grid, &mut grid_tracks, &mut stack_tracks);
+        subgrid::add_subgrid_items(
+            tree,
+            &mut subgrids,
+            &mut sizing_items,
+            columns,
+            rows,
+            column_counts,
+            row_counts,
+            subgrid_gap,
+            rows_are_grid,
+        );
     }
     track_sizing_algorithm(
         tree,
@@ -301,7 +337,11 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
 
     // §5: the container's size in the grid axis is that of its tracks, as for a grid container
     let resolved_style_size = known_dimensions.or(preferred_size);
-    let grid_track_sum: f32 = grid_tracks.iter().map(|track| track.base_size).sum();
+    // An empty container with rows as its grid axis has no intrinsic block size: its tracks hold no item, so
+    // only its own sizes (such as a min-height) give it one. In the inline axis the tracks still count, as for
+    // a grid container, and so they do for a box measured without its children for size containment.
+    let empty_rows = rows_are_grid && items.is_empty() && !tree.children_ignored(node);
+    let grid_track_sum: f32 = if empty_rows { 0.0 } else { grid_tracks.iter().map(|track| track.base_size).sum() };
     let grid_inset = match grid_axis {
         AbstractAxis::Inline => content_box_inset.horizontal_axis_sum(),
         AbstractAxis::Block => content_box_inset.vertical_axis_sum(),
@@ -389,12 +429,30 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
         let position = running[start..start + span].iter().copied().fold(0.0, f32_max);
         let area = track_area(&grid_tracks, start, span);
         let basis = inline_basis.unwrap_or(area);
+        set_lines(item, rows_are_grid, oz_lines(counts, start, span));
+        // A subgrid is laid out with the tracks it spans at its place
+        if item.subgrid.width || item.subgrid.height {
+            resolve_item_track_indexes(core::slice::from_mut(item), column_counts, row_counts);
+            let (columns, rows): (&[GridTrack], &[GridTrack]) =
+                if rows_are_grid { (&stack_tracks, &grid_tracks) } else { (&grid_tracks, &stack_tracks) };
+            subgrid::set_lanes_subgrid_tracks(
+                tree,
+                item,
+                definite[index].is_none(),
+                &detailed_column_line_names,
+                &detailed_row_line_names,
+                subgrid_gap,
+                inner_node_size.width,
+                columns,
+                rows,
+                is_rtl,
+            );
+        }
         let outer = stacking_outer_size(tree, item, grid_axis, area, stack_size, stack_space, basis);
         for track in start..start + span {
             running[track] = position + outer + stack_gap;
             used[track] = true;
         }
-        set_lines(item, rows_are_grid, oz_lines(counts, start, span));
         slots.push(Slot { start, span, position, outer });
     }
 

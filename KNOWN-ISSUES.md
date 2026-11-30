@@ -19,8 +19,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - A point over an `svg` with `pointer-events: none` but none of its shapes still targets the `svg` instead of what
   is beneath it (ref 839).
 - Dragging a selection beside an inline `svg` heading extends it to the next line's text (ref 840).
-- **Grid lanes.** `display: grid-lanes` lays out, but dense packing, stacking-axis self-alignment, subgrids
-  inside lanes, breaking across columns or pages, gap decorations and `grid-lanes-direction` are missing. (ref 42)
+- **Grid lanes.** `display: grid-lanes` lays out, but dense packing, stacking-axis self-alignment, breaking across
+  columns or pages, gap decorations and `grid-lanes-direction` are missing, and a subgrid nested in an auto-placed
+  subgrid is measured before its rows are known. (ref 42)
 - **Grid gaps.** Subgrids in another writing mode or direction than their parent are laid out as ordinary grids, a
   subgrid's items share baselines only within it, and its `repeat(auto-fill, ...)` line names are taken once. Baseline
   alignment does not add to a grid's intrinsic size. (ref 42)
