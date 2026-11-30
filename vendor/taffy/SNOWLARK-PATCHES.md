@@ -109,10 +109,17 @@ the source; `git log -p vendor/taffy` shows the diff.
     and stacked; the stacking range sizes the container (§5) and is aligned by the stacking axis's
     content alignment (§6.3). `align_and_position_item` takes the stacking axis (items start their
     slot there, the area may be unbounded) and an indefinite percentage basis, and returns the item's
-    size and margins. A sizing keyword on an item measures it under the space it names
+    size and margins. An auto-repeat listing with intrinsic tracks (§3.1.1) is sized hypothetically
+    first (`intrinsic_repeat_sizes`: the listing expanded `2 + (largest span - 2) / length` times, no
+    collapse, explicit placement ignored, tracks not stretched) and the repetitions counted with those
+    sizes (`explicit_grid.rs` `compute_explicit_grid_size_in_axis_with`; a regular grid repeats such a
+    listing once). A sizing keyword on an item measures it under the space it names
     (`GridItem::keyword_adjusted_available_space`, now `pub(crate)`). Not yet: dense packing,
-    stacking-axis self-alignment, the baseline sharing of §6.5, subgrids, `repeat()` with intrinsic
-    tracks (§3.1.1), fragmentation.
+    stacking-axis self-alignment, the baseline sharing of §6.5, subgrids, fragmentation.
+19. **Auto repetitions floor each track at 1px** (`explicit_grid.rs`
+    `compute_explicit_grid_size_in_axis_with`): css-grid-2 §7.2.3.2 has the UA floor each repeated track's
+    size when counting repetitions, suggesting 1px. Upstream divided by the gaps alone, so zero-sized
+    tracks (or intrinsic tracks measured at zero) gave a repetition per gap.
 
 To move to a newer taffy: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `.\dev.ps1 test --release --package snowlark-layout`.

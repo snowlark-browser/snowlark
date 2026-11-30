@@ -569,6 +569,113 @@ fn auto_repetitions_count_a_percentage_min_width_of_a_shrink_to_fit_grid() {
 }
 
 #[test]
+fn grid_lanes_intrinsic_auto_repetitions_are_counted_with_their_hypothetical_size() {
+    // css-grid-3 §3.1.1: `repeat(auto-fill, auto)` sizes its track hypothetically from the items
+    // (50px wide here), so 200px holds four repetitions and the fifth item goes back to the first.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(200.0);
+        s.fit_tolerance = Some(LengthPercentage::px(0.0));
+        s.grid_template_columns = tracks(vec![TrackListItem::Repeat {
+            count: RepeatCount::AutoFill,
+            tracks: vec![TrackSize::Breadth(TrackBreadth::Auto)],
+            line_names: Vec::new(),
+        }]);
+    });
+    let items: Vec<_> = (0..5)
+        .map(|_| {
+            t.doc.block(grid, |s| {
+                s.width = SizeValue::px(50.0);
+                s.height = SizeValue::px(10.0);
+            })
+        })
+        .collect();
+    let f = t.run(400.0, 400.0);
+    let g = rect(&f, grid);
+    let at = |n| {
+        let r = rect(&f, n);
+        (r.x - g.x, r.y - g.y)
+    };
+    assert_eq!(at(items[3]), (150.0, 0.0));
+    assert_eq!(at(items[4]), (0.0, 10.0));
+}
+
+#[test]
+fn grid_lanes_intrinsic_repetitions_take_the_tracks_max_content_size() {
+    // css-grid-3 §3.1.1, css-grid-2 §12.5 (column-auto-repeat-auto-027): an item whose min-content
+    // contribution is zero (`min-width: 0` here, with 120px of content) still makes the hypothetical
+    // `auto` track 120px, its growth limit, so 400px holds three repetitions, not one per pixel.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(400.0);
+        s.fit_tolerance = Some(LengthPercentage::px(0.0));
+        s.column_gap = Some(LengthPercentage::px(10.0));
+        s.grid_template_columns = tracks(vec![TrackListItem::Repeat {
+            count: RepeatCount::AutoFill,
+            tracks: vec![TrackSize::Breadth(TrackBreadth::Auto)],
+            line_names: Vec::new(),
+        }]);
+    });
+    let items: Vec<_> = (0..4)
+        .map(|_| {
+            let item = t.doc.block(grid, |s| {
+                s.min_width = SizeValue::px(0.0);
+                s.overflow_x = Overflow::Hidden;
+                s.overflow_y = Overflow::Hidden;
+            });
+            t.doc.block(item, |s| {
+                s.width = SizeValue::px(120.0);
+                s.height = SizeValue::px(10.0);
+            });
+            item
+        })
+        .collect();
+    let f = t.run(800.0, 400.0);
+    let g = rect(&f, grid);
+    let r = rect(&f, items[0]);
+    assert!((r.width - 380.0 / 3.0).abs() < 0.02, "width {}", r.width);
+    assert_eq!(rect(&f, items[3]).x - g.x, 0.0);
+}
+
+#[test]
+fn auto_repetitions_floor_each_track_at_one_pixel() {
+    // css-grid-2 §7.2.3.2: to count auto repetitions, each track's size is floored at 1px. Zero-wide
+    // tracks with a 9px gap in 100px give 1 + floor(99 / 10) = 10 repetitions, not
+    // 1 + floor(100 / 9) = 12, so the eleventh item starts a second row (a second item in its lane).
+    for lanes in [false, true] {
+        let mut t = T::new();
+        let r0 = t.root();
+        let grid = t.doc.block(r0, |s| {
+            s.display = Display::GRID;
+            s.grid_lanes = lanes;
+            s.width = SizeValue::px(100.0);
+            s.fit_tolerance = Some(LengthPercentage::px(0.0));
+            s.column_gap = Some(LengthPercentage::px(9.0));
+            s.grid_template_columns = tracks(vec![TrackListItem::Repeat {
+                count: RepeatCount::AutoFill,
+                tracks: vec![TrackSize::Breadth(TrackBreadth::LengthPercentage(
+                    LengthPercentage::px(0.0),
+                ))],
+                line_names: Vec::new(),
+            }]);
+        });
+        let items: Vec<_> = (0..11)
+            .map(|_| t.doc.block(grid, |s| s.height = SizeValue::px(10.0)))
+            .collect();
+        let f = t.run(400.0, 400.0);
+        let g = rect(&f, grid);
+        let r = rect(&f, items[10]);
+        assert_eq!((r.x - g.x, r.y - g.y), (0.0, 10.0), "lanes: {lanes}");
+    }
+}
+
+#[test]
 fn grid_lanes_row_lanes_stack_items_inline_at_their_own_width() {
     // css-grid-3 §2.3: with only `grid-template-rows`, the rows are the grid axis and items stack
     // in the inline axis, each at its fit-content width (§6.4: at the start of its slot).

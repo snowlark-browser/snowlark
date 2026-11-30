@@ -163,7 +163,11 @@ impl TrackRepeat<LengthPercentage, Integer> {
                         current_names = input.try_parse(parse_line_names).unwrap_or_default();
                         if let Ok(track_size) = input.try_parse(|i| TrackSize::parse(context, i)) {
                             if !track_size.is_fixed() {
-                                if is_auto {
+                                // css-grid-3 §3.1.1: <auto-repeat> takes any <track-size> (its
+                                // intrinsic tracks get a hypothetical size to count repetitions)
+                                if is_auto
+                                    && !static_prefs::pref!("layout.css.display-grid-lanes.enabled")
+                                {
                                     // should be <fixed-size> for <auto-repeat>
                                     return Err(ParseError::custom(
                                         StyleParseErrorKind::UnspecifiedError,

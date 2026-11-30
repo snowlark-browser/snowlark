@@ -715,6 +715,9 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    `background-clip` and `background-origin`), the `mask` shorthand serializes `no-clip` as gecko does,
    and `-webkit-mask-clip` / `-webkit-mask-origin` also take the legacy `border`, `padding` and
    `content` (`parse_legacy_webkit_mask_box`). snowlark-layout paints `no-clip` unclipped.
+114. **Intrinsic tracks in `repeat(auto-fill | auto-fit, ...)`** (css-grid-3 §3.1.1, `values/specified/grid.rs`
+   `TrackRepeat::parse_with_repeat_type`): while `layout.css.display-grid-lanes.enabled` is on, an
+   `<auto-repeat>` takes any `<track-size>`; the tracks outside it must still be fixed sizes.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

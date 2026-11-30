@@ -32,6 +32,27 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
     resolve_calc_value: impl Fn(CalcHandle, f32) -> f32,
     axis: AbsoluteAxis,
 ) -> (u16, u16) {
+    compute_explicit_grid_size_in_axis_with(
+        style,
+        auto_fit_container_size,
+        auto_fit_strategy,
+        resolve_calc_value,
+        axis,
+        None,
+    )
+}
+
+/// Snowlark patch: [`compute_explicit_grid_size_in_axis`] where the auto-repeat listing may hold intrinsic tracks
+/// (css-grid-3 §3.1.1): `hypothetical` gives the size of each track of the listing, by index, to count the
+/// repetitions with. Without it such a listing repeats once.
+pub(crate) fn compute_explicit_grid_size_in_axis_with(
+    style: &impl GridContainerStyle,
+    auto_fit_container_size: Option<f32>,
+    auto_fit_strategy: AutoRepeatStrategy,
+    resolve_calc_value: impl Fn(CalcHandle, f32) -> f32,
+    axis: AbsoluteAxis,
+    hypothetical: Option<&[f32]>,
+) -> (u16, u16) {
     let template = match axis {
         AbsoluteAxis::Horizontal => style.grid_template_columns(),
         AbsoluteAxis::Vertical => style.grid_template_rows(),
@@ -73,10 +94,12 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
         .min(MAX_GRID_TRACKS as u32) as u16;
 
     let auto_repetition_count: u16 = template.clone().filter(|track_def| track_def.is_auto_repetition()).count() as u16;
+    // (css-grid-3 §3.1.1: an auto-repeat listing may hold intrinsic tracks; the tracks outside it stay fixed)
     let all_track_defs_have_fixed_component = template.clone().all(|track_def| match track_def {
         GenericGridTemplateComponent::Single(sizing_function) => sizing_function.has_fixed_component(),
         GenericGridTemplateComponent::Repeat(repeat) => {
-            repeat.tracks().all(|sizing_function| sizing_function.has_fixed_component())
+            matches!(repeat.count(), RepetitionCount::AutoFit | RepetitionCount::AutoFill)
+                || repeat.tracks().all(|sizing_function| sizing_function.has_fixed_component())
         }
     });
 
@@ -116,9 +139,11 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
     let repetition_definition_iter = repetition_definition.tracks();
     let repetition_track_count = repetition_definition_iter.len().min(u16::MAX as usize) as u16;
 
+    let intrinsic = repetition_definition_iter.clone().any(|sizing_function| !sizing_function.has_fixed_component());
     // Determine the number of repetitions
     let num_repetitions: u32 = match auto_fit_container_size {
         None => 1,
+        Some(_) if intrinsic && hypothetical.is_none() => 1,
         Some(inner_container_size) => {
             let parent_size = Some(inner_container_size);
 
@@ -156,9 +181,16 @@ pub(crate) fn compute_explicit_grid_size_in_axis(
                 .sum();
             let gap_size = style.gap().get_abs(axis).resolve_or_zero(Some(inner_container_size), &resolve_calc_value);
 
-            // Compute the amount of space that a single repetition of the repeated track list takes
+            // Compute the amount of space that a single repetition of the repeated track list takes.
+            // Snowlark patch: css-grid-2 §7.2.3.2, "the UA must floor the track size to a UA-specified value to
+            // avoid division by zero. It is suggested that this floor be 1px."
             let per_repetition_track_used_space: f32 = repetition_definition_iter
-                .map(|sizing_function| track_definite_value(sizing_function, parent_size, &resolve_calc_value))
+                .enumerate()
+                .map(|(index, sizing_function)| match hypothetical {
+                    Some(sizes) if !sizing_function.has_fixed_component() => sizes.get(index).copied().unwrap_or(0.0),
+                    _ => track_definite_value(sizing_function, parent_size, &resolve_calc_value),
+                })
+                .map(|size| size.max(1.0))
                 .sum::<f32>();
 
             // We special case the first repetition here because the number of gaps in the first repetition
