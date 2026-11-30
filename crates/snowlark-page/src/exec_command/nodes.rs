@@ -362,7 +362,7 @@ impl Engine {
 
     /// Whether line feeds in the element `el`'s own text are line breaks (its `white-space`
     /// preserves segment breaks).
-    pub(super) fn ec_keeps_line_feeds(&self, el: NodeId) -> bool {
+    pub(crate) fn ec_keeps_line_feeds(&self, el: NodeId) -> bool {
         let ws = self.ec_white_space(el);
         !(ws == "normal" || ws == "nowrap" || ws.starts_with("collapse"))
     }

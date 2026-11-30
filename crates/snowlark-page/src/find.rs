@@ -510,6 +510,19 @@ impl Engine {
         else {
             return;
         };
+        self.reveal_area(doc, node, area, "find");
+    }
+
+    /// Scrolls `area` (a rectangle of the text node `node` of `doc`, in its document's unscrolled
+    /// layout coordinates) into view through the scroll containers around it, then each frame
+    /// around `doc`; `block` as `scrollIntoView()`'s, or "find".
+    pub(crate) fn reveal_area(
+        &self,
+        doc: NodeId,
+        node: NodeId,
+        area: snowlark_paint::Rect,
+        block: &str,
+    ) {
         let mut el = {
             let dom = self.dom();
             find_layout_element(&dom, node)
@@ -520,7 +533,7 @@ impl Engine {
                 .with_node_renderer(e, |r, _| r.geometry(e).is_some())
                 .unwrap_or(false);
             if boxed {
-                self.view_scroll_rect_into_view(e, Some(area), "find", "nearest");
+                self.view_scroll_rect_into_view(e, Some(area), block, "nearest");
                 break;
             }
             el = {
@@ -528,13 +541,18 @@ impl Engine {
                 find_layout_element(&dom, e)
             };
         }
-        // The frames around the document, innermost first.
+        let frames = if block == "find" { "find" } else { "nearest" };
+        self.reveal_frames(doc, frames);
+    }
+
+    /// Scrolls the frames around `doc` into view, innermost first.
+    pub(crate) fn reveal_frames(&self, doc: NodeId, block: &str) {
         let mut d = doc;
         for _ in 0..32 {
             let Some(container) = self.rendered_container(d) else {
                 break;
             };
-            self.view_scroll_rect_into_view(container, None, "find", "nearest");
+            self.view_scroll_rect_into_view(container, None, block, "nearest");
             d = self.dom().node_document(container);
         }
     }

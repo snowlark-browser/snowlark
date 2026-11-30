@@ -764,11 +764,11 @@ fn point_queries_and_partial_paints_skip_only_what_cannot_matter() {
     let line = texts(&f, near_text)[0];
     let on = Point::new(line.x + 1.0, line.y + line.height / 2.0);
     assert_eq!(
-        caret_position(&f, on, &opts, &|_| true).map(|c| c.0),
+        caret_position(&f, on, &opts, &|_| true, true).map(|c| c.0),
         Some(near_text)
     );
     assert_eq!(
-        caret_position(&f, Point::new(5.0, 10.0), &opts, &|_| true).map(|c| c.0),
+        caret_position(&f, Point::new(5.0, 10.0), &opts, &|_| true, true).map(|c| c.0),
         Some(near_text)
     );
     // A part around y 300: the moved box is in it, the far one is not.

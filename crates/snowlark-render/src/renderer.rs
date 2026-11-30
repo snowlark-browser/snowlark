@@ -5024,13 +5024,15 @@ impl Renderer {
     }
 
     /// The caret position (text node, DOM byte offset) nearest a viewport point in the last layout,
-    /// among the text nodes `keep` accepts (`snowlark_layout::caret_position`).
+    /// among the text nodes `keep` accepts (`snowlark_layout::caret_position`; `clipped`: only the
+    /// text the clips leave visible).
     pub fn caret_position(
         &self,
         viewport: Size,
         scroll: Point,
         point: Point,
         keep: &dyn Fn(NodeId) -> bool,
+        clipped: bool,
     ) -> Option<(NodeId, u32)> {
         let doc = self.doc.as_deref()?;
         let root = doc.fragments.as_ref()?;
@@ -5046,7 +5048,7 @@ impl Renderer {
             composited: None,
             animations: None,
         };
-        snowlark_layout::caret_position(root, point, &options, keep)
+        snowlark_layout::caret_position(root, point, &options, keep, clipped)
     }
 
     /// The caret rectangle (viewport CSS px) at a DOM byte offset of a text node in the last layout.

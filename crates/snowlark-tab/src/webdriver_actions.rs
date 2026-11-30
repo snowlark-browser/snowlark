@@ -577,22 +577,29 @@ impl Player {
             self.keys.retain(|&k| k != cp);
         }
         let mods = self.mods();
-        let text = if mods.shift { key.shifted } else { key.text };
-        let paste_key = (mods.ctrl && key.vk == b'V' as u16) || (mods.shift && key.vk == 0x2D);
-        let (paste, paste_html) = if down && paste_key {
-            self.clipboard.clone()
+        // (a US layout: Ctrl+Alt, which Windows reports for AltGr, types no character on it)
+        let text = if mods.ctrl && mods.alt {
+            None
+        } else if mods.shift {
+            key.shifted
         } else {
-            (None, None)
+            key.text
         };
-        let input = KeyInput {
+        let mut input = KeyInput {
             vk: key.vk,
             scan: key.scan,
             text,
             mods,
             repeat: down && repeat,
-            paste,
-            paste_html,
+            paste: None,
+            paste_html: None,
         };
+        let m = input.editing_mods();
+        let paste_key =
+            (m.ctrl && !m.alt && key.vk == b'V' as u16) || (m.shift && !m.ctrl && key.vk == 0x2D);
+        if down && paste_key {
+            (input.paste, input.paste_html) = self.clipboard.clone();
+        }
         if !down {
             page.key_up(&input);
             return Ok(());

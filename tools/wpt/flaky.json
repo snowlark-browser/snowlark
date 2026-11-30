@@ -61,6 +61,12 @@
   "/close-watcher/user-activation/ny-activate-preventDefault.html?dialog": [
    "Create a close watcher without user activation; create a close watcher with user activation that preventDefault()s cancel; send user activation"
   ],
+  "/close-watcher/user-activation/ny.html?dialog": [
+   "Create a close watcher without user activation; create a close watcher with user activation"
+  ],
+  "/close-watcher/user-activation/yn.html?dialog": [
+   "Create a close watcher with user activation; create a close watcher without user activation"
+  ],
   "/connection-allowlist/tentative/dedicated-worker.sub.window.html": [
    "Cross-origin dedicated worker main script fetch should be blocked by creator policy.",
    "Same-origin dedicated worker main script fetch succeeds."
@@ -80,6 +86,9 @@
    "Content Security Policy: Expects allowed for worker-module to same-https origin and no-redirect redirection from https context.",
    "Content Security Policy: Expects allowed for worker-module to same-https origin and no-redirect redirection from https context.: securitypolicyviolation"
   ],
+  "/content-security-policy/gen/top.http-rp/script-src-wildcard/worker-classic.http.html": [
+   "Content Security Policy: Expects allowed for worker-classic to same-http origin and no-redirect redirection from http context."
+  ],
   "/content-security-policy/gen/top.http-rp/script-src-wildcard/worker-import.http.html": [
    "Content Security Policy: Expects allowed for worker-import to cross-http origin and swap-origin redirection from http context.",
    "Content Security Policy: Expects allowed for worker-import to cross-http origin and swap-origin redirection from http context.: securitypolicyviolation",
@@ -89,6 +98,9 @@
    "Content Security Policy: Expects allowed for worker-import to same-http origin and no-redirect redirection from http context.: securitypolicyviolation",
    "Content Security Policy: Expects allowed for worker-import to same-http origin and swap-origin redirection from http context.",
    "Content Security Policy: Expects allowed for worker-import to same-http origin and swap-origin redirection from http context.: securitypolicyviolation"
+  ],
+  "/content-security-policy/gen/top.http-rp/worker-src-none/sharedworker-import.http.html": [
+   "Content Security Policy: Expects blocked for sharedworker-import to same-http origin and swap-origin redirection from http context."
   ],
   "/content-security-policy/gen/top.http-rp/worker-src-none/worker-module.http.html": [
    "Content Security Policy: Expects blocked for worker-module to same-http origin and keep-origin redirection from http context.",
@@ -2264,6 +2276,9 @@
   ],
   "/fetch/metadata/generated/svg-image.https.sub.html": [
    "sec-fetch-site - Same-Origin -> Cross-Site no attributes"
+  ],
+  "/fetch/metadata/generated/svg-image.sub.html": [
+   "sec-fetch-user - Not sent to non-trustworthy cross-site destination no attributes"
   ],
   "/fetch/orb/tentative/script-utf16-without-bom-hint-charset.sub.html": [
    "script-utf16-without-bom-hint-charset"
@@ -8041,6 +8056,11 @@
    "#1046 Test that WebAssembly instantiation succeeds (wrapper)",
    "#1047 Run a WebAssembly test without special assertions (simd_i16x8_cmp.wast:687)"
   ],
+  "/wasm/core/simd/simd_i64x2_arith.wast.js.html": [
+   "#773 Test that WebAssembly compilation succeeds (wrapper)",
+   "#774 Test that WebAssembly instantiation succeeds (wrapper)",
+   "#775 Run a WebAssembly test without special assertions (simd_i64x2_arith.wast:647)"
+  ],
   "/wasm/core/table_get.wast.js.html": [
    "#1 Reinitialize the default imports",
    "#10 Test that WebAssembly instantiation succeeds (table_get.wast:1)",
@@ -8792,20 +8812,6 @@
   ],
   "/xhr/xhr-timeout-longtask.any.html": [
    "Long tasks should not trigger load timeout"
-  ],
-  "/content-security-policy/gen/top.http-rp/script-src-wildcard/worker-classic.http.html": [
-   "Content Security Policy: Expects allowed for worker-classic to same-http origin and no-redirect redirection from http context."
-  ],
-  "/content-security-policy/gen/top.http-rp/worker-src-none/sharedworker-import.http.html": [
-   "Content Security Policy: Expects blocked for sharedworker-import to same-http origin and swap-origin redirection from http context."
-  ],
-  "/fetch/metadata/generated/svg-image.sub.html": [
-   "sec-fetch-user - Not sent to non-trustworthy cross-site destination no attributes"
-  ],
-  "/wasm/core/simd/simd_i64x2_arith.wast.js.html": [
-   "#773 Test that WebAssembly compilation succeeds (wrapper)",
-   "#774 Test that WebAssembly instantiation succeeds (wrapper)",
-   "#775 Run a WebAssembly test without special assertions (simd_i64x2_arith.wast:647)"
   ]
  },
  "reftests": [
@@ -8839,7 +8845,7 @@
   "/css/CSS2/backgrounds/background-position-001.xht",
   "/css/CSS2/backgrounds/background-position-029.xht"
  ],
- "built": "2026-11-25",
+ "built": "2026-11-30",
  "from": [
   "l3-base-1.jsonl",
   "l3-base-2.jsonl",
@@ -8925,7 +8931,13 @@
   "typedom-losses-r2.jsonl",
   "typedom-losses-r3.jsonl",
   "gate re-check of gate.jsonl",
-  "gate re-check of gate.jsonl"
+  "gate re-check of gate.jsonl",
+  "ed1-four-r1.jsonl",
+  "ed1-four-r2.jsonl",
+  "ed1-four-r3.jsonl",
+  "ed1-cw-r1.jsonl",
+  "ed1-cw-r2.jsonl",
+  "ed1-cw-r3.jsonl"
  ],
  "note": "Subtests and reftests whose result differed across runs of one binary; the gate reports their losses apart."
 }

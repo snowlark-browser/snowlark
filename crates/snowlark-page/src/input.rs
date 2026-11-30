@@ -87,6 +87,9 @@ pub struct PointerState {
     pub prevent_mouse: bool,
     /// The last `keydown` was canceled: its character is not typed.
     pub suppress_char: bool,
+    /// The last `keydown` was Enter's: the '\r' character that follows it is no second
+    /// `keypress` (the window's characters carry no key code).
+    pub enter_down: bool,
     /// A press-and-drag selecting in a text control.
     pub text_drag: Option<crate::caret::TextDrag>,
     /// A press-and-drag selecting in a document.

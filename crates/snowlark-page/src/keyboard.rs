@@ -38,6 +38,23 @@ pub struct KeyInput {
     pub paste_html: Option<String>,
 }
 
+impl KeyInput {
+    /// The modifier keys as the editing keys read them (UI Events: each combination is its own
+    /// key). Windows reports AltGr as Ctrl+Alt: when Ctrl+Alt makes the key type a character, it
+    /// is a typing key and neither counts; when the key types nothing (Ctrl+Alt+V on a layout
+    /// without AltGr characters there), Ctrl+Alt counts as Ctrl.
+    pub fn editing_mods(&self) -> Modifiers {
+        let mut m = self.mods;
+        if m.ctrl && m.alt {
+            m.alt = false;
+            if self.text.is_some() {
+                m.ctrl = false;
+            }
+        }
+        m
+    }
+}
+
 /// What a key event did, for the embedder.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyOutcome {
@@ -207,13 +224,23 @@ pub fn named_key(vk: u16) -> Option<&'static str> {
     })
 }
 
-/// The `key` value: the named key, else the character typed, else "Unidentified".
+/// The `key` value: the named key, else the character typed, else for a letter key that types
+/// nothing with its modifiers (Ctrl+Alt+V where AltGr has no character) its letter, else
+/// "Unidentified".
 pub fn key_value(input: &KeyInput) -> String {
     if let Some(k) = named_key(input.vk) {
         return k.to_owned();
     }
     match input.text {
         Some(c) => c.to_string(),
+        None if (0x41..=0x5A).contains(&input.vk) => {
+            let c = input.vk as u8 as char;
+            if input.mods.shift {
+                c.to_string()
+            } else {
+                c.to_ascii_lowercase().to_string()
+            }
+        }
         None => "Unidentified".into(),
     }
 }
@@ -629,13 +656,19 @@ impl Engine {
         let value = self.editor_value(el);
         let (s, e, focus) = self.sel(el);
         let len = utf16_len(&value);
-        let ctrl = input.mods.ctrl;
-        let shift = input.mods.shift;
+        // (each combination of modifier keys is its own key, as in an editing host: AltGr types;
+        // Alt and Meta are the browser's and the system's)
+        let m = input.editing_mods();
+        let shift = m.shift;
+        if m.alt || m.meta {
+            return false;
+        }
+        let ctrl = m.ctrl;
         let textarea = self.is_textarea(el);
         let password = self.input_type(el).as_deref() == Some("password");
         let selected = || value[byte_at(&value, s)..byte_at(&value, e)].to_owned();
         match input.vk {
-            0x08 => {
+            0x08 if !(ctrl && shift) => {
                 // Backspace: the selection, else the character (word with Ctrl) before the caret.
                 let range = if s != e {
                     (s, e)
@@ -644,12 +677,19 @@ impl Engine {
                 } else {
                     (prev_boundary(&value, s), s)
                 };
+                let input_type = if ctrl {
+                    "deleteWordBackward"
+                } else {
+                    "deleteContentBackward"
+                };
                 if range.0 != range.1 {
-                    self.edit(cx, el, "", "deleteContentBackward", Some(range));
+                    self.edit(cx, el, "", input_type, Some(range));
                 }
             }
-            0x2E if shift && s != e => self.cut_in_control(cx, el, &selected(), password, out),
-            0x2E => {
+            0x2E if !ctrl && shift && s != e => {
+                self.cut_in_control(cx, el, &selected(), password, out)
+            }
+            0x2E if !(ctrl && shift) => {
                 let range = if s != e {
                     (s, e)
                 } else if ctrl {
@@ -657,8 +697,13 @@ impl Engine {
                 } else {
                     (s, next_boundary(&value, s))
                 };
+                let input_type = if ctrl {
+                    "deleteWordForward"
+                } else {
+                    "deleteContentForward"
+                };
                 if range.0 != range.1 {
-                    self.edit(cx, el, "", "deleteContentForward", Some(range));
+                    self.edit(cx, el, "", input_type, Some(range));
                 }
             }
             0x25 => {
@@ -699,11 +744,11 @@ impl Engine {
                 };
                 self.move_caret(el, to, shift);
             }
-            k if ctrl && k == b'A' as u16 => {
+            k if ctrl && !shift && k == b'A' as u16 => {
                 self.set_selection(el, 0, len, None);
                 self.control_edited(el);
             }
-            k if ctrl && (k == b'C' as u16 || k == 0x2D) => {
+            k if ctrl && !shift && (k == b'C' as u16 || k == 0x2D) => {
                 let doc = self.dom().node_document(el);
                 let go = matches!(
                     self.clipboard_copy_event(cx, doc, false, out),
@@ -713,19 +758,21 @@ impl Engine {
                     out.copy = Some(selected());
                 }
             }
-            k if ctrl && k == b'X' as u16 => {
+            k if ctrl && !shift && k == b'X' as u16 => {
                 self.cut_in_control(cx, el, &selected(), password, out);
             }
-            k if (ctrl && k == b'V' as u16) || (shift && k == 0x2D) => {
+            k if (ctrl && k == b'V' as u16) || (!ctrl && shift && k == 0x2D) => {
                 if let Some(text) = input.paste.clone() {
                     if self.paste_event_for_control(cx, el, &text) {
                         self.edit(cx, el, &text, "insertFromPaste", None);
                     }
                 }
             }
-            0x0D if textarea => self.edit(cx, el, "\n", "insertLineBreak", None),
+            0x0D if textarea && !ctrl => self.edit(cx, el, "\n", "insertLineBreak", None),
+            // (Ctrl+Enter types nothing; it is often a page's own "send" key)
+            0x0D if textarea => {}
             k if ctrl && k == b'Z' as u16 => self.control_history(cx, el, shift),
-            k if ctrl && k == b'Y' as u16 => self.control_history(cx, el, true),
+            k if ctrl && !shift && k == b'Y' as u16 => self.control_history(cx, el, true),
             _ => return false,
         }
         true
@@ -939,7 +986,11 @@ impl Engine {
             self.note_user_activation(target);
         }
         let go = self.fire_key(cx, "keydown", target, input, &key, 0);
-        self.pointer.borrow_mut().suppress_char = !go;
+        {
+            let mut p = self.pointer.borrow_mut();
+            p.suppress_char = !go;
+            p.enter_down = input.vk == 0x0D;
+        }
         // A key the IME processes (VK_PROCESSKEY) or one pressed while composing does nothing more.
         if input.vk == 0xE5 || self.composition.borrow().is_some() {
             self.microtask_checkpoint(cx);
@@ -966,6 +1017,13 @@ impl Engine {
             self.sequential_focus(cx, mods.shift);
             return;
         }
+        // Enter types U+000D (UI Events §3.11 legacy key events): its `keypress` follows the
+        // keydown, and what Enter does next (a paragraph or line break, implicit submission, a
+        // button's activation) is the keypress's default action, canceled with it. (The '\r'
+        // character that follows the key going down is not a second keypress: `key_char`.)
+        if input.vk == 0x0D && !self.fire_key(cx, "keypress", target, input, "Enter", 13) {
+            return;
+        }
         // An editing host: its editing keys.
         if let Some(host) = self.active_editing_host() {
             if self.editing_key(cx, host, input, out) {
@@ -988,7 +1046,11 @@ impl Engine {
                 return;
             }
             if input.vk == 0x0D {
-                self.implicit_submission(cx, target);
+                // (implicit submission is a field's: Enter with Alt or Meta in a textarea types
+                // nothing)
+                if !self.is_textarea(target) {
+                    self.implicit_submission(cx, target);
+                }
                 return;
             }
             // Other keys in a text field don't scroll the page (arrows, space type or move).
@@ -1070,10 +1132,15 @@ impl Engine {
     /// A character typed: `keypress`, then its insertion into a focused text control.
     pub fn key_char(&self, cx: &mut Cx, c: char, input: &KeyInput) -> KeyOutcome {
         let out = KeyOutcome::default();
+        let enter_down = std::mem::take(&mut self.pointer.borrow_mut().enter_down);
         if std::mem::take(&mut self.pointer.borrow_mut().suppress_char) || self.dragging() {
             return out;
         }
         if c.is_control() && c != '\r' {
+            return out;
+        }
+        // (Enter's keypress was its keydown's: `key_default`)
+        if c == '\r' && (enter_down || input.vk == 0x0D) {
             return out;
         }
         let Some(target) = self.key_target() else {
@@ -1088,7 +1155,8 @@ impl Engine {
         let go = self.fire_key(cx, "keypress", target, input, &key, c as u32);
         if go && c != '\r' && self.editable(target) {
             self.edit(cx, target, &text, "insertText", None);
-        } else if go && c != '\r' && !input.mods.ctrl {
+        } else if go && c != '\r' && !(input.mods.ctrl && !input.mods.alt) {
+            // (Ctrl+Alt is AltGr on Windows: its characters are typed; Ctrl alone types none)
             if let Some(host) = self.active_editing_host() {
                 self.editing_char(cx, host, c);
             }

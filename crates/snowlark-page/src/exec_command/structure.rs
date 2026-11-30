@@ -21,7 +21,7 @@ impl Engine {
             .create_html_element(doc, LocalName::from(name))
     }
 
-    pub(super) fn ec_remove(&self, cx: &mut Cx, n: NodeId) {
+    pub(crate) fn ec_remove(&self, cx: &mut Cx, n: NodeId) {
         if self.dom().parent(n).is_some() {
             self.dom_mut().remove_node(n);
             self.after_mutation(cx);

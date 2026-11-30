@@ -442,18 +442,35 @@ impl Engine {
             .flatten()
     }
 
-    /// The caret position nearest a point of `doc`'s viewport, among the text inside `within`.
+    /// The caret position nearest a point of `doc`'s viewport, among the text inside `within` that
+    /// is visible there (a pointer's point).
     pub(crate) fn caret_at_point(
         &self,
         doc: NodeId,
         p: Point,
         within: Option<NodeId>,
     ) -> Option<Bp> {
+        self.caret_at_point_in(doc, p, within, true)
+    }
+
+    /// [`Engine::caret_at_point`] for a caret the keyboard moves: also among the text a scroll
+    /// container hides (the lines past a scrolling host's edge, the end of a long line).
+    fn caret_near_point(&self, doc: NodeId, p: Point, within: Option<NodeId>) -> Option<Bp> {
+        self.caret_at_point_in(doc, p, within, false)
+    }
+
+    fn caret_at_point_in(
+        &self,
+        doc: NodeId,
+        p: Point,
+        within: Option<NodeId>,
+        clipped: bool,
+    ) -> Option<Bp> {
         let found = self
             .with_layout(doc, |r, st| {
                 let dom = self.dom();
                 let keep = |n: NodeId| within.is_none_or(|w| dom.is_inclusive_ancestor_of(w, n));
-                r.caret_position(st.viewport, st.scroll, p, &keep)
+                r.caret_position(st.viewport, st.scroll, p, &keep, clipped)
             })
             .flatten();
         match found {
@@ -475,7 +492,7 @@ impl Engine {
             None => Point::new(far, r.y + r.height / 2.0),
             Some(_) => Point::new(r.x + r.width / 2.0, far),
         };
-        self.caret_at_point(doc, p, host)
+        self.caret_near_point(doc, p, host)
     }
 
     /// For a position in vertical text (its caret rectangle `r` lies across the line, as layout
@@ -536,7 +553,7 @@ impl Engine {
                 |t, r| (t.x - r.x).abs() > r.width / 4.0,
             ),
         };
-        let to = self.caret_at_point(doc, p, host)?;
+        let to = self.caret_near_point(doc, p, host)?;
         // (no line beyond: the caret goes to the text's start or end)
         let moved = self.caret_rect_of(to).is_some_and(|t| moved(t, r));
         if moved {
@@ -1079,6 +1096,7 @@ impl Engine {
                 e.ec_insert_text(cx, doc, text);
             },
         );
+        self.reveal_focus(doc, "nearest");
     }
 
     /// A character typed into the active editing host.
@@ -1099,6 +1117,35 @@ impl Engine {
             (false, true) => "deleteWordBackward",
             (true, true) => "deleteWordForward",
         };
+        // A non-editable element beside the caret (`contenteditable=false` in the host: a mention,
+        // a widget) goes whole, as the caret steps over it whole: the range `beforeinput` reports
+        // is the element, and the edit removes it.
+        if r.start == r.end {
+            if let Some(island) = self.island_beside(r.start, forward) {
+                let at = {
+                    let dom = self.dom();
+                    dom.parent(island).map(|p| (p, dom.index(island) as u32))
+                };
+                if let Some((parent, index)) = at {
+                    let range = BoundaryPair {
+                        start: (parent, index),
+                        end: (parent, index + 1),
+                    };
+                    let edit = EditInput {
+                        input_type,
+                        data: None,
+                        ranges: vec![range],
+                        data_transfer: None,
+                    };
+                    self.user_edit(cx, host, edit, |e, cx| {
+                        e.ec_remove(cx, island);
+                        let p = (parent, index);
+                        e.set_doc_selection(doc, Some((p, p)));
+                    });
+                    return;
+                }
+            }
+        }
         // What goes: the selection, else the step from the caret over rendered content.
         let (target, select) = if r.start != r.end {
             (Some(r), None)
@@ -1156,6 +1203,44 @@ impl Engine {
                 }
             },
         );
+    }
+
+    /// The non-editable element of an editable parent right beside a caret, before it (`forward`
+    /// false) or after it, looking out through the inline elements the caret is at the edge of; not
+    /// across a block's or the host's edge (Backspace there joins blocks instead).
+    fn island_beside(&self, bp: Bp, forward: bool) -> Option<NodeId> {
+        let (mut n, mut o) = bp;
+        for _ in 0..64 {
+            let (beside, at_edge, parent, index) = {
+                let dom = self.dom();
+                let beside = if dom.is_text(n) {
+                    None
+                } else if forward {
+                    dom.child_at(n, o as usize)
+                } else {
+                    o.checked_sub(1).and_then(|i| dom.child_at(n, i as usize))
+                };
+                let at_edge = if forward {
+                    o as usize >= dom.length(n)
+                } else {
+                    o == 0
+                };
+                let blocky = dom.is_element(n) && is_block_tag(&dom, n);
+                let parent = if blocky { None } else { dom.parent(n) };
+                (beside, at_edge, parent, dom.index(n) as u32)
+            };
+            if let Some(c) = beside {
+                let island =
+                    self.dom().is_element(c) && !self.is_editable(c) && self.is_editable(n);
+                return island.then_some(c);
+            }
+            if !at_edge || self.editing_host(n) == Some(n) {
+                return None;
+            }
+            n = parent?;
+            o = index + u32::from(forward);
+        }
+        None
     }
 
     /// Ctrl+Z (`redo` false), Ctrl+Y or Ctrl+Shift+Z in an editing host: `beforeinput`
@@ -1217,8 +1302,14 @@ impl Engine {
         out: &mut KeyOutcome,
     ) -> bool {
         let doc = self.dom().node_document(host);
-        let ctrl = input.mods.ctrl;
-        let shift = input.mods.shift;
+        // UI Events' modifier keys, each combination its own key: the shortcuts are Ctrl with a
+        // key and at most Shift (AltGr, which Windows reports as Ctrl+Alt, types: `editing_mods`);
+        // the moves take Ctrl or nothing, with or without Shift; Alt and Meta are the browser's
+        // and the system's.
+        let m = input.editing_mods();
+        let shift = m.shift;
+        let ctrl = m.ctrl && !m.alt && !m.meta;
+        let plain = !m.ctrl && !m.alt && !m.meta;
         let Some((anchor, focus)) = self.doc_anchor_focus(doc).or_else(|| {
             let p = self.first_position(host);
             self.set_doc_selection(doc, Some((p, p)));
@@ -1241,12 +1332,19 @@ impl Engine {
                 (anchor, focus)
             }
         };
+        // How the focus is scrolled into view afterwards (the caret is kept in view after each
+        // user move or edit): to the nearest edge, a move by a page to the start.
+        let mut reveal = Some("nearest");
         match input.vk {
-            0x08 => self.key_delete(cx, host, false, ctrl),
-            0x2E if shift && !collapsed => self.cut_selection(cx, host, out),
-            0x2E => self.key_delete(cx, host, true, ctrl),
-            0x0D => self.key_enter(cx, host, shift || self.plaintext_only(host)),
-            0x25 | 0x27 => {
+            0x08 if plain => self.key_delete(cx, host, false, false),
+            0x08 if ctrl && !shift => self.key_delete(cx, host, false, true),
+            0x2E if plain && shift && !collapsed => self.cut_selection(cx, host, out),
+            0x2E if plain => self.key_delete(cx, host, true, false),
+            0x2E if ctrl && !shift => self.key_delete(cx, host, true, true),
+            // (Enter's edit follows its `keypress`, fired before this; with Ctrl, Alt or Meta it
+            // types nothing)
+            0x0D if plain => self.key_enter(cx, host, shift || self.plaintext_only(host)),
+            0x25 | 0x27 if plain || ctrl => {
                 let forward = input.vk == 0x27;
                 if !collapsed && !shift {
                     let to = if forward { end } else { start };
@@ -1255,8 +1353,20 @@ impl Engine {
                     mv(self, self.step_position(doc, focus, forward, ctrl));
                 }
             }
-            0x26 | 0x28 => mv(self, self.line_step(doc, focus, input.vk == 0x28)),
-            0x24 => mv(
+            0x26 | 0x28 if plain => mv(self, self.line_step(doc, focus, input.vk == 0x28)),
+            // Ctrl+Up/Down: to the previous or next paragraph.
+            0x26 | 0x28 if ctrl => mv(
+                self,
+                self.paragraph_step(doc, host, focus, input.vk == 0x28),
+            ),
+            0x21 | 0x22 if plain => {
+                mv(
+                    self,
+                    self.page_step_position(doc, host, focus, input.vk == 0x22),
+                );
+                reveal = Some("start");
+            }
+            0x24 if plain || ctrl => mv(
                 self,
                 if ctrl {
                     Some(self.first_position(host))
@@ -1264,7 +1374,7 @@ impl Engine {
                     self.line_boundary(doc, focus, false)
                 },
             ),
-            0x23 => mv(
+            0x23 if plain || ctrl => mv(
                 self,
                 if ctrl {
                     Some(self.last_position(host))
@@ -1272,13 +1382,11 @@ impl Engine {
                     self.line_boundary(doc, focus, true)
                 },
             ),
-            k if ctrl && k == b'A' as u16 => {
-                let n = self.dom().child_count(host) as u32;
-                self.set_doc_selection(doc, Some(((host, 0), (host, n))));
+            0x2D if ctrl && !shift => {
+                self.copy_selection(cx, doc, out);
+                reveal = None;
             }
-            k if ctrl && (k == b'C' as u16 || k == 0x2D) => self.copy_selection(cx, doc, out),
-            k if ctrl && k == b'X' as u16 => self.cut_selection(cx, host, out),
-            k if (ctrl && k == b'V' as u16) || (shift && k == 0x2D) => {
+            0x2D if plain && shift => {
                 self.paste_into_host(
                     cx,
                     host,
@@ -1286,19 +1394,129 @@ impl Engine {
                     input.paste_html.as_deref(),
                 );
             }
-            k if ctrl && k == b'Z' as u16 => self.host_history(cx, host, shift),
-            k if ctrl && k == b'Y' as u16 => self.host_history(cx, host, true),
-            k if ctrl && (k == b'B' as u16 || k == b'I' as u16 || k == b'U' as u16) => {
-                let cmd = match k {
-                    0x42 => "bold",
-                    0x49 => "italic",
-                    _ => "underline",
+            k if ctrl && !shift && k == b'A' as u16 => {
+                let n = self.dom().child_count(host) as u32;
+                self.set_doc_selection(doc, Some(((host, 0), (host, n))));
+                reveal = None;
+            }
+            k if ctrl && !shift && k == b'C' as u16 => {
+                self.copy_selection(cx, doc, out);
+                reveal = None;
+            }
+            k if ctrl && !shift && k == b'X' as u16 => self.cut_selection(cx, host, out),
+            // (Ctrl+Shift+V pastes the text alone, in the style around it)
+            k if ctrl && k == b'V' as u16 => {
+                let html = if shift {
+                    None
+                } else {
+                    input.paste_html.as_deref()
                 };
-                self.exec_editing_command(cx, doc, cmd, "");
+                self.paste_into_host(cx, host, input.paste.as_deref(), html);
+            }
+            k if ctrl && k == b'Z' as u16 => self.host_history(cx, host, shift),
+            k if ctrl && !shift && k == b'Y' as u16 => self.host_history(cx, host, true),
+            k if ctrl && !shift && (k == b'B' as u16 || k == b'I' as u16 || k == b'U' as u16) => {
+                let (cmd, input_type) = match k {
+                    0x42 => ("bold", "formatBold"),
+                    0x49 => ("italic", "formatItalic"),
+                    _ => ("underline", "formatUnderline"),
+                };
+                // Input Events Level 2: a user's formatting is a cancelable `beforeinput` first.
+                let r = self.edit_selection(doc, host);
+                let ranges = vec![self.alloc(crate::engine::Object::StaticRange(r))];
+                if self.host_input_event(cx, host, "beforeinput", input_type, None, ranges, None) {
+                    self.exec_editing_command(cx, doc, cmd, "");
+                }
             }
             _ => return false,
         }
+        if let Some(block) = reveal {
+            self.reveal_focus(doc, block);
+        }
         true
+    }
+
+    /// Ctrl+Up/Down: the position in the previous or next paragraph (block) at the column of
+    /// `bp`, by lines until the block changes; the first or last line when there is none.
+    fn paragraph_step(&self, doc: NodeId, host: NodeId, bp: Bp, down: bool) -> Option<Bp> {
+        let block = self.block_or_host_of(bp.0, host);
+        let mut at = bp;
+        for _ in 0..10_000 {
+            let next = self.line_step_at(doc, at, Some(bp), down)?;
+            if next == at {
+                break;
+            }
+            at = next;
+            if self.block_or_host_of(at.0, host) != block {
+                break;
+            }
+        }
+        Some(at)
+    }
+
+    /// Page Up/Down: the position about a page above or below `bp`, at its column. The page is
+    /// the host's padding box or the viewport, whichever is shorter, less a little overlap (as a
+    /// scroll by a page keeps some of the previous screen in view).
+    fn page_step_position(&self, doc: NodeId, host: NodeId, bp: Bp, down: bool) -> Option<Bp> {
+        let r = self.caret_rect_of(bp)?;
+        let (view, padding) = self.with_layout(host, |rr, st| {
+            (
+                st.viewport.height,
+                rr.geometry(host).map(|g| g.padding_box.height),
+            )
+        })?;
+        let h = padding.map_or(view, |p| p.min(view));
+        let step = (h * 0.875).max(h - 80.0).max(r.height);
+        let y = r.y + r.height / 2.0 + if down { step } else { -step };
+        self.caret_near_point(doc, Point::new(r.x, y), Some(host))
+    }
+
+    /// Scrolls the selection's focus of `doc` into view (`block` as `scrollIntoView()`'s), through
+    /// the scroll containers and frames around it: the character after the caret, else the one
+    /// before it, else the element the caret is in.
+    pub(crate) fn reveal_focus(&self, doc: NodeId, block: &str) {
+        let Some((_, focus)) = self.doc_anchor_focus(doc) else {
+            return;
+        };
+        let (n, o) = self.text_position(focus);
+        let chars = {
+            let dom = self.dom();
+            if dom.is_text(n) {
+                let s = dom.character_data(n).unwrap_or("");
+                let b = byte_of(s, o);
+                let after = s[b..].chars().next().map(|c| (b, b + c.len_utf8()));
+                let before = s[..b].chars().next_back().map(|c| (b - c.len_utf8(), b));
+                after.or(before)
+            } else {
+                None
+            }
+        };
+        if let Some((lo, hi)) = chars {
+            let area = self
+                .with_layout(n, |r, _| r.text_range_rects(n, lo as u32, hi as u32))
+                .and_then(|rects| rects.first().copied());
+            if let Some(area) = area {
+                self.reveal_area(doc, n, area, block);
+                return;
+            }
+        }
+        // (an element position, or text without a box: the element, a `<br>` of an empty line)
+        let el = {
+            let dom = self.dom();
+            let child = dom.child_at(n, o as usize).filter(|&c| {
+                dom.is_html_element_named(c, &local_name!("br"))
+                    || dom.is_html_element_named(c, &local_name!("img"))
+            });
+            match child {
+                Some(c) => Some(c),
+                None if dom.is_element(n) => Some(n),
+                None => dom.parent_element(n),
+            }
+        };
+        if let Some(el) = el {
+            self.view_scroll_into_view(el, block, "nearest");
+            self.reveal_frames(doc, "nearest");
+        }
     }
 
     fn last_position(&self, node: NodeId) -> Bp {
@@ -1319,7 +1537,8 @@ impl Engine {
         input: &KeyInput,
         out: &mut KeyOutcome,
     ) -> bool {
-        if !input.mods.ctrl {
+        let m = input.editing_mods();
+        if !m.ctrl || m.alt || m.meta || m.shift {
             return false;
         }
         match input.vk {

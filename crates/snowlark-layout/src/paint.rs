@@ -5012,10 +5012,13 @@ pub(crate) fn cluster_boundary_at<S: Style>(t: &TextFragment<S>, x: f32) -> u32 
 /// What a [`CaretSink`] looks for.
 pub(crate) enum CaretQuery<'q> {
     /// The caret position for a point: among the text fragments `keep` accepts, one on the point's
-    /// line (the nearest horizontally), else the nearest line.
+    /// line (the nearest horizontally), else the nearest line. With `clipped`, only the text the
+    /// clips leave visible (a point the pointer is at); without, also the text a scroll container
+    /// hides (a caret moved by lines or pages goes on into it).
     Position {
         point: Point,
         keep: &'q dyn Fn(NodeId) -> bool,
+        clipped: bool,
     },
     /// The caret rectangle of a DOM byte offset in a text node.
     Rect { node: NodeId, byte: u32 },
@@ -5084,15 +5087,20 @@ impl<S: Style> Sink<S> for CaretSink<'_> {
         let rect = Rect::new(at.x, at.y, size.width, size.height);
         let (transform, inverse) = *self.transforms.last().unwrap();
         match self.query {
-            CaretQuery::Position { point, keep } => {
+            CaretQuery::Position {
+                point,
+                keep,
+                clipped,
+            } => {
                 let Some(inv) = inverse else {
                     return;
                 };
-                if !self
-                    .clips
-                    .last()
-                    .unwrap()
-                    .intersects(&transform.apply_rect(&rect))
+                if (clipped
+                    && !self
+                        .clips
+                        .last()
+                        .unwrap()
+                        .intersects(&transform.apply_rect(&rect)))
                     || !keep(node)
                 {
                     return;

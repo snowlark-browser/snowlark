@@ -312,6 +312,24 @@ fn paste_fires_the_clipboard_event_and_sanitizes_markup() {
     text.paste = Some("x\r\ny".into());
     page.key_down(&text);
     assert_eq!(eval(&mut page, "a.innerHTML"), "<p>ax</p><p>yb</p>");
+    // Where `white-space` keeps line feeds, the lines stay in their paragraph, broken.
+    eval(
+        &mut page,
+        "setUp('<p>ab</p>', h => h.firstChild.firstChild, 1); a.style.whiteSpace = 'pre-wrap'",
+    );
+    page.key_down(&text);
+    assert_eq!(
+        eval(
+            &mut page,
+            "a.querySelectorAll('p').length + ':' + a.textContent"
+        ),
+        "1:ax\nyb"
+    );
+    // Into an empty paragraph (its `<br>` the placeholder): one Text node.
+    eval(&mut page, "setUp('<p><br></p>', h => h.firstChild, 0)");
+    text.paste = Some("abc\ndef\nghi".into());
+    page.key_down(&text);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "<p>abc\ndef\nghi</p>");
 }
 
 /// Ctrl+C fires `copy`: the selection's text and markup go to the clipboard, or, when a listener
@@ -407,4 +425,322 @@ fn space_in_an_editing_host_does_not_scroll_the_page() {
         press(&mut page, 0x20, NONE).unhandled,
         "Space with nothing editable focused"
     );
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..NONE
+};
+const ALT: Modifiers = Modifiers { alt: true, ..NONE };
+/// AltGr: Windows reports it as Ctrl+Alt.
+const ALTGR: Modifiers = Modifiers {
+    ctrl: true,
+    alt: true,
+    ..NONE
+};
+
+/// A key that types `c` with `mods` (AltGr+V types `@` on some layouts), as the window sends it:
+/// the key going down (with the clipboard for a paste shortcut), the character, the key going up.
+fn type_with(page: &mut Page, vk: u16, c: char, mods: Modifiers) {
+    let mut k = key(vk, Some(c), mods);
+    k.paste = Some("CLIP".into());
+    k.paste_html = Some("<b>CLIP</b>".into());
+    page.key_down(&k);
+    page.key_char(c, &k);
+    page.key_up(&k);
+}
+
+/// The editing shortcuts are Ctrl with a key and nothing else held (UI Events' modifier keys:
+/// AltGr is Ctrl+Alt on Windows, and it types characters): AltGr+V, +X, +C, +Z, +B type their
+/// character into an editing host and into a text field, and are not paste, cut, copy, undo or
+/// bold.
+#[test]
+fn altgr_characters_are_typed_not_shortcuts() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<div contenteditable id=a>ab</div><input id=t value=ab>\
+         <script>function at(h) { h.focus(); getSelection().collapse(h.firstChild, 2); }</script>",
+    );
+    eval(&mut page, "at(a)");
+    for (vk, c) in [
+        (b'V', '@'),
+        (b'X', '#'),
+        (b'C', '&'),
+        (b'Z', '~'),
+        (b'B', '{'),
+    ] {
+        type_with(&mut page, vk as u16, c, ALTGR);
+    }
+    assert_eq!(eval(&mut page, "a.innerHTML"), "ab@#&amp;~{");
+    eval(&mut page, "t.focus(); t.setSelectionRange(2, 2)");
+    for (vk, c) in [(b'V', '@'), (b'X', '#'), (b'Z', '~')] {
+        type_with(&mut page, vk as u16, c, ALTGR);
+    }
+    assert_eq!(eval(&mut page, "t.value"), "ab@#~");
+    // Ctrl alone still pastes.
+    eval(&mut page, "at(a)");
+    let mut paste = key(b'V' as u16, None, CTRL);
+    paste.paste = Some("CLIP".into());
+    page.key_down(&paste);
+    assert_eq!(eval(&mut page, "a.textContent"), "abCLIP@#&~{");
+}
+
+/// The other modified editing keys of an editing host (the HTML Editing APIs' commands, Input
+/// Events' input types): Ctrl+B fires a cancelable `beforeinput` `formatBold` before it bolds;
+/// Ctrl+Shift+V pastes the clipboard's text only, as does Ctrl+Alt+Shift+V where it types no
+/// character; Ctrl+Shift+B is no shortcut; Alt+Backspace edits nothing.
+#[test]
+fn modified_editing_keys_in_an_editing_host() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(&net, TWO_HOSTS);
+    eval(&mut page, "setUp('abc', h => h.firstChild, 0)");
+    eval(
+        &mut page,
+        "getSelection().setBaseAndExtent(a.firstChild, 0, a.firstChild, 2)",
+    );
+    press(&mut page, b'B' as u16, CTRL);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "<b>ab</b>c");
+    assert_eq!(
+        eval(&mut page, "log.join('|')"),
+        "formatBold:#text0-#text2|input:formatBold"
+    );
+    eval(
+        &mut page,
+        "a.addEventListener('beforeinput', e => e.preventDefault(), { once: true });\
+         getSelection().selectAllChildren(a)",
+    );
+    press(&mut page, b'I' as u16, CTRL);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "<b>ab</b>c");
+    let ctrl_shift = Modifiers {
+        ctrl: true,
+        shift: true,
+        ..NONE
+    };
+    press(&mut page, b'B' as u16, ctrl_shift);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "<b>ab</b>c");
+    // Ctrl+Shift+V: the text, without the markup.
+    eval(&mut page, "setUp('xy', h => h.firstChild, 1)");
+    let mut plain = key(b'V' as u16, None, ctrl_shift);
+    plain.paste = Some("bold".into());
+    plain.paste_html = Some("<b>bold</b>".into());
+    page.key_down(&plain);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "xboldy");
+    // Ctrl+Alt with a key that types no character (no AltGr character there) is Ctrl: here
+    // Ctrl+Alt+Shift+V pastes the text alone.
+    eval(&mut page, "setUp('xy', h => h.firstChild, 1)");
+    let mut no_char = key(
+        b'V' as u16,
+        None,
+        Modifiers {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            meta: false,
+        },
+    );
+    no_char.paste = Some("bold".into());
+    no_char.paste_html = Some("<b>bold</b>".into());
+    page.key_down(&no_char);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "xboldy");
+    // Alt+Backspace is the browser's: it edits nothing.
+    eval(&mut page, "setUp('', h => h, 0)");
+    type_text(&mut page, "hey");
+    press(&mut page, 0x08, ALT);
+    assert_eq!(eval(&mut page, "a.textContent"), "hey");
+}
+
+/// Enter's `keypress` (UI Events: Enter types the character U+000D) comes after `keydown` and
+/// before the edit, and canceling it cancels the edit, as canceling `keydown` does: in an editing
+/// host, in a `textarea` and for implicit submission. Ctrl+Enter inserts nothing in a host.
+#[test]
+fn enter_fires_keypress_before_its_edit() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<div contenteditable id=a></div><textarea id=ta></textarea>\
+         <form id=f onsubmit='submitted++; return false'><input id=t></form>\
+         <script>var log = [], submitted = 0;\
+         for (const t of ['keydown', 'keypress', 'beforeinput', 'input', 'keyup'])\
+           document.addEventListener(t, e => log.push(e.type +\
+             (e.type == 'keypress' ? ':' + e.key + ':' + e.charCode + ':' + e.keyCode : '') +\
+             (e.inputType ? ':' + e.inputType : '')));\
+         </script>",
+    );
+    eval(
+        &mut page,
+        "a.innerHTML = 'ab'; a.focus(); getSelection().collapse(a.firstChild, 1)",
+    );
+    // (the window sends Enter's key going down and up; its character is the keydown's)
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(
+        eval(&mut page, "log.join('|')"),
+        "keydown|keypress:Enter:13:13|beforeinput:insertParagraph|input:insertParagraph|keyup"
+    );
+    let html = eval(&mut page, "a.innerHTML");
+    eval(
+        &mut page,
+        "log = []; document.addEventListener('keypress', e => e.preventDefault(), { once: true })",
+    );
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(eval(&mut page, "a.innerHTML"), html, "canceled keypress");
+    assert_eq!(
+        eval(&mut page, "log.join('|')"),
+        "keydown|keypress:Enter:13:13|keyup"
+    );
+    press(&mut page, 0x0D, CTRL);
+    assert_eq!(eval(&mut page, "a.innerHTML"), html, "Ctrl+Enter");
+    // A textarea and implicit submission.
+    eval(
+        &mut page,
+        "ta.focus(); document.addEventListener('keypress', e => e.preventDefault(), { once: true })",
+    );
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(eval(&mut page, "ta.value"), "");
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(eval(&mut page, "ta.value"), "\n");
+    eval(
+        &mut page,
+        "t.focus(); document.addEventListener('keypress', e => e.preventDefault(), { once: true })",
+    );
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(eval(&mut page, "submitted"), "0");
+    press(&mut page, 0x0D, NONE);
+    assert_eq!(eval(&mut page, "submitted"), "1");
+    // The '\r' character that follows Enter's keydown is not a second keypress, also as the
+    // window sends it: with no key code.
+    eval(&mut page, "log = []");
+    let k = key(0x0D, Some('\r'), NONE);
+    page.key_down(&k);
+    page.key_char('\r', &key(0, Some('\r'), NONE));
+    page.key_up(&k);
+    assert_eq!(
+        eval(
+            &mut page,
+            "log.filter(t => t.startsWith('keypress')).length"
+        ),
+        "1"
+    );
+}
+
+/// A host of 200 lines of 20px in a page taller than the viewport.
+const TALL_HOST: &str = "<style>body { margin: 0 } div div { height: 20px; font: 16px monospace }</style>\
+    <div contenteditable id=a></div><div style='height:2000px'></div><script>\
+    for (let i = 0; i < 200; i++) a.insertAdjacentHTML('beforeend', '<div>line ' + i + '</div>');\
+    function line() { const n = getSelection().focusNode;\
+      return [...a.children].indexOf(n.nodeType == 1 ? n : n.parentNode); }\
+    function shown() { const n = getSelection().focusNode; let r;\
+      if (n.nodeType == 1) { r = n.getBoundingClientRect(); }\
+      else { const g = document.createRange(); g.selectNodeContents(n); r = g.getBoundingClientRect(); }\
+      return r.top >= 0 && r.bottom <= innerHeight || 'no: ' + r.top + ' ' + r.bottom + ' ' + scrollY; }\
+    </script>";
+
+/// Page Down and Page Up in an editing host move the caret by about a page (Shift extends the
+/// selection) and scroll only as that needs; the caret stays in view.
+#[test]
+fn page_down_and_up_move_the_caret_by_a_page() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(&net, TALL_HOST);
+    eval(
+        &mut page,
+        "a.focus(); getSelection().collapse(a.firstChild.firstChild, 2)",
+    );
+    assert!(
+        !press(&mut page, 0x22, NONE).unhandled,
+        "Page Down is the host's"
+    );
+    let down: i32 = eval(&mut page, "line()").parse().unwrap();
+    // (a page of a 600px viewport is 525px: 26 lines)
+    assert!((20..=30).contains(&down), "caret on line {down}");
+    assert_eq!(eval(&mut page, "shown()"), "true");
+    assert_ne!(
+        eval(&mut page, "scrollY"),
+        "0",
+        "the page follows the caret"
+    );
+    press(&mut page, 0x22, SHIFT);
+    assert_eq!(
+        eval(
+            &mut page,
+            &format!("getSelection().anchorNode.parentNode == a.children[{down}]")
+        ),
+        "true",
+        "Shift+Page Down keeps the anchor"
+    );
+    let extended: i32 = eval(&mut page, "line()").parse().unwrap();
+    assert!(extended > down + 15, "focus on line {extended}");
+    assert_eq!(eval(&mut page, "shown()"), "true");
+    press(&mut page, 0x21, NONE);
+    press(&mut page, 0x21, NONE);
+    let up: i32 = eval(&mut page, "line()").parse().unwrap();
+    assert!(up < 10, "caret back on line {up}");
+    assert_eq!(eval(&mut page, "getSelection().isCollapsed"), "true");
+    assert_eq!(eval(&mut page, "shown()"), "true");
+}
+
+/// The caret is kept in view as keys move it and edit at it (the selection is revealed after each
+/// user edit or move): Ctrl+End scrolls the page to the host's end, typing there keeps it in view,
+/// and Ctrl+Home scrolls back; in a host that scrolls itself, its own scroll follows.
+#[test]
+fn the_caret_is_kept_in_view() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(&net, TALL_HOST);
+    eval(
+        &mut page,
+        "a.focus(); getSelection().collapse(a.firstChild.firstChild, 0)",
+    );
+    press(&mut page, 0x23, CTRL);
+    assert_eq!(eval(&mut page, "line()"), "199");
+    assert_eq!(eval(&mut page, "shown()"), "true", "Ctrl+End");
+    type_text(&mut page, "xyz");
+    press(&mut page, 0x0D, NONE);
+    press(&mut page, 0x0D, NONE);
+    type_text(&mut page, "more");
+    assert_eq!(eval(&mut page, "shown()"), "true", "typing at the end");
+    press(&mut page, 0x24, CTRL);
+    assert_eq!(eval(&mut page, "scrollY"), "0", "Ctrl+Home");
+    // A host that scrolls.
+    eval(
+        &mut page,
+        "a.style.height = '100px'; a.style.overflow = 'auto'; scrollTo(0, 0);\
+         getSelection().collapse(a.firstChild.firstChild, 0)",
+    );
+    for _ in 0..10 {
+        press(&mut page, 0x28, NONE);
+    }
+    assert_eq!(eval(&mut page, "line()"), "10");
+    let top: f32 = eval(&mut page, "a.scrollTop").parse().unwrap();
+    assert!(
+        (100.0..=200.0).contains(&top),
+        "the host scrolls to its caret: {top}"
+    );
+    assert_eq!(eval(&mut page, "scrollY"), "0", "the page stays");
+}
+
+/// Keys over a `contenteditable=false` island inside a host: an arrow steps over it whole, and
+/// Backspace after it deletes it whole (HTML Editing APIs: a non-editable node is deleted, not
+/// entered).
+#[test]
+fn keys_over_a_non_editable_island() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<div contenteditable id=a>a<span contenteditable=false id=i>XY</span>b</div>",
+    );
+    eval(
+        &mut page,
+        "a.focus(); getSelection().collapse(a.firstChild, 1)",
+    );
+    press(&mut page, 0x27, NONE);
+    assert_eq!(
+        eval(
+            &mut page,
+            "const s = getSelection(); !i.contains(s.focusNode) && \
+             (s.focusNode == a.lastChild || (s.focusNode == a && s.focusOffset == 2))"
+        ),
+        "true",
+        "Right steps over the island"
+    );
+    press(&mut page, 0x08, NONE);
+    assert_eq!(eval(&mut page, "a.innerHTML"), "ab");
 }

@@ -498,6 +498,7 @@ fn hit_testing_tests_a_clip_in_the_coordinates_it_was_set_in() {
             snowlark_paint::Point::new(5.0, 5.0),
             &PaintOptions::viewport(t.viewport),
             &|_| true,
+            true,
         )
         .map(|c| c.0)
             == Some(text),

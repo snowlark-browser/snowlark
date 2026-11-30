@@ -1110,16 +1110,22 @@ fn hit_test_into<S: Style>(root: &Fragment<S>, options: &PaintOptions, sink: &mu
 
 /// The caret position for a viewport point (CSS px): the text node and DOM byte offset of the nearest
 /// cluster boundary in the text painted on the point's line (else the nearest line), among the text
-/// nodes `keep` accepts.
+/// nodes `keep` accepts. With `clipped`, only text the clips leave visible (a pointer's point);
+/// without, also text a scroll container hides (a caret moved by lines or pages).
 pub fn caret_position<S: Style>(
     root: &Fragment<S>,
     point: Point,
     options: &PaintOptions,
     keep: &dyn Fn(NodeId) -> bool,
+    clipped: bool,
 ) -> Option<(NodeId, u32)> {
     // Two walks: the text on the point's line (fragments elsewhere are skipped), and only when
     // there is none, the nearest line (fragments farther than the best so far are skipped).
-    let mut sink = paint::CaretSink::new(paint::CaretQuery::Position { point, keep });
+    let mut sink = paint::CaretSink::new(paint::CaretQuery::Position {
+        point,
+        keep,
+        clipped,
+    });
     for line_only in [true, false] {
         sink.line_only = line_only;
         let mut p = paint::Painter {

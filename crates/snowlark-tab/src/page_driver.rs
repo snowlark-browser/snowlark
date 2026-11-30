@@ -1437,8 +1437,11 @@ impl TabDriver for PageDriver {
         match input.kind {
             KeyKind::Down { repeat } => {
                 key.repeat = repeat;
-                let paste_key =
-                    (mods.ctrl && input.key == b'V' as u16) || (mods.shift && input.key == 0x2D);
+                // (as the page reads the modifiers, `KeyInput::editing_mods`: AltGr+V that types a
+                // character is no paste)
+                let m = key.editing_mods();
+                let paste_key = (m.ctrl && !m.alt && input.key == b'V' as u16)
+                    || (m.shift && !m.ctrl && input.key == 0x2D);
                 if paste_key {
                     key.paste = self.ctx.clipboard.text();
                     key.paste_html = self.ctx.clipboard.html();

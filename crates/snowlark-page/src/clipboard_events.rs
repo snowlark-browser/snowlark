@@ -280,6 +280,50 @@ impl Engine {
                 let Some(text) = text.as_deref() else {
                     return;
                 };
+                // (where the text's `white-space` keeps line feeds they stay line breaks in it,
+                // as typed there; elsewhere each line is a paragraph)
+                let keeps_feeds = {
+                    let el = {
+                        let dom = e.dom();
+                        if dom.is_element(r.start.0) {
+                            Some(r.start.0)
+                        } else {
+                            dom.parent_element(r.start.0)
+                        }
+                    };
+                    el.is_some_and(|el| e.ec_keeps_line_feeds(el))
+                };
+                if keeps_feeds && !plaintext {
+                    // The first line as typed text; the rest, line feeds and all, into the same
+                    // Text node (one node, as the text was copied).
+                    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+                    if !first.is_empty() {
+                        e.ec_insert_text(cx, doc, first);
+                    }
+                    if text.contains('\n') {
+                        let rest = format!("\n{rest}");
+                        let at = e
+                            .doc_anchor_focus(doc)
+                            .map(|(_, f)| f)
+                            .filter(|&(n, _)| e.dom().is_text(n));
+                        if let Some((n, o)) = at {
+                            if e.dom_mut().insert_data(n, o as usize, &rest).is_ok() {
+                                let end = (n, o + rest.encode_utf16().count() as u32);
+                                e.set_doc_selection(doc, Some((end, end)));
+                                e.after_mutation(cx);
+                                return;
+                            }
+                        }
+                        // (no Text node at the caret: line breaks)
+                        for line in rest.split('\n').skip(1) {
+                            e.ec_insert_line_break(cx, doc);
+                            if !line.is_empty() {
+                                e.ec_insert_text(cx, doc, line);
+                            }
+                        }
+                    }
+                    return;
+                }
                 for (i, line) in text.split('\n').enumerate() {
                     if i > 0 {
                         if plaintext {
