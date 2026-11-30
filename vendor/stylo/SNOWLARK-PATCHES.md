@@ -709,6 +709,12 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    `process_animations_for_pseudo`; when it returns a block, that block (the CSS animations' values with
    the script effects composited over them) takes the place of the pseudo-element's CSS animation
    declarations at the Animations level.
+113. **`mask-clip` and `mask-origin` boxes in the servo build** (CSS Masking 1 §7.4-7.5;
+   `values/specified/background.rs`, `properties/shorthands.rs`, `properties/mod.rs`): `fill-box`,
+   `stroke-box`, `view-box` and `no-clip` lose their gecko-only lines (still refused by
+   `background-clip` and `background-origin`), the `mask` shorthand serializes `no-clip` as gecko does,
+   and `-webkit-mask-clip` / `-webkit-mask-origin` also take the legacy `border`, `padding` and
+   `content` (`parse_legacy_webkit_mask_box`). snowlark-layout paints `no-clip` unclipped.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

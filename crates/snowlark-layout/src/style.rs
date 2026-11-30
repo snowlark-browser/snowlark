@@ -1815,11 +1815,16 @@ pub struct BorderImage {
 /// One mask layer (CSS Masking 1 §7): `mask-image` placed by `mask-position`, `-size`, `-repeat`,
 /// `-origin` and `-clip` as a background layer is, whether `mask-mode` takes its luminance
 /// (else its alpha), and how `mask-composite` composites it onto the layers below it (§7.7).
+/// For a CSS box, `fill-box` is the content box and `stroke-box` and `view-box` the border box
+/// (§7.4, §7.5).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaskLayer {
     pub layer: BackgroundLayer,
     pub luminance: bool,
     pub composite: snowlark_paint::MaskComposite,
+    /// `mask-clip: no-clip` (§7.5): the layer's painting area is not clipped, so it masks the
+    /// element's overflow too (`layer.clip` is then unused).
+    pub no_clip: bool,
 }
 
 impl Default for MaskLayer {
@@ -1831,6 +1836,7 @@ impl Default for MaskLayer {
             },
             luminance: false,
             composite: snowlark_paint::MaskComposite::SourceOver,
+            no_clip: false,
         }
     }
 }

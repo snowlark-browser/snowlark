@@ -200,16 +200,13 @@ pub enum BackgroundClip {
     // TODO(emilio): We should expose the svg values in SpecifiedValueInfo or so but only for
     // mask-clip... Maybe we need a newtype thing, or to rejigger the painting code / storage
     // further.
-    #[cfg(feature = "gecko")]
+    // Snowlark patch: the SVG boxes and `no-clip` in the servo build too (CSS Masking 1 §7.5).
     #[value_info(skip)]
     FillBox,
-    #[cfg(feature = "gecko")]
     #[value_info(skip)]
     StrokeBox,
-    #[cfg(feature = "gecko")]
     #[value_info(skip)]
     ViewBox,
-    #[cfg(feature = "gecko")]
     #[value_info(skip)]
     NoClip,
     // TODO: text and border-area are supposed to combine in backgrounds-4...
@@ -236,13 +233,9 @@ impl BackgroundClip {
             Self::BorderBox => ClipValidity::BOTH,
             Self::PaddingBox => ClipValidity::BOTH,
             Self::ContentBox => ClipValidity::BOTH,
-            #[cfg(feature = "gecko")]
             Self::FillBox => ClipValidity::MASK,
-            #[cfg(feature = "gecko")]
             Self::StrokeBox => ClipValidity::MASK,
-            #[cfg(feature = "gecko")]
             Self::ViewBox => ClipValidity::MASK,
-            #[cfg(feature = "gecko")]
             Self::NoClip => ClipValidity::MASK,
             Self::Text => ClipValidity::BACKGROUND,
             Self::BorderArea => ClipValidity::BACKGROUND,
@@ -300,13 +293,11 @@ pub enum BackgroundOrigin {
     PaddingBox,
     ContentBox,
     // TODO(emilio): Same caveat as BackgroundClip regarding SpecifiedValueInfo.
-    #[cfg(feature = "gecko")]
+    // Snowlark patch: the SVG boxes in the servo build too (CSS Masking 1 §7.4).
     #[value_info(skip)]
     FillBox,
-    #[cfg(feature = "gecko")]
     #[value_info(skip)]
     StrokeBox,
-    #[cfg(feature = "gecko")]
     #[value_info(skip)]
     ViewBox,
 }
@@ -319,7 +310,6 @@ impl BackgroundOrigin {
         input: &mut Parser,
     ) -> Result<Self, ParseError> {
         let origin = Self::parse(input)?;
-        #[cfg(feature = "gecko")]
         if matches!(origin, Self::FillBox | Self::StrokeBox | Self::ViewBox) {
             return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
         }
@@ -333,11 +323,8 @@ impl From<BackgroundOrigin> for BackgroundClip {
             BackgroundOrigin::BorderBox => Self::BorderBox,
             BackgroundOrigin::PaddingBox => Self::PaddingBox,
             BackgroundOrigin::ContentBox => Self::ContentBox,
-            #[cfg(feature = "gecko")]
             BackgroundOrigin::FillBox => Self::FillBox,
-            #[cfg(feature = "gecko")]
             BackgroundOrigin::StrokeBox => Self::StrokeBox,
-            #[cfg(feature = "gecko")]
             BackgroundOrigin::ViewBox => Self::ViewBox,
         }
     }

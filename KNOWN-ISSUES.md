@@ -107,9 +107,11 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Highlight pseudo-elements.** A `text-decoration` declared on `::selection` is not painted, and a selected
   image or other replaced element that is positioned gets no highlight.
   `::highlight()` and `::search-text` are not parsed. (ref 502)
-- **`clip-path`.** `margin-box` resolves percentage and `auto` margins against the box's own width. `url()` on a
-  pseudo-element does not clip, a `clip-path` on a shape inside a `<clipPath>` is ignored, and `url()` to a
-  `<clipPath>` in another document names nothing. (ref 63)
+- **`clip-path`.** `margin-box` takes percentage and `auto` margins wrongly; `url()` does not clip a pseudo-element,
+  ignores a `clip-path` on a shape inside a `<clipPath>`, and names nothing in another document. (ref 63)
+- **Masks.** A `mask-image` on SVG shapes ignores its position, size, repeat and boxes; `url(#id)` to a `<mask>`
+  covers the border box only and names nothing in another document; `-webkit-mask-clip: text` and `mask-border`
+  are not supported. (ref 1015)
 - **Backdrop filter over scrolling content.** Content that scrolls over a fixed layer does not blur that layer with its
   `backdrop-filter`, because the filter only sees its own raster piece. (ref 495)
 - **CSS Scoping details.** Tree-scoped `@font-face` and `@keyframes` names in shadow trees,

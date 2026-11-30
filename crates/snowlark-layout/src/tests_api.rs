@@ -537,6 +537,54 @@ fn a_mask_group_holds_the_mask_layers_then_the_masked_content() {
         .any(|i| matches!(i, Item::FillRect { color, .. } if *color == Color::BLACK)));
 }
 
+/// CSS Masking 1 §7.5: a `mask-clip: no-clip` layer is not clipped to the border box: the mask
+/// group and the layer's repeated tiles reach over the child that overflows the box.
+#[test]
+fn a_no_clip_mask_layer_masks_the_overflow_too() {
+    use snowlark_paint::{Color, ImageId};
+    let mut t = T::new();
+    let r0 = t.root();
+    let masked = t.doc.block(r0, |s| {
+        s.width = SizeValue::px(20.0);
+        s.height = SizeValue::px(20.0);
+        s.background_color = Color::BLACK;
+        s.mask_layers = vec![MaskLayer {
+            layer: BackgroundLayer {
+                image: Image::raster(ImageId(3), 10.0, 10.0),
+                origin: BoxArea::BorderBox,
+                ..BackgroundLayer::default()
+            },
+            no_clip: true,
+            ..MaskLayer::default()
+        }];
+    });
+    t.doc.block(masked, |s| {
+        s.width = SizeValue::px(50.0);
+        s.height = SizeValue::px(5.0);
+        s.background_color = Color::BLACK;
+    });
+    let f = t.run(200.0, 200.0);
+    let mut b = DisplayListBuilder::new();
+    paint(&f, &t.text, Size::new(200.0, 200.0), &mut b);
+    let list = b.build();
+    let at = |pred: &dyn Fn(&Item) -> bool| list.items.iter().position(pred).unwrap();
+    let push = at(&|i| matches!(i, Item::PushMask { .. }));
+    let content = at(&|i| matches!(i, Item::MaskContent));
+    let Item::PushMask { bounds, .. } = list.items[push] else {
+        unreachable!()
+    };
+    assert_eq!(bounds, snowlark_paint::Rect::new(0.0, 0.0, 50.0, 20.0));
+    // (a tile at x 40, past the border box's right edge at 20)
+    assert!(
+        list.items[push..content].iter().any(|i| matches!(
+            i,
+            Item::Image { image, dest, .. } if *image == ImageId(3) && dest.right() > 40.0
+        )),
+        "{:?}",
+        &list.items[push..content]
+    );
+}
+
 /// CSS Masking 1 §7.7: the bottom layer (the list's last) is painted first; each layer above it
 /// follows a mask layer item with its own `mask-composite` and `mask-mode` (the gradient border of
 /// `mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite:
@@ -562,12 +610,14 @@ fn each_mask_layer_above_the_bottom_one_carries_its_composite_operator() {
                 layer: layer(1, BoxArea::ContentBox),
                 luminance: true,
                 composite: MaskComposite::Xor,
+                no_clip: false,
             },
             MaskLayer {
                 layer: layer(2, BoxArea::BorderBox),
                 luminance: false,
                 // (the bottom layer's operator composites with nothing)
                 composite: MaskComposite::SourceIn,
+                no_clip: false,
             },
         ];
     });

@@ -59,6 +59,50 @@ pub fn is_standard_mask_composite(
     matches!(value, V::Add | V::Subtract | V::Intersect | V::Exclude)
 }
 
+/// `-webkit-mask-clip` or `-webkit-mask-origin` (`longhand` is `mask-clip` or `mask-origin`): a
+/// list of the longhand's own values and the legacy keywords `border`, `padding` and `content`,
+/// the `-box` values they name (Snowlark).
+#[cfg(feature = "servo")]
+fn parse_legacy_webkit_mask_box(
+    context: &ParserContext,
+    input: &mut Parser,
+    longhand: LonghandId,
+) -> Result<PropertyDeclaration, ParseError> {
+    use crate::values::specified::background::{BackgroundClip, BackgroundOrigin};
+    fn legacy(input: &mut Parser) -> Result<BackgroundOrigin, ParseError> {
+        let ident = input.expect_ident()?;
+        Ok(match_ignore_ascii_case! { ident,
+            "border" => BackgroundOrigin::BorderBox,
+            "padding" => BackgroundOrigin::PaddingBox,
+            "content" => BackgroundOrigin::ContentBox,
+            _ => return Err(ParseError::custom(
+                style_traits::StyleParseErrorKind::UnspecifiedError,
+            )),
+        })
+    }
+    if longhand == LonghandId::MaskClip {
+        let list = input.parse_comma_separated(|input| {
+            if let Ok(v) = input.try_parse(legacy) {
+                return Ok(BackgroundClip::from(v));
+            }
+            longhands::mask_clip::single_value::parse(context, input)
+        })?;
+        Ok(PropertyDeclaration::MaskClip(
+            longhands::mask_clip::SpecifiedValue(list.into()),
+        ))
+    } else {
+        let list = input.parse_comma_separated(|input| {
+            if let Ok(v) = input.try_parse(legacy) {
+                return Ok(v);
+            }
+            longhands::mask_origin::single_value::parse(context, input)
+        })?;
+        Ok(PropertyDeclaration::MaskOrigin(
+            longhands::mask_origin::SpecifiedValue(list.into()),
+        ))
+    }
+}
+
 bitflags! {
     /// A set of flags for properties.
     #[derive(Clone, Copy)]
@@ -996,6 +1040,20 @@ impl PropertyDeclaration {
                         input,
                         &start,
                         |declarations, input| {
+                            // Snowlark: `-webkit-mask-clip` and `-webkit-mask-origin` also take
+                            // the legacy `border`, `padding` and `content` (what pages written for
+                            // WebKit set).
+                            #[cfg(feature = "servo")]
+                            let decl = match non_custom_id.as_alias() {
+                                Some(AliasId::WebkitMaskClip | AliasId::WebkitMaskOrigin) => input
+                                    .parse_entirely(|input| {
+                                        parse_legacy_webkit_mask_box(context, input, longhand_id)
+                                    })?,
+                                _ => input.parse_entirely(|input| {
+                                    longhand_id.parse_value(context, input)
+                                })?,
+                            };
+                            #[cfg(not(feature = "servo"))]
                             let decl = input
                                 .parse_entirely(|input| longhand_id.parse_value(context, input))?;
                             // Snowlark: the legacy `<composite-style>` operators are values of

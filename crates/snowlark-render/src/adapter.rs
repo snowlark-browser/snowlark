@@ -86,6 +86,9 @@ pub struct RenderStyle {
     /// The `<clipPath>` a `clip-path: url()` names, when it names one (it depends on the document,
     /// not only on the style: see [`crate::clip_ref`]; set by the style source).
     pub(crate) clip_reference: Option<Arc<ls::ClipReference>>,
+    /// By `mask-image` layer: the image drawn for the `mask` element a layer's `url()` names, when
+    /// it names one (set by the style source, as `clip_reference`).
+    pub(crate) mask_references: Option<Arc<Vec<Option<snowlark_paint::ImageId>>>>,
     /// What the `url()`s of `filter` and `backdrop-filter` name: each URL with its `<filter>`, or
     /// `None` for a URL that names none.
     pub(crate) filter_references: Option<Arc<crate::renderer::FilterReferences>>,
@@ -263,6 +266,7 @@ impl RenderStyle {
             env,
             content: None,
             clip_reference: None,
+            mask_references: None,
             filter_references: None,
             remembered: None,
             view: ls::Flip::IDENTITY,
@@ -301,6 +305,7 @@ impl RenderStyle {
             env,
             content: self.content.clone(),
             clip_reference: self.clip_reference.clone(),
+            mask_references: self.mask_references.clone(),
             filter_references: self.filter_references.clone(),
             remembered: self.remembered,
             view: self.view,
@@ -2980,6 +2985,7 @@ impl ls::Style for RenderStyle {
             env: self.env.clone(),
             content: self.content.clone(),
             clip_reference: self.clip_reference.clone(),
+            mask_references: self.mask_references.clone(),
             filter_references: self.filter_references.clone(),
             remembered: self.remembered,
             view,
@@ -3267,18 +3273,25 @@ impl ls::Style for RenderStyle {
         let r = nth(&b.background_repeat.0, index);
         let area_origin = {
             use style::properties::longhands::background_origin::single_value::computed_value::T as O;
+            // (the SVG boxes are `mask-origin`'s only: `background-origin` refuses them)
             match nth(&b.background_origin.0, index) {
-                O::BorderBox => ls::BoxArea::BorderBox,
+                O::BorderBox | O::StrokeBox | O::ViewBox => ls::BoxArea::BorderBox,
                 O::PaddingBox => ls::BoxArea::PaddingBox,
-                O::ContentBox => ls::BoxArea::ContentBox,
+                O::ContentBox | O::FillBox => ls::BoxArea::ContentBox,
             }
         };
         use style::values::computed::BackgroundClip as Cl;
         let clip = nth(&b.background_clip.0, index);
+        // (the SVG boxes and `no-clip` are `mask-clip`'s only)
         let area_clip = match clip {
-            Cl::BorderBox | Cl::BorderArea | Cl::Text => ls::BoxArea::BorderBox,
+            Cl::BorderBox
+            | Cl::BorderArea
+            | Cl::Text
+            | Cl::StrokeBox
+            | Cl::ViewBox
+            | Cl::NoClip => ls::BoxArea::BorderBox,
             Cl::PaddingBox => ls::BoxArea::PaddingBox,
-            Cl::ContentBox => ls::BoxArea::ContentBox,
+            Cl::ContentBox | Cl::FillBox => ls::BoxArea::ContentBox,
         };
         let attachment = {
             use style::properties::longhands::background_attachment::single_value::computed_value::T as A;
@@ -3325,6 +3338,60 @@ impl ls::Style for RenderStyle {
         fn nth<T>(list: &[T], i: usize) -> &T {
             &list[i % list.len().max(1)]
         }
+        let composite = {
+            use snowlark_paint::MaskComposite as P;
+            use style::properties::longhands::mask_composite::single_value::computed_value::T as K;
+            match nth(&m.mask_composite.0, index) {
+                K::Add | K::SourceOver => P::SourceOver,
+                K::Subtract | K::SourceOut => P::SourceOut,
+                K::Intersect | K::SourceIn => P::SourceIn,
+                K::Exclude | K::Xor => P::Xor,
+                K::Clear => P::Clear,
+                K::Copy => P::Copy,
+                K::SourceAtop => P::SourceAtop,
+                K::DestinationOver => P::DestinationOver,
+                K::DestinationIn => P::DestinationIn,
+                K::DestinationOut => P::DestinationOut,
+                K::DestinationAtop => P::DestinationAtop,
+                K::PlusLighter => P::Plus,
+            }
+        };
+        // A `mask` element reference (§7.1): its image is the mask's value as alpha, drawn over
+        // the border box (the element's object bounding box and user space); `mask-position`,
+        // `-size`, `-repeat`, `-origin` and `-clip` have no effect on it.
+        if let Some(id) = self
+            .mask_references
+            .as_ref()
+            .and_then(|r| r.get(index).copied().flatten())
+        {
+            return ls::MaskLayer {
+                layer: ls::BackgroundLayer {
+                    image: ls::Image::Raster {
+                        id,
+                        natural: ls::NaturalSize::default(),
+                    },
+                    position: (
+                        ls::LengthPercentage::percent(0.0),
+                        ls::LengthPercentage::percent(0.0),
+                    ),
+                    size: ls::BackgroundSize::Explicit(
+                        Some(ls::LengthPercentage::percent(100.0)),
+                        Some(ls::LengthPercentage::percent(100.0)),
+                    ),
+                    repeat: (
+                        ls::BackgroundRepeat::NoRepeat,
+                        ls::BackgroundRepeat::NoRepeat,
+                    ),
+                    origin: ls::BoxArea::BorderBox,
+                    clip: ls::BoxArea::BorderBox,
+                    clip_text: false,
+                    attachment: ls::BackgroundAttachment::Scroll,
+                },
+                luminance: false,
+                composite,
+                no_clip: false,
+            };
+        }
         // (an image not loaded, or that failed, is a transparent layer: it masks everything out)
         let image = match m.mask_image.0.get(index) {
             Some(i) => self.image(i),
@@ -3351,15 +3418,23 @@ impl ls::Style for RenderStyle {
             R::Round => ls::BackgroundRepeat::Round,
         };
         let r = nth(&m.mask_repeat.0, index);
+        // (§7.4, §7.5: for a CSS box `fill-box` is the content box, `stroke-box` and `view-box`
+        // the border box)
         let origin = match nth(&m.mask_origin.0, index) {
-            O::BorderBox => ls::BoxArea::BorderBox,
+            O::BorderBox | O::StrokeBox | O::ViewBox => ls::BoxArea::BorderBox,
             O::PaddingBox => ls::BoxArea::PaddingBox,
-            O::ContentBox => ls::BoxArea::ContentBox,
+            O::ContentBox | O::FillBox => ls::BoxArea::ContentBox,
         };
-        let clip = match nth(&m.mask_clip.0, index) {
+        let clip_value = *nth(&m.mask_clip.0, index);
+        let clip = match clip_value {
             Cl::PaddingBox => ls::BoxArea::PaddingBox,
-            Cl::ContentBox => ls::BoxArea::ContentBox,
-            _ => ls::BoxArea::BorderBox,
+            Cl::ContentBox | Cl::FillBox => ls::BoxArea::ContentBox,
+            Cl::BorderBox
+            | Cl::StrokeBox
+            | Cl::ViewBox
+            | Cl::NoClip
+            | Cl::Text
+            | Cl::BorderArea => ls::BoxArea::BorderBox,
         };
         ls::MaskLayer {
             layer: ls::BackgroundLayer {
@@ -3378,24 +3453,8 @@ impl ls::Style for RenderStyle {
             // (`match-source` takes an image's alpha; only an SVG `<mask>` reference, not
             // supported, would take its luminance)
             luminance: *nth(&m.mask_mode.0, index) == Mode::Luminance,
-            composite: {
-                use snowlark_paint::MaskComposite as P;
-                use style::properties::longhands::mask_composite::single_value::computed_value::T as K;
-                match nth(&m.mask_composite.0, index) {
-                    K::Add | K::SourceOver => P::SourceOver,
-                    K::Subtract | K::SourceOut => P::SourceOut,
-                    K::Intersect | K::SourceIn => P::SourceIn,
-                    K::Exclude | K::Xor => P::Xor,
-                    K::Clear => P::Clear,
-                    K::Copy => P::Copy,
-                    K::SourceAtop => P::SourceAtop,
-                    K::DestinationOver => P::DestinationOver,
-                    K::DestinationIn => P::DestinationIn,
-                    K::DestinationOut => P::DestinationOut,
-                    K::DestinationAtop => P::DestinationAtop,
-                    K::PlusLighter => P::Plus,
-                }
-            },
+            composite,
+            no_clip: clip_value == Cl::NoClip,
         }
     }
 

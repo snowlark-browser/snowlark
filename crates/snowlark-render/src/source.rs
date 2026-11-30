@@ -129,6 +129,8 @@ pub struct DocumentStyles<'a> {
     query_containers: Cell<bool>,
     /// The `clipPath`s elements' `clip-path: url()` name.
     clip_references: Option<&'a HashMap<NodeId, crate::renderer::ClipUse>>,
+    /// The `mask`s elements' `mask-image: url()` layers name.
+    mask_references: Option<&'a HashMap<NodeId, crate::renderer::MaskUse>>,
     filter_references: Option<&'a HashMap<NodeId, Option<Arc<crate::renderer::FilterReferences>>>>,
     /// The elements' last remembered sizes (CSS Sizing 4 5.2.1), from the renderer.
     remembered: Option<&'a HashMap<NodeId, (Option<f32>, Option<f32>)>>,
@@ -289,6 +291,7 @@ impl<'a> DocumentStyles<'a> {
             may_style_markers: OnceCell::new(),
             query_containers: Cell::new(false),
             clip_references: None,
+            mask_references: None,
             filter_references: None,
             remembered: None,
             implicit_anchors: None,
@@ -347,6 +350,14 @@ impl<'a> DocumentStyles<'a> {
         clips: &'a HashMap<NodeId, crate::renderer::ClipUse>,
     ) -> Self {
         self.clip_references = Some(clips);
+        self
+    }
+
+    pub(crate) fn with_mask_references(
+        mut self,
+        masks: &'a HashMap<NodeId, crate::renderer::MaskUse>,
+    ) -> Self {
+        self.mask_references = Some(masks);
         self
     }
 
@@ -797,6 +808,9 @@ impl StyleSource for DocumentStyles<'_> {
         if let Some(clip) = self.clip_references.and_then(|c| c.get(&element)) {
             style.clip_reference = clip.reference.clone();
         }
+        if let Some(mask) = self.mask_references.and_then(|m| m.get(&element)) {
+            style.mask_references = mask.layers.clone();
+        }
         if let Some(refs) = self.filter_references.and_then(|c| c.get(&element)) {
             style.filter_references = refs.clone();
         }
@@ -849,6 +863,7 @@ impl StyleSource for DocumentStyles<'_> {
             env: self.env.clone(),
             content,
             clip_reference: None,
+            mask_references: None,
             filter_references: None,
             remembered: None,
             view: snowlark_layout::style::Flip::IDENTITY,

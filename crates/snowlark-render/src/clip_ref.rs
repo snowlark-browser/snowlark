@@ -35,6 +35,16 @@ pub(crate) fn local_id(url: &str) -> Option<&str> {
 /// The `clipPath` element `id` names for `user`: in `user`'s tree, then the document's. Anything
 /// else, or nothing, is an invalid reference: no clipping (CSS Masking 1 §5.1).
 pub(crate) fn find_clip_path(dom: &Dom, user: NodeId, id: &str) -> Option<NodeId> {
+    find_resource(dom, user, id, "clipPath")
+}
+
+/// The `mask` element `id` names for `user`, found as [`find_clip_path`] finds a `clipPath`
+/// (CSS Masking 1 §7.1: anything else is not a mask reference).
+pub(crate) fn find_mask(dom: &Dom, user: NodeId, id: &str) -> Option<NodeId> {
+    find_resource(dom, user, id, "mask")
+}
+
+fn find_resource(dom: &Dom, user: NodeId, id: &str, local: &str) -> Option<NodeId> {
     let named = |root: NodeId| {
         dom.descendants(root)
             .find(|&n| dom.is_element(n) && dom.attr(n, &ns!(), &LocalName::from("id")) == Some(id))
@@ -45,7 +55,7 @@ pub(crate) fn find_clip_path(dom: &Dom, user: NodeId, id: &str) -> Option<NodeId
         (doc != root).then(|| named(doc)).flatten()
     })?;
     let e = dom.element(found)?;
-    (e.name().ns == ns!(svg) && &*e.name().local == "clipPath").then_some(found)
+    (e.name().ns == ns!(svg) && &*e.name().local == local).then_some(found)
 }
 
 /// Whether `clip` has `clipPathUnits="objectBoundingBox"`.

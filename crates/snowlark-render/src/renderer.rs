@@ -428,6 +428,8 @@ struct Doc {
     svg_markup: rustc_hash::FxHashSet<NodeId>,
     /// The elements with a `clip-path: url()` and what they name ([`crate::clip_ref`]).
     clip_references: HashMap<NodeId, ClipUse>,
+    /// The elements with a `mask-image: url()` and the `mask` elements their layers name.
+    mask_references: HashMap<NodeId, MaskUse>,
     /// The elements with a `url()` in `filter` or `backdrop-filter` and what they name
     /// ([`crate::filter_ref`]); `None` until it is read.
     filter_references: HashMap<NodeId, Option<Arc<FilterReferences>>>,
@@ -1380,6 +1382,7 @@ impl Renderer {
             svg_prints: HashMap::new(),
             svg_markup: Default::default(),
             clip_references: HashMap::new(),
+            mask_references: HashMap::new(),
             filter_references: HashMap::new(),
             filter_image_urls: HashSet::new(),
             filters_stale: false,
@@ -2320,6 +2323,10 @@ impl Renderer {
                 doc.clip_references.insert(n, ClipUse::default());
                 clips_changed = true;
             }
+            if !mask_urls(&values).is_empty() && !doc.mask_references.contains_key(&n) {
+                doc.mask_references.insert(n, MaskUse::default());
+                clips_changed = true;
+            }
             if !filter_urls(&values).is_empty() && !doc.filter_references.contains_key(&n) {
                 doc.filter_references.insert(n, None);
                 clips_changed = true;
@@ -2605,6 +2612,72 @@ impl Renderer {
                     let fonts = text.then(|| self.svg.fonts());
                     Arc::new(crate::clip_ref::resolve(&levels, fonts))
                 });
+                doc.changes.restyled.push(ElementChange::reconstruct(n));
+            }
+            // `mask-image: url(#id)` naming a `mask` element (CSS Masking 1 §7.1): the element
+            // written out as an SVG image that draws its value as alpha, made again when what is
+            // written for it changes.
+            let users: Vec<NodeId> = doc.mask_references.keys().copied().collect();
+            for n in users {
+                let values = ours(n).then(|| doc.data.styles_arc(n)).flatten();
+                let urls = values.as_deref().map(mask_urls).unwrap_or_default();
+                if urls.is_empty() {
+                    if let Some(old) = doc.mask_references.remove(&n) {
+                        for id in old.images {
+                            self.svg.remove(&self.images, id);
+                        }
+                    }
+                    continue;
+                }
+                let layers = values
+                    .as_deref()
+                    .map_or(0, |v| v.get_svg().mask_image.0.len());
+                let mut markups: Vec<Option<String>> = vec![None; layers];
+                for (i, url, mode) in urls {
+                    let Some(m) = crate::clip_ref::local_id(&url)
+                        .and_then(|id| crate::clip_ref::find_mask(&dom, n, id))
+                    else {
+                        continue;
+                    };
+                    let mask_type = mode.unwrap_or_else(|| {
+                        use style::values::computed::MaskType;
+                        match doc.data.styles(m).map(|v| v.get_svg().mask_type) {
+                            Some(MaskType::Alpha) => "alpha",
+                            _ => "luminance",
+                        }
+                    });
+                    let external = crate::inline_svg::External::new(&doc.svg_resources, &doc.url);
+                    markups[i] = Some(crate::inline_svg::mask_markup(
+                        &dom, &doc.data, m, &base, &external, mask_type,
+                    ));
+                }
+                let hash = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    markups.hash(&mut h);
+                    h.finish()
+                };
+                let Some(entry) = doc.mask_references.get_mut(&n) else {
+                    continue;
+                };
+                if entry.layers.is_some() == markups.iter().any(Option::is_some)
+                    && entry.hash == hash
+                {
+                    continue;
+                }
+                for id in entry.images.drain(..) {
+                    self.svg.remove(&self.images, id);
+                }
+                entry.hash = hash;
+                let ids: Vec<Option<snowlark_paint::ImageId>> = markups
+                    .iter()
+                    .map(|m| {
+                        let image = crate::svg::SvgImage::parse(m.as_ref()?.as_bytes()).ok()?;
+                        Some(self.svg.add(&self.images, image))
+                    })
+                    .collect();
+                entry.images = ids.iter().flatten().copied().collect();
+                entry.layers = ids.iter().any(Option::is_some).then(|| Arc::new(ids));
                 doc.changes.restyled.push(ElementChange::reconstruct(n));
             }
         }
@@ -4345,6 +4418,7 @@ impl Renderer {
         .with_remembered(&doc.remembered)
         .with_implicit_anchors(&doc.implicit_anchors)
         .with_clip_references(&doc.clip_references)
+        .with_mask_references(&doc.mask_references)
         .with_filter_references(&doc.filter_references)
         .with_custom_scrollbars(&doc.custom_scrollbars);
         // The restyle records since the last update, as box tree changes.
@@ -6409,6 +6483,18 @@ fn unicode_range_has(range: &str, c: char) -> bool {
     })
 }
 
+/// What the `url()`s of an element's `mask-image` name now (CSS Masking 1 §7.1).
+#[derive(Default)]
+pub(crate) struct MaskUse {
+    /// Of what is written for the `mask`s: drawn again when that changes.
+    hash: u64,
+    /// The images drawn for them (owned: removed when replaced).
+    images: Vec<snowlark_paint::ImageId>,
+    /// By layer: the image a layer's `mask` reference draws, `None` for a layer that names no
+    /// `mask` (an image, or nothing).
+    pub(crate) layers: Option<Arc<Vec<Option<snowlark_paint::ImageId>>>>,
+}
+
 /// What an element's `clip-path: url()` names now.
 #[derive(Default)]
 pub(crate) struct ClipUse {
@@ -6447,6 +6533,30 @@ fn filter_urls(values: &ComputedValues) -> Vec<String> {
         }
     }
     out
+}
+
+/// The `url()` layers of a computed `mask-image`: each layer's index, URL and the `mask-type` its
+/// `mask-mode` asks for (`None` for `match-source`: the `mask` element's own).
+fn mask_urls(values: &ComputedValues) -> Vec<(usize, String, Option<&'static str>)> {
+    use style::properties::longhands::mask_mode::single_value::computed_value::T as Mode;
+    let s = values.get_svg();
+    let modes = &s.mask_mode.0;
+    s.mask_image
+        .0
+        .iter()
+        .enumerate()
+        .filter_map(|(i, image)| match image {
+            c::Image::Url(u) => {
+                let mode = match modes.get(i % modes.len().max(1)) {
+                    Some(Mode::Luminance) => Some("luminance"),
+                    Some(Mode::Alpha) => Some("alpha"),
+                    _ => None,
+                };
+                Some((i, url_text(u), mode))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The URL of a computed `clip-path: url()`.

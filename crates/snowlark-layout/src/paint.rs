@@ -3320,16 +3320,22 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
         if n == 0 {
             return false;
         }
-        // The mask painting area: outside the layers' clip boxes (the border box at most, as
-        // `no-clip` is not supported) the element shows nothing.
+        // The mask painting area (CSS Masking 1 §7.5): outside the layers' clip boxes the
+        // element shows nothing. A `no-clip` layer is not clipped: it reaches as far as the
+        // element paints.
         let border_box = Rect::new(at.x, at.y, f.size.width, f.size.height);
         let padding_box = border_box.deflate(&b.border);
         let content_box = padding_box.deflate(&b.padding);
         // (bottom layer first: the last in the list)
         let layers: Vec<MaskLayer> = (0..n).rev().map(|i| s.mask_layer(i)).collect();
+        let bounds = if layers.iter().any(|l| l.no_clip) {
+            f.paint_bounds.translate(at.x, at.y).union(&border_box)
+        } else {
+            border_box
+        };
         self.out
-            .push_mask(border_box, layers.first().is_some_and(|l| l.luminance));
-        let geo = LayerArea {
+            .push_mask(bounds, layers.first().is_some_and(|l| l.luminance));
+        let mut geo = LayerArea {
             boxes: [border_box, padding_box, content_box],
             radii: [Radii::ZERO; 3],
             viewport: (self.transforms == 0).then_some(self.viewport),
@@ -3344,6 +3350,7 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
             if k > 0 {
                 self.out.mask_layer(l.composite, l.luminance);
             }
+            geo.clip_override = l.no_clip.then_some(bounds);
             paint_image_layers(
                 self.out,
                 std::iter::once(l.layer),

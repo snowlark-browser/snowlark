@@ -1718,6 +1718,61 @@ pub(crate) fn clip_path_markup(
             ),
         }
     });
+    let (element, defs, id) = resource_markup(dom, data, clip, base, external);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+         width=\"{}\" height=\"{}\"><defs>{element}{defs}</defs>\
+         <rect width=\"1\" height=\"1\" clip-path=\"url(#{id})\"/></svg>",
+        viewport.0.max(1.0),
+        viewport.1.max(1.0),
+    )
+}
+
+/// A `mask` element as a document with no size that draws a white rectangle over its whole
+/// viewport through it (CSS Masking 1 §7.1, `mask-image: url(#id)` on a CSS box): drawn at the
+/// border box's size, the rectangle is the object bounding box and the user space starts at the
+/// box's corner, one unit a CSS px, and the image's alpha is the mask's value. `mask_type` is the
+/// `mask-type` it is drawn with (`luminance` or `alpha`: the element's own, or what `mask-mode`
+/// asks for).
+pub(crate) fn mask_markup(
+    dom: &Dom,
+    data: &StyleData,
+    mask: NodeId,
+    base: &Url,
+    external: &External<'_>,
+    mask_type: &str,
+) -> String {
+    let (element, defs, id) = resource_markup(dom, data, mask, base, external);
+    // (the element's start tag with its `mask-type` replaced)
+    let tag_end = element.find('>').unwrap_or(element.len());
+    let mut tag = element[..tag_end].to_owned();
+    if let Some(at) = tag.find(" mask-type=\"") {
+        let value_end = tag[at + 12..]
+            .find('"')
+            .map_or(tag.len(), |e| at + 12 + e + 1);
+        tag.replace_range(at..value_end, "");
+    }
+    let name_end = tag
+        .find(|c: char| c.is_ascii_whitespace())
+        .unwrap_or(tag.len());
+    tag.insert_str(name_end, &format!(" mask-type=\"{mask_type}\""));
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\">\
+         <defs>{tag}{}{defs}</defs>\
+         <rect width=\"100%\" height=\"100%\" fill=\"#fff\" mask=\"url(#{id})\"/></svg>",
+        &element[tag_end..],
+    )
+}
+
+/// A resource element (`clipPath`, `mask`) written out with what it refers to: its markup, the
+/// definitions it needs, and its `id` escaped for an attribute.
+fn resource_markup(
+    dom: &Dom,
+    data: &StyleData,
+    el: NodeId,
+    base: &Url,
+    external: &External<'_>,
+) -> (String, String, String) {
     let mut w = Writer {
         dom,
         data,
@@ -1740,27 +1795,20 @@ pub(crate) fn clip_path_markup(
         made_count: 0,
         serialized: HashMap::new(),
     };
-    let parent = dom.parent_element(clip).and_then(|p| data.styles(p));
-    w.element(clip, parent, false);
+    let parent = dom.parent_element(el).and_then(|p| data.styles(p));
+    w.element(el, parent, false);
     let mut defs = String::new();
     write_instances(&mut w, &mut defs);
-    write_referenced(&mut w, clip, &mut defs);
+    write_referenced(&mut w, el, &mut defs);
     defs.push_str(&w.made_paths);
     write_resources(&mut w, &mut defs);
     let mut id = String::new();
     escape_into(
         &mut id,
-        dom.attr(clip, &ns!(), &local_name!("id")).unwrap_or(""),
+        dom.attr(el, &ns!(), &local_name!("id")).unwrap_or(""),
         true,
     );
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
-         width=\"{}\" height=\"{}\"><defs>{}{defs}</defs>\
-         <rect width=\"1\" height=\"1\" clip-path=\"url(#{id})\"/></svg>",
-        viewport.0.max(1.0),
-        viewport.1.max(1.0),
-        w.out
-    )
+    (w.out, defs, id)
 }
 
 /// The element an `feImage` refers to (Filter Effects 1 §9.15), as a document that draws it with
