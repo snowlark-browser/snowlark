@@ -38,6 +38,7 @@ pub use types::{GridLineNames, GridLineNamesIter};
 mod alignment;
 mod explicit_grid;
 mod implicit_grid;
+mod lanes;
 mod placement;
 mod subgrid;
 mod track_sizing;
@@ -285,6 +286,11 @@ fn grid_layout<Tree: LayoutGridContainer>(tree: &mut Tree, node: NodeId, inputs:
     let LayoutInput { known_dimensions, run_mode, .. } = inputs;
 
     let style = tree.get_grid_container_style(node);
+    // Snowlark patch: grid lanes containers (css-grid-3) have an algorithm of their own
+    if let Some(lanes) = style.grid_lanes() {
+        drop(style);
+        return lanes::grid_lanes_layout(tree, node, inputs, lanes);
+    }
     let constants = compute_container_constants(tree, &style, inputs);
     let GridContainerConstants {
         direction,
@@ -890,28 +896,29 @@ fn grid_layout<Tree: LayoutGridContainer>(tree: &mut Tree, node: NodeId, inputs:
             },
         };
         #[cfg_attr(not(feature = "content_size"), allow(unused_variables))]
-        let (overflow_contribution, y_position, height, baseline) = align_and_position_item(
+        let positioned = align_and_position_item(
             tree,
             item.node,
             index as u32,
             grid_area,
-            Size { width: grid_area.right - grid_area.left, height: grid_area.bottom - grid_area.top },
+            Size { width: Some(grid_area.right - grid_area.left), height: Some(grid_area.bottom - grid_area.top) },
             container_alignment_styles,
             Line { start: item.baseline_shim, end: item.last_baseline_shim },
             direction,
+            None,
             #[cfg(feature = "content_size")]
             padding_box_inset,
             #[cfg(feature = "content_size")]
             &overflow_container,
             &mut item.oof_candidates,
         );
-        item.y_position = y_position;
-        item.height = height;
-        item.baseline = baseline;
+        item.y_position = positioned.y_position;
+        item.height = positioned.size.height;
+        item.baseline = positioned.baseline;
 
         #[cfg(feature = "content_size")]
         {
-            item_overflow_rect = item_overflow_rect.union(overflow_contribution);
+            item_overflow_rect = item_overflow_rect.union(positioned.overflow);
         }
     }
 

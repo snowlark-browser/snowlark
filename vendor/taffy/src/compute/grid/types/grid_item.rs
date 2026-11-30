@@ -335,7 +335,7 @@ impl GridItem {
     /// Retrieve the known_dimensions for the given grid area size from the cache or compute them.
     /// The min-content and max-content contributions of an item are both computed from the same known_dimensions.
     #[inline(always)]
-    fn known_dimensions_cached(
+    pub fn known_dimensions_cached(
         &mut self,
         tree: &mut impl LayoutPartialTree,
         grid_area_size: Size<Option<f32>>,

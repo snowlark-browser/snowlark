@@ -101,6 +101,16 @@ the source; `git log -p vendor/taffy` shows the diff.
     infinite growth limit and took an equal share of a spanning item's space, which §12.5.1 gives
     "up to limits" to the tracks that can still grow (rows `auto auto` with an empty item in the
     first and an item spanning both: 0px and the item's height, not half each).
+18. **Grid lanes containers** (`compute/grid/lanes.rs`, `style/grid.rs` `GridLanes`,
+    `GridContainerStyle::grid_lanes`, `Style::grid_lanes`): css-grid-3's grid lanes layout. The grid
+    axis's tracks are formed and sized as grid tracks, with each auto-placed item contributing as if
+    placed at every line it could start at (§3.4) and the auto-fit heuristic of §3.3.1; items are
+    placed one by one at the tracks whose running positions are lowest within `fit-tolerance` (§4.4)
+    and stacked; the stacking range sizes the container (§5) and is aligned by the stacking axis's
+    content alignment (§6.3). `align_and_position_item` takes the stacking axis (items start their
+    slot there, the area may be unbounded) and an indefinite percentage basis, and returns the item's
+    size and margins. Not yet: dense packing, stacking-axis self-alignment, the baseline sharing of
+    §6.5, subgrids, `repeat()` with intrinsic tracks (§3.1.1), fragmentation.
 
 To move to a newer taffy: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `.\dev.ps1 test --release --package snowlark-layout`.

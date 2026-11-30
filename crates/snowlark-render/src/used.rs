@@ -27,7 +27,7 @@ pub struct NodeUsedValues {
     /// `Renderer::used_values`).
     pub sticky_basis: Option<(f32, f32)>,
     /// A grid container's resolved `grid-template-columns` and `grid-template-rows`.
-    grid: Option<(String, String)>,
+    grid: Option<(Option<String>, Option<String>)>,
     /// An element without a CSS box: only `transform` has a used value.
     boxless: bool,
 }
@@ -68,7 +68,7 @@ impl NodeUsedValues {
     }
 
     /// The used track lists of a grid container ([`snowlark_layout::LayoutTree::grid_track_lists`]).
-    pub fn with_grid(mut self, grid: Option<(String, String)>) -> Self {
+    pub fn with_grid(mut self, grid: Option<(Option<String>, Option<String>)>) -> Self {
         self.grid = grid;
         self
     }
@@ -235,8 +235,8 @@ impl UsedValues for NodeUsedValues {
                     g.border_box.height,
                 )
             }
-            LonghandId::GridTemplateColumns => return self.grid.as_ref().map(|g| g.0.clone()),
-            LonghandId::GridTemplateRows => return self.grid.as_ref().map(|g| g.1.clone()),
+            LonghandId::GridTemplateColumns => return self.grid.as_ref().and_then(|g| g.0.clone()),
+            LonghandId::GridTemplateRows => return self.grid.as_ref().and_then(|g| g.1.clone()),
             LonghandId::TransformOrigin => {
                 let o = &self.values.get_box().transform_origin;
                 let x = o.horizontal.resolve(Length::new(g.border_box.width)).px();

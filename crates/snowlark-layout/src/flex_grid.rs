@@ -621,6 +621,17 @@ fn taffy_style<S: Style>(b: &LayoutBox<S>, s: &S, calcs: &mut Vec<LengthPercenta
             width: s.column_gap().is_none(),
             height: s.row_gap().is_none(),
         };
+        // css-grid-3 §2.3: a grid lanes container's grid axis is its block axis (rows) when
+        // `grid-template-columns` is `none` and `grid-template-rows` is not, else its inline axis.
+        if s.grid_lanes() {
+            let columns_none = s.grid_template_columns().items.is_empty() && !subgrid_columns;
+            let rows_none = s.grid_template_rows().items.is_empty() && !subgrid_rows;
+            t.grid_lanes = Some(taffy::GridLanes {
+                rows: columns_none && !rows_none,
+                fit_tolerance: s.fit_tolerance().map(|l| lp(l, calcs)),
+                dense: s.grid_auto_flow().dense,
+            });
+        }
         t.grid_auto_columns = s
             .grid_auto_columns()
             .iter()

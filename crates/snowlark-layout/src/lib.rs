@@ -520,13 +520,18 @@ impl<S: Style> LayoutTree<S> {
     }
 
     /// The resolved values of `grid-template-columns` and `grid-template-rows` (CSS Grid 1 §7.2.6)
-    /// of `node` when it is a grid container: its used tracks in the last layout.
-    pub fn grid_track_lists(&self, node: NodeId) -> Option<(String, String)> {
+    /// of `node` when it is a grid container: its used tracks in the last layout. A grid lanes
+    /// container has tracks in its grid axis only; its stacking axis's value is the computed one
+    /// (`None`, css-grid-3 §3.1).
+    pub fn grid_track_lists(&self, node: NodeId) -> Option<(Option<String>, Option<String>)> {
         let b = self.tree.box_of(node)?;
-        let g = self.tree.b(b).cache.taffy.as_ref()?.grid.as_ref()?;
+        let t = self.tree.b(b).cache.taffy.as_ref()?;
+        let g = t.grid.as_ref()?;
+        let lanes = t.own_style.as_ref().unwrap_or(&t.style).grid_lanes;
+        let rows_are_grid = lanes.map(|l| l.rows);
         Some((
-            flex_grid::resolved_track_list(&g.columns),
-            flex_grid::resolved_track_list(&g.rows),
+            (rows_are_grid != Some(true)).then(|| flex_grid::resolved_track_list(&g.columns)),
+            (rows_are_grid != Some(false)).then(|| flex_grid::resolved_track_list(&g.rows)),
         ))
     }
 

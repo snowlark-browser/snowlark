@@ -34,7 +34,7 @@ pub use self::float::{Clear, Float, FloatDirection};
 #[cfg(feature = "grid")]
 pub use self::grid::{
     ExpandedMaxTrackSizingFunction, ExpandedMinTrackSizingFunction, GenericGridPlacement, GenericGridTemplateComponent,
-    GenericRepetition, GridAutoFlow, GridAutoTracks, GridContainerStyle, GridItemStyle, GridPlacement,
+    GenericRepetition, GridAutoFlow, GridAutoTracks, GridContainerStyle, GridItemStyle, GridLanes, GridPlacement,
     GridTemplateComponent, GridTemplateRepetition, GridTemplateTracks, MaxTrackSizingFunction, MinTrackSizingFunction,
     RepetitionCount, TrackSizingFunction,
 };
@@ -882,6 +882,9 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// which its tracks are its parent grid's
     #[cfg(feature = "grid")]
     pub subgridded: Size<bool>,
+    /// Snowlark patch: set when the grid container is a grid lanes container (css-grid-3)
+    #[cfg(feature = "grid")]
+    pub grid_lanes: Option<GridLanes>,
 
     // Grid child properties
     /// Defines which row in the grid the item should start and end at
@@ -1043,6 +1046,8 @@ impl<S: CheapCloneStr> Style<S> {
         gap_is_normal: Size { width: false, height: false },
         #[cfg(feature = "grid")]
         subgridded: Size { width: false, height: false },
+        #[cfg(feature = "grid")]
+        grid_lanes: None,
         #[cfg(feature = "grid")]
         grid_auto_rows: GridTrackVec::new(),
         #[cfg(feature = "grid")]
@@ -1616,6 +1621,11 @@ impl<S: CheapCloneStr> GridContainerStyle for Style<S> {
     fn subgridded(&self) -> Size<bool> {
         self.subgridded
     }
+
+    #[inline(always)]
+    fn grid_lanes(&self) -> Option<GridLanes> {
+        self.grid_lanes
+    }
 }
 
 #[cfg(feature = "grid")]
@@ -1713,6 +1723,10 @@ impl<T: GridContainerStyle> GridContainerStyle for &'_ T {
     #[inline(always)]
     fn subgridded(&self) -> Size<bool> {
         (*self).subgridded()
+    }
+    #[inline(always)]
+    fn grid_lanes(&self) -> Option<GridLanes> {
+        (*self).grid_lanes()
     }
 }
 
@@ -1860,6 +1874,8 @@ mod tests {
             gap_is_normal: Size { width: false, height: false },
             #[cfg(feature = "grid")]
             subgridded: Size { width: false, height: false },
+            #[cfg(feature = "grid")]
+            grid_lanes: None,
             #[cfg(feature = "grid")]
             grid_template_areas: Default::default(),
             #[cfg(feature = "grid")]

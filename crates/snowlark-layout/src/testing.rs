@@ -68,6 +68,10 @@ pub struct TestStyle {
     pub grid_auto_columns: Vec<TrackSize>,
     pub grid_auto_rows: Vec<TrackSize>,
     pub grid_auto_flow: GridAutoFlow,
+    /// A grid container is a grid lanes container (css-grid-3).
+    pub grid_lanes: bool,
+    /// `fit-tolerance` (`None` is `infinite`).
+    pub fit_tolerance: Option<LengthPercentage>,
     pub grid_row_start: GridLine,
     pub grid_row_end: GridLine,
     pub grid_column_start: GridLine,
@@ -228,6 +232,8 @@ impl Default for TestStyle {
             grid_auto_columns: Vec::new(),
             grid_auto_rows: Vec::new(),
             grid_auto_flow: GridAutoFlow::default(),
+            grid_lanes: false,
+            fit_tolerance: Some(LengthPercentage::px(16.0)),
             grid_row_start: GridLine::Auto,
             grid_row_end: GridLine::Auto,
             grid_column_start: GridLine::Auto,
@@ -604,6 +610,12 @@ impl Style for Arc<TestStyle> {
     }
     fn grid_auto_flow(&self) -> GridAutoFlow {
         self.grid_auto_flow
+    }
+    fn grid_lanes(&self) -> bool {
+        self.grid_lanes
+    }
+    fn fit_tolerance(&self) -> Option<LengthPercentage> {
+        self.fit_tolerance
     }
     fn grid_row_start(&self) -> GridLine {
         self.grid_row_start.clone()

@@ -2512,6 +2512,15 @@ pub trait Style: Clone {
     fn grid_auto_flow(&self) -> GridAutoFlow {
         GridAutoFlow::default()
     }
+    /// Whether this grid container is a grid lanes container (`display: grid-lanes`/`inline-grid-lanes`,
+    /// css-grid-3 §2.2). `display()` reports it as a grid.
+    fn grid_lanes(&self) -> bool {
+        false
+    }
+    /// `fit-tolerance` (css-grid-3 §4.2) with `normal` resolved to `1em`; `None` is `infinite`.
+    fn fit_tolerance(&self) -> Option<LengthPercentage> {
+        Some(LengthPercentage::px(self.font_size()))
+    }
     fn grid_row_start(&self) -> GridLine {
         GridLine::Auto
     }

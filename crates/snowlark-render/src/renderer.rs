@@ -5406,7 +5406,7 @@ impl Renderer {
         values: ServoArc<ComputedValues>,
         geometry: snowlark_layout::BoxRects,
         parent: Option<NodeId>,
-        grid: Option<(String, String)>,
+        grid: Option<(Option<String>, Option<String>)>,
     ) -> NodeUsedValues {
         // The containing block: the nearest ancestor block container (for absolutely positioned
         // boxes, the nearest positioned ancestor with a box; for fixed, the viewport).

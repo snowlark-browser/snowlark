@@ -428,3 +428,79 @@ fn an_empty_item_gives_its_auto_row_a_zero_growth_limit() {
     assert_eq!(rect(&f, spanning).height, 40.0);
     assert_eq!(rect(&f, last).y - g.y, 40.0);
 }
+
+#[test]
+fn grid_lanes_items_go_to_the_highest_tracks_within_the_tie_threshold() {
+    // css-grid-3 §4.4: each auto-placed item goes to the line whose tracks' running positions are
+    // lowest, the first one at or after the placement cursor among those within `fit-tolerance`
+    // (1em: 16px); an explicitly placed item takes its own tracks. §5: the container's block size
+    // is the stacking range.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(320.0);
+        s.column_gap = Some(LengthPercentage::px(10.0));
+        s.row_gap = Some(LengthPercentage::px(10.0));
+        s.grid_template_columns = tracks(vec![px_track(100.0), px_track(100.0), px_track(100.0)]);
+    });
+    let item = |t: &mut T, height: f32, column: (GridLine, GridLine)| {
+        t.doc.block(grid, |s| {
+            s.height = SizeValue::px(height);
+            (s.grid_column_start, s.grid_column_end) = column;
+        })
+    };
+    let auto = (GridLine::Auto, GridLine::Auto);
+    let a = item(&mut t, 50.0, auto.clone());
+    let b = item(&mut t, 30.0, auto.clone());
+    let c = item(&mut t, 70.0, auto.clone());
+    // Lowest is column 2 at 40; column 1 at 60 is 20px further, outside the threshold.
+    let d = item(&mut t, 20.0, auto.clone());
+    // Spanning 2: lines 1 (max 70) and 2 (max 80).
+    let e = item(&mut t, 40.0, (GridLine::Auto, GridLine::Span(2)));
+    let f3 = item(&mut t, 10.0, (GridLine::Line(3), GridLine::Auto));
+    let f = t.run(800.0, 600.0);
+    let g = rect(&f, grid);
+    let at = |n| {
+        let r = rect(&f, n);
+        (r.x - g.x, r.y - g.y, r.width)
+    };
+    assert_eq!(at(a), (0.0, 0.0, 100.0));
+    assert_eq!(at(b), (110.0, 0.0, 100.0));
+    assert_eq!(at(c), (220.0, 0.0, 100.0));
+    assert_eq!(at(d), (110.0, 40.0, 100.0));
+    assert_eq!(at(e), (0.0, 70.0, 210.0));
+    assert_eq!(at(f3), (220.0, 80.0, 100.0));
+    assert_eq!(g.height, 110.0);
+}
+
+#[test]
+fn grid_lanes_row_lanes_stack_items_inline_at_their_own_width() {
+    // css-grid-3 §2.3: with only `grid-template-rows`, the rows are the grid axis and items stack
+    // in the inline axis, each at its fit-content width (§6.4: at the start of its slot).
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(300.0);
+        s.column_gap = Some(LengthPercentage::px(5.0));
+        s.row_gap = Some(LengthPercentage::px(5.0));
+        s.grid_template_rows = tracks(vec![px_track(30.0), px_track(30.0)]);
+    });
+    let item = |t: &mut T, width: f32| t.doc.block(grid, |s| s.width = SizeValue::px(width));
+    let a = item(&mut t, 50.0);
+    let b = item(&mut t, 80.0);
+    let c = item(&mut t, 20.0);
+    let f = t.run(800.0, 600.0);
+    let g = rect(&f, grid);
+    let at = |n| {
+        let r = rect(&f, n);
+        (r.x - g.x, r.y - g.y, r.height)
+    };
+    assert_eq!(at(a), (0.0, 0.0, 30.0));
+    assert_eq!(at(b), (0.0, 35.0, 30.0));
+    assert_eq!(at(c), (55.0, 0.0, 30.0));
+    assert_eq!(g.height, 65.0);
+}

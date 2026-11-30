@@ -1315,7 +1315,8 @@ fn display(d: style::values::specified::box_::Display) -> ls::Display {
                 // (`-webkit-box` without a line clamp: the legacy flexible box, laid out as a flex
                 // container in the direction `-webkit-box-orient` gives, as Chrome does)
                 I::Flex | I::WebkitBox => ls::DisplayInside::Flex,
-                I::Grid => ls::DisplayInside::Grid,
+                // (a grid lanes container is a grid container, css-grid-3 §2; `Style::grid_lanes` tells them apart)
+                I::Grid | I::GridLanes => ls::DisplayInside::Grid,
                 I::Table => ls::DisplayInside::Table,
                 _ => ls::DisplayInside::Flow,
             },
@@ -2413,6 +2414,20 @@ impl ls::Style for RenderStyle {
         ls::GridAutoFlow {
             column: f.contains(F::COLUMN),
             dense: f.contains(F::DENSE),
+        }
+    }
+
+    fn grid_lanes(&self) -> bool {
+        use style::values::specified::box_::DisplayInside as I;
+        self.values.get_box().display.inside() == I::GridLanes
+    }
+
+    fn fit_tolerance(&self) -> Option<ls::LengthPercentage> {
+        use style::values::generics::length::GenericFitTolerance as T;
+        match &self.values.get_box().fit_tolerance {
+            T::Normal => Some(ls::LengthPercentage::px(self.font_size())),
+            T::LengthPercentage(l) => Some(lp(&l.0)),
+            T::Infinite => None,
         }
     }
 

@@ -16,6 +16,19 @@ use crate::util::parse::{
     CssParseError, CssParseResult, FromCss, ParseError, Parser, Token, from_str_from_css, parse_css_str_entirely,
 };
 
+/// Snowlark patch: a grid lanes container (css-grid-3 §2): its items are placed in tracks of one axis (the grid
+/// axis) and stacked in the other (the stacking axis).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridLanes {
+    /// The grid axis is the block axis (rows); otherwise it is the inline axis (columns) (css-grid-3 §2.3)
+    pub rows: bool,
+    /// The tie threshold of placement (`fit-tolerance`, css-grid-3 §4.2), with `normal` resolved; `None` is
+    /// `infinite`. Percentages resolve against the grid-axis size of the content box.
+    pub fit_tolerance: Option<LengthPercentage>,
+    /// Dense packing (`grid-auto-flow: dense`, css-grid-3 §4.3)
+    pub dense: bool,
+}
+
 /// Defines the value of the `grid-template-areas` property: the named areas plus the overall
 /// size (in tracks) of the area template.
 ///
@@ -265,6 +278,12 @@ pub trait GridContainerStyle: CoreStyle {
     #[inline(always)]
     fn subgridded(&self) -> Size<bool> {
         Size { width: false, height: false }
+    }
+
+    /// Snowlark patch: the grid lanes container this is (css-grid-3), or `None` for a regular grid container
+    #[inline(always)]
+    fn grid_lanes(&self) -> Option<GridLanes> {
+        None
     }
 
     /// Get a grid container's align-content or justify-content alignment depending on the axis passed

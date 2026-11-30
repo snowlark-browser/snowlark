@@ -19,10 +19,12 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - A point over an `svg` with `pointer-events: none` but none of its shapes still targets the `svg` instead of what
   is beneath it (ref 839).
 - Dragging a selection beside an inline `svg` heading extends it to the next line's text (ref 840).
-- **Grid gaps.** `display: grid-lanes` (masonry) is not implemented. Subgrids in another writing mode or direction than
-  their parent are laid out as ordinary grids, a subgrid's items share baselines only within it, and a subgrid's
-  `repeat(auto-fill, ...)` line names are taken once. Column flex containers compute no baselines, so `last baseline` alignment falls back
-  to `end` there. (ref 42, 85)
+- **Grid lanes.** `display: grid-lanes` lays out, but dense packing, stacking-axis self-alignment, subgrids
+  inside lanes, `repeat()` with intrinsic tracks and `grid-lanes-direction` are missing. (ref 42)
+- **Grid gaps.** Subgrids in another writing mode or direction than their parent are laid out as ordinary grids, a
+  subgrid's items share baselines only within it, and its `repeat(auto-fill, ...)` line names are taken once. Baseline
+  alignment does not add to a grid's intrinsic size. (ref 42)
+- Column flex containers compute no baselines, so `last baseline` falls back to `end` there. (ref 85)
 - **Writing modes.** Vertical modes work in block, inline, float, table, flex, grid and positioned layout, but several
   pieces are missing: ideographic baseline metrics (`text-box-edge`), `text-group-align`, `chws`/`halt` in vertical
   runs, emphasis marks, collapsed borders in right-to-left tables, `:dir()` after an ancestor's `dir` changes, and native form-control
@@ -167,6 +169,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   what `Date.now()` returns right after it. (ref 920)
 - A `fetch()` or XMLHttpRequest whose header value holds a control byte (other than tab) fails instead of sending it.
   (ref 902)
+- A module worker (`new Worker(url, {type: 'module'})`, or a `SharedWorker`) does not follow its `credentials`
+  option when it fetches its script: with `omit` and with `include` the wrong cookies can be sent. (ref 1048)
 - **Service workers.** `navigator.serviceWorker` is missing: no registration, no worker that controls pages, no fetch
   interception. The Cache API (`caches`) works in windows and dedicated workers, but its storage is per origin (not
   partitioned by the top-level site), it does not count towards `navigator.storage.estimate()`, and a cache name with

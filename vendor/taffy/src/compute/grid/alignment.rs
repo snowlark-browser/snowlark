@@ -84,6 +84,27 @@ pub(super) fn align_tracks(
     }
 }
 
+/// A grid item after its final layout
+pub(super) struct PositionedItem {
+    /// The item's contribution to the container's scrollable overflow
+    pub overflow: Rect<f32>,
+    /// The item's y position, excluding any relative offset
+    pub y_position: f32,
+    /// The item's border-box size
+    pub size: Size<f32>,
+    /// The item's resolved margins (with baseline shims)
+    pub margin: Rect<f32>,
+    /// The item's first baseline
+    pub baseline: Option<f32>,
+}
+
+/// Space available in an axis of a grid area: an infinite extent (the stacking axis of a grid lanes container
+/// whose size there is indefinite, css-grid-3 §4.4.1) is a max-content constraint
+#[inline]
+fn area_space(size: f32) -> AvailableSpace {
+    if size.is_finite() { AvailableSpace::Definite(size) } else { AvailableSpace::MaxContent }
+}
+
 /// Align and size a grid item into it's final position
 #[allow(clippy::too_many_arguments)]
 pub(super) fn align_and_position_item(
@@ -92,16 +113,21 @@ pub(super) fn align_and_position_item(
     order: u32,
     grid_area: Rect<f32>,
     // Percentage basis for the item's styles. Grid passes the grid area size; grid lanes (css-grid-3) items
-    // have the container's content box as their containing block in the stacking axis.
-    containing_block_size: Size<f32>,
+    // have the container's content box as their containing block in the stacking axis (Snowlark patch:
+    // indefinite there when the container's size is).
+    containing_block_size: Size<Option<f32>>,
     container_alignment_styles: InBothAbsAxis<AlignItems>,
     baseline_shim: Line<f32>,
     direction: Direction,
+    // Snowlark patch: the stacking axis of a grid lanes container. Items are placed at the start of their
+    // slot in it (css-grid-3 §6.4) and the grid area may extend to infinity there.
+    stacking_axis: Option<AbsoluteAxis>,
     #[cfg(feature = "content_size")] padding_box_inset: Rect<f32>,
     #[cfg(feature = "content_size")] overflow_container: &ScrollableOverflowContainer,
     bubbled_candidates: &mut OofCandidates,
-) -> (Rect<f32>, f32, f32, Option<f32>) {
+) -> PositionedItem {
     let grid_area_size = Size { width: grid_area.right - grid_area.left, height: grid_area.bottom - grid_area.top };
+    let inline_basis = containing_block_size.width.unwrap_or(0.0);
 
     let style = tree.get_grid_child_style(node);
 
@@ -131,17 +157,14 @@ pub(super) fn align_and_position_item(
     let inset_horizontal = style
         .inset()
         .horizontal_components()
-        .map(|size| size.resolve_to_option(containing_block_size.width, |val, basis| tree.calc(val, basis)));
+        .map(|size| size.maybe_resolve(containing_block_size.width, |val, basis| tree.calc(val, basis)));
     let inset_vertical = style
         .inset()
         .vertical_components()
-        .map(|size| size.resolve_to_option(containing_block_size.height, |val, basis| tree.calc(val, basis)));
-    let padding = style
-        .padding()
-        .map(|p| p.resolve_or_zero(Some(containing_block_size.width), |val, basis| tree.calc(val, basis)));
-    let border = style
-        .border()
-        .map(|p| p.resolve_or_zero(Some(containing_block_size.width), |val, basis| tree.calc(val, basis)));
+        .map(|size| size.maybe_resolve(containing_block_size.height, |val, basis| tree.calc(val, basis)));
+    let padding =
+        style.padding().map(|p| p.resolve_or_zero(Some(inline_basis), |val, basis| tree.calc(val, basis)));
+    let border = style.border().map(|p| p.resolve_or_zero(Some(inline_basis), |val, basis| tree.calc(val, basis)));
     let padding_border_size = (padding + border).sum_axes();
 
     let box_sizing_adjustment =
@@ -196,12 +219,16 @@ pub(super) fn align_and_position_item(
             _ => align_self,
         },
     };
+    let alignment_styles = match stacking_axis {
+        Some(AbsoluteAxis::Horizontal) => InBothAbsAxis { horizontal: AlignSelf::START, ..alignment_styles },
+        Some(AbsoluteAxis::Vertical) => InBothAbsAxis { vertical: AlignSelf::START, ..alignment_styles },
+        None => alignment_styles,
+    };
 
     // Note: This is not a bug. It is part of the CSS spec that both horizontal and vertical margins
     // resolve against the WIDTH of the grid area.
-    let margin = style
-        .margin()
-        .map(|margin| margin.resolve_to_option(containing_block_size.width, |val, basis| tree.calc(val, basis)));
+    let margin =
+        style.margin().map(|margin| margin.resolve_to_option(inline_basis, |val, basis| tree.calc(val, basis)));
 
     drop(style);
 
@@ -216,19 +243,20 @@ pub(super) fn align_and_position_item(
     // A size that is a sizing keyword (min-content, max-content, fit-content,
     // fit-content(...), stretch) either resolves to an exact size or is resolved
     // by measuring the item under the corresponding available space constraint
+    let finite = |size: f32| size.is_finite().then_some(size);
     let keyword_width = inherent_size.width.is_none().then(|| {
         resolve_sizing_keyword(
             size_style.width,
-            Some(grid_area_minus_item_margins_size.width),
-            Some(containing_block_size.width),
+            finite(grid_area_minus_item_margins_size.width),
+            containing_block_size.width,
             |val, basis| tree.calc(val, basis),
         )
     });
     let keyword_height = inherent_size.height.is_none().then(|| {
         resolve_sizing_keyword(
             size_style.height,
-            Some(grid_area_minus_item_margins_size.height),
-            Some(containing_block_size.height),
+            finite(grid_area_minus_item_margins_size.height),
+            containing_block_size.height,
             |val, basis| tree.calc(val, basis),
         )
     });
@@ -242,7 +270,7 @@ pub(super) fn align_and_position_item(
             .measure_child_size_both(
                 node,
                 Size::NONE,
-                containing_block_size.map(Option::Some),
+                containing_block_size,
                 Size { width: *available_width, height: *available_height },
                 SizingMode::InherentSize,
                 Line::FALSE,
@@ -269,10 +297,10 @@ pub(super) fn align_and_position_item(
                     tree.measure_child_size(
                         node,
                         Size::NONE,
-                        containing_block_size.map(Option::Some),
+                        containing_block_size,
                         Size {
                             width: available_width,
-                            height: AvailableSpace::Definite(grid_area_minus_item_margins_size.height),
+                            height: area_space(grid_area_minus_item_margins_size.height),
                         },
                         SizingMode::InherentSize,
                         AbsoluteAxis::Horizontal,
@@ -315,11 +343,11 @@ pub(super) fn align_and_position_item(
                         tree.measure_child_size(
                             node,
                             Size { width, height: None },
-                            containing_block_size.map(Option::Some),
+                            containing_block_size,
                             Size {
                                 width: width
                                     .map(AvailableSpace::Definite)
-                                    .unwrap_or(AvailableSpace::Definite(grid_area_minus_item_margins_size.width)),
+                                    .unwrap_or(area_space(grid_area_minus_item_margins_size.width)),
                                 height: available_height,
                             },
                             SizingMode::InherentSize,
@@ -356,8 +384,8 @@ pub(super) fn align_and_position_item(
         tree.measure_child_size_both(
             node,
             Size { width, height },
-            containing_block_size.map(Option::Some),
-            grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
+            containing_block_size,
+            grid_area_minus_item_margins_size.map(area_space),
             SizingMode::InherentSize,
             Line::FALSE,
         )
@@ -369,8 +397,8 @@ pub(super) fn align_and_position_item(
     let mut layout_output = tree.perform_child_layout(
         node,
         size,
-        containing_block_size.map(Option::Some),
-        grid_area_minus_item_margins_size.map(AvailableSpace::Definite),
+        containing_block_size,
+        grid_area_minus_item_margins_size.map(area_space),
         SizingMode::InherentSize,
         Line::FALSE,
     );
@@ -451,7 +479,13 @@ pub(super) fn align_and_position_item(
     let contribution = Rect::ZERO;
 
     let baseline = child_first_baseline(layout_output.baselines.first, height, overflow.y);
-    (contribution, y_without_relative_offset, height, baseline)
+    PositionedItem {
+        overflow: contribution,
+        y_position: y_without_relative_offset,
+        size: Size { width, height },
+        margin: resolved_margin,
+        baseline,
+    }
 }
 
 /// Align and size a grid item along a single axis
@@ -472,7 +506,12 @@ pub(super) fn align_item_within_area(
         end: margin.end.unwrap_or(0.0) + baseline_shim.end,
     };
     let grid_area_size = f32_max(grid_area.end - grid_area.start, 0.0);
-    let free_space = f32_max(grid_area_size - resolved_size - non_auto_margin.sum(), 0.0);
+    // (An unbounded area, the stacking axis of a grid lanes container, leaves no free space to distribute)
+    let free_space = if grid_area_size.is_finite() {
+        f32_max(grid_area_size - resolved_size - non_auto_margin.sum(), 0.0)
+    } else {
+        0.0
+    };
 
     // Expand auto margins to fill available space
     let auto_margin_count = margin.start.is_none() as u8 + margin.end.is_none() as u8;

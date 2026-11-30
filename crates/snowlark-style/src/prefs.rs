@@ -16,6 +16,8 @@ pub fn init() {
         use stylo_static_prefs::set_pref;
         // CSS Grid Layout 2 §9 subgrids: `grid-template-columns`/`-rows: subgrid [<line-names>]*`.
         set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
+        // CSS Grid Layout 3: `display: grid-lanes`/`inline-grid-lanes` and `fit-tolerance`.
+        set_pref!("layout.css.display-grid-lanes.enabled", true);
         // Multi-column Layout 1 (layout lays it out in our own block layout).
         set_pref!("layout.css.columns.enabled", true);
         // CSS Writing Modes 4: `writing-mode`, `text-orientation`, `sideways-*`.

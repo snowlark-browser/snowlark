@@ -284,6 +284,7 @@ fill
 fill-opacity
 fill-rule
 filter
+fit-tolerance
 flex
 flex-basis
 flex-direction
@@ -294,6 +295,7 @@ flex-wrap
 float
 flood-color
 flood-opacity
+flow-tolerance
 font
 font-family
 font-feature-settings
