@@ -19,7 +19,6 @@ AudioContext.playbackStats: interface AudioPlaybackStats is not generated
 AudioContext.setSinkId: audio output device selection is not implemented
 AudioContext.sinkId: audio output device selection is not implemented
 BaseAudioContext.audioWorklet: interface AudioWorklet is not generated
-BaseAudioContext.createScriptProcessor(bufferSize, numberOfInputChannels, numberOfOutputChannels): interface ScriptProcessorNode is not generated
 BaseAudioContext.renderQuantumSize: not shipped (a later level's proposal)
 CSS.animationWorklet: interface Worklet is not generated
 CSS.highlights: interface HighlightRegistry is not generated

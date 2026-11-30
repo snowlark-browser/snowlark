@@ -312,6 +312,12 @@ pub enum EventExt {
     /// A `CloseEvent`'s fields (WebSockets §4).
     /// An OfflineAudioCompletionEvent's `renderedBuffer`.
     AudioCompletion(Handle),
+    /// An AudioProcessingEvent's `playbackTime`, `inputBuffer` and `outputBuffer`.
+    AudioProcess {
+        playback_time: f64,
+        input: Handle,
+        output: Handle,
+    },
     Close {
         was_clean: bool,
         code: u16,

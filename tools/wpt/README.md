@@ -113,7 +113,9 @@ python tools/wpt/run.py --all --snowlark <main snowlark.exe> --jobs auto --save-
 - **Baselines** are in `<state>/baselines/`: `<name>.jsonl` plus `<name>.json` with the commit, the date, and the
   binary's path, size and timestamp. `--baseline` also takes any result file; without it the newest stored one is
   used. `--save-baseline` after a `--gate` run adds the skipped files' baseline lines back, so a stored baseline
-  always covers the suite. `python tools/wpt/gate.py list` shows them.
+  always covers the suite, and is saved after the comparison: each file the re-check ran alone is stored as its best
+  re-run alone found it (`<run>.alone.jsonl`), not as the loaded run did, so a loss that was only the run's load
+  does not lower the baseline and hide a later loss there. `python tools/wpt/gate.py list` shows them.
 - **The comparison** (`gate.py compare <baseline> <run>`, run automatically at the end of `--gate`) prints gained and
   lost per area, then real losses, then flaky ones, and exits 1 on any real loss. It fails with status 2 when it
   read no results (never "nothing lost"), and with status 3 when the two test sets differ in files other than those

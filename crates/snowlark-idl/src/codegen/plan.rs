@@ -674,6 +674,9 @@ pub const SCOPE: &[&str] = &[
     "AudioListener",
     "StereoPannerNode",
     "WaveShaperNode",
+    // §1.29: a page's own processing of the audio, on the main thread.
+    "ScriptProcessorNode",
+    "AudioProcessingEvent",
 ];
 
 /// Members of later levels that are in the IDL but that no shipping engine exposes (Chrome does not):

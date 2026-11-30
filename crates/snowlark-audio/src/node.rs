@@ -16,6 +16,7 @@ use crate::delay::Delay;
 use crate::iir::Iir;
 use crate::oscillator::Oscillator;
 use crate::panner::{spatial_pan, stereo_pan, PannerSettings};
+use crate::script::ScriptProcessor;
 use crate::shaper::Shaper;
 use crate::RENDER_QUANTUM as N;
 
@@ -133,6 +134,8 @@ pub enum Kind {
     /// thread reads (with a scratch bus for the down-mix).
     Analyser(AnalyserInput, Box<AudioBus>),
     Convolver(Option<Box<Convolver>>),
+    /// A ScriptProcessorNode (the graph runs it: its buffers go to the page).
+    Script(Box<ScriptProcessor>),
 }
 
 impl Kind {
@@ -265,6 +268,11 @@ impl Kind {
             }
             Kind::Convolver(c) => {
                 Convolver::process(c.as_deref_mut(), &inputs[0], silent, out);
+                false
+            }
+            Kind::Script(_) => {
+                // (the graph runs it, for the events its buffers raise)
+                out.zero(1);
                 false
             }
         }

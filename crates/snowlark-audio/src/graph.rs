@@ -161,6 +161,8 @@ pub enum Control {
 pub enum Notice {
     /// A scheduled source stopped playing (`ended`).
     Ended(NodeId),
+    /// A ScriptProcessorNode handed a full buffer to the page (`audioprocess`).
+    AudioProcess(NodeId),
 }
 
 struct ParamSlot {
@@ -532,13 +534,12 @@ impl Graph {
             }
             (order, left) = self.kahn(&self.sources(&split));
         }
+        let readers = Self::readers(&self.sources(&vec![false; n]));
         for (i, slot) in self.nodes.iter_mut().enumerate() {
-            if let Some(NodeSlot {
-                kind: Kind::Delay(d),
-                ..
-            }) = slot
-            {
-                d.split = split[i];
+            match slot.as_mut().map(|s| &mut s.kind) {
+                Some(Kind::Delay(d)) => d.split = split[i],
+                Some(Kind::Script(s)) => s.output_connected = !readers[i].is_empty(),
+                _ => {}
             }
         }
         for (i, l) in left.iter().enumerate() {
@@ -591,7 +592,8 @@ impl Graph {
                     node.kind,
                     Kind::Destination | Kind::Analyser(..) | Kind::Merger
                 )
-                || matches!(&node.kind, Kind::Delay(d) if d.split);
+                || matches!(&node.kind, Kind::Delay(d) if d.split)
+                || matches!(&node.kind, Kind::Script(s) if s.output_connected);
             let connected = node.connected.iter().any(|c| *c);
             if !always && !connected && !node.active {
                 for o in &mut node.outputs {
@@ -607,7 +609,17 @@ impl Graph {
                 }
             }
             let count = node.params.len().min(MAX_PARAMS);
-            if node.kind.process(
+            if let Kind::Script(s) = &mut node.kind {
+                // (§1.29: its events go to the page)
+                if s.process(
+                    frame,
+                    self.sample_rate,
+                    &node.input_buses[0],
+                    &mut node.outputs[0],
+                ) {
+                    self.notices.push(Notice::AudioProcess(id));
+                }
+            } else if node.kind.process(
                 q,
                 &node.input_buses,
                 &node.connected,

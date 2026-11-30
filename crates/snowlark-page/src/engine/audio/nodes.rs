@@ -43,6 +43,7 @@ pub enum Extra {
         buffer: Option<Handle>,
         normalize: bool,
     },
+    Script(Box<super::script::ScriptData>),
 }
 
 /// The AudioListener of a context: its nine AudioParams.
@@ -121,7 +122,7 @@ impl Engine {
             .unwrap_or(node)
     }
 
-    fn with_extra<R>(&self, node: Handle, f: impl FnOnce(&mut Extra) -> R) -> Option<R> {
+    pub(super) fn with_extra<R>(&self, node: Handle, f: impl FnOnce(&mut Extra) -> R) -> Option<R> {
         self.audio_node(node, |n| f(&mut n.extra))
     }
 

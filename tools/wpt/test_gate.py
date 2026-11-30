@@ -400,6 +400,42 @@ class Rechecks(unittest.TestCase):
             gate.run_compare(base, run, flaky_path=path, recheck_n=1, exe='b.exe', base_exe='a.exe', learn=False)
         self.assertFalse(os.path.exists(path))
 
+    def test_the_recheck_keeps_the_best_re_run_alone(self):
+        alone = {}
+        results = iter(['FAIL', 'PASS', 'TIMEOUT'])
+
+        def reftests(exe, areas, jobs, work, failures):
+            return [{'url': HOST + self.PAGE, 'reftest': {'status': next(results)}}]
+
+        with mock.patch.object(runner, 'run_reftests', reftests), \
+                mock.patch.object(runner, 'start_server', lambda: None), \
+                mock.patch.object(runner, 'work_root', lambda: self.dir):
+            gate.recheck([(self.PAGE, 'reftest')], 'branch.exe', None, 3, have_slot=True, alone=alone)
+        self.assertEqual(json.loads(alone[self.PAGE])['reftest']['status'], 'PASS')
+
+    def test_a_baseline_saved_after_a_gate_keeps_the_re_runs_alone(self):
+        """A gate under load: a.html lost x in the run and passed it alone; b.html lost y for real. The baseline
+        saved from that run records a.html as the re-run alone found it, and b.html as the run did."""
+        base = write(self.dir, 'base.jsonl', [th('/dom/a.html', passed=['x']), th('/dom/b.html', passed=['y'])])
+        run = write(self.dir, 'run.jsonl', [th('/dom/a.html', failed=['x']), th('/dom/b.html', failed=['y'])])
+
+        def recheck(losses, *a, alone=None, **k):
+            alone['/dom/a.html'] = json.dumps(th('/dom/a.html', passed=['x'])) + '\n'
+            alone['/dom/b.html'] = json.dumps(th('/dom/b.html', failed=['y'])) + '\n'
+            return {('/dom/a.html', 'x'): 'recovered', ('/dom/b.html', 'y'): 'real'}
+
+        with mock.patch.object(gate, 'recheck', recheck):
+            self.assertEqual(gate.run_compare(base, run, flaky_path=None, recheck_n=1, exe='b.exe', base_exe='a.exe'), 1)
+        out = os.path.join(self.dir, 'baselines')
+        meta = gate.save_baseline('next', run, None, 'c', directory=out)
+        self.assertEqual(meta['kept_from_reruns_alone'], 2)
+        saved = gate.load(os.path.join(out, 'next.jsonl'))
+        self.assertEqual(saved['/dom/a.html'].passed, {'x'})
+        self.assertEqual(saved['/dom/b.html'].passed, set())
+        # a later compare of the same run without re-checks drops the stale re-runs
+        gate.run_compare(base, run, flaky_path=None)
+        self.assertFalse(os.path.exists(gate.alone_sidecar(run)))
+
     def test_recovered_losses_do_not_fail_the_gate(self):
         base = write(self.dir, 'base.jsonl', [th('/dom/a.html', passed=['x'])])
         run = write(self.dir, 'run.jsonl', [th('/dom/a.html', failed=['x'])])

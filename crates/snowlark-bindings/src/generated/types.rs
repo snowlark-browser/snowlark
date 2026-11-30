@@ -7582,6 +7582,161 @@ impl ToJs for AudioContextOptions {
     }
 }
 
+/// `dictionary AudioProcessingEventInit : EventInit` (webaudio.idl).
+#[derive(Clone)]
+pub struct AudioProcessingEventInit {
+    /// `boolean bubbles = false`
+    pub bubbles: bool,
+    /// `boolean cancelable = false`
+    pub cancelable: bool,
+    /// `boolean composed = false`
+    pub composed: bool,
+    /// `required AudioBuffer inputBuffer`
+    pub input_buffer: Handle,
+    /// `required AudioBuffer outputBuffer`
+    pub output_buffer: Handle,
+    /// `required double playbackTime`
+    pub playback_time: f64,
+}
+
+impl AudioProcessingEventInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "AudioProcessingEventInit")?;
+        let m_bubbles = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("bubbles");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_cancelable = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("cancelable");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_composed = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("composed");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_input_buffer = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("inputBuffer"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'inputBuffer' property from 'AudioProcessingEventInit': Required member is undefined.") } else { rt::to_interface(scope, v, ids::AUDIO_BUFFER, ids::AUDIO_BUFFER_END, "AudioProcessingEventInit.inputBuffer", "AudioBuffer")? } } None => { return rt::type_error(scope, "Failed to read the 'inputBuffer' property from 'AudioProcessingEventInit': Required member is undefined.") } };
+        let m_output_buffer = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("outputBuffer"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'outputBuffer' property from 'AudioProcessingEventInit': Required member is undefined.") } else { rt::to_interface(scope, v, ids::AUDIO_BUFFER, ids::AUDIO_BUFFER_END, "AudioProcessingEventInit.outputBuffer", "AudioBuffer")? } } None => { return rt::type_error(scope, "Failed to read the 'outputBuffer' property from 'AudioProcessingEventInit': Required member is undefined.") } };
+        let m_playback_time = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("playbackTime"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'playbackTime' property from 'AudioProcessingEventInit': Required member is undefined.") } else { rt::to_double(scope, v, true)? } } None => { return rt::type_error(scope, "Failed to read the 'playbackTime' property from 'AudioProcessingEventInit': Required member is undefined.") } };
+        Some(AudioProcessingEventInit {
+            bubbles: m_bubbles,
+            cancelable: m_cancelable,
+            composed: m_composed,
+            input_buffer: m_input_buffer,
+            output_buffer: m_output_buffer,
+            playback_time: m_playback_time,
+        })
+    }
+}
+
+impl ToJs for AudioProcessingEventInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.bubbles.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("bubbles");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.cancelable.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("cancelable");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.composed.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("composed");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.input_buffer.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("inputBuffer");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.output_buffer.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("outputBuffer");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.playback_time.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("playbackTime");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary AudioTimestamp` (webaudio.idl).
 #[derive(Clone)]
 pub struct AudioTimestamp {

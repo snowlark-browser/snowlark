@@ -223,13 +223,27 @@ def gate_sidecar(results_path):
     return os.path.splitext(results_path)[0] + '.gate.json'
 
 
+def alone_sidecar(results_path):
+    """The gate's re-runs alone of the files it re-checked (`recheck`'s `alone`), one result line each."""
+    return os.path.splitext(results_path)[0] + '.alone.jsonl'
+
+
 def save_baseline(name, results_path, exe=None, commit=None, directory=BASELINES):
     """Stores a finished run as baseline `name`. A run made with --gate lacks the files it skipped; their
-    lines are copied in from the baseline it was gated by, so a stored baseline always covers the suite."""
+    lines are copied in from the baseline it was gated by, so a stored baseline always covers the suite. A
+    file the gate re-ran alone keeps that re-run's line instead of the run's: what a file lost only under the
+    run's load is not its result, and a baseline that kept it would hide a later loss there."""
     recs = load(results_path)
     os.makedirs(directory, exist_ok=True)
     dest = os.path.join(directory, name + '.jsonl')
     lines = [l for l in open(results_path, encoding='utf-8') if l.strip()]
+    alone = {}
+    if os.path.isfile(alone_sidecar(results_path)):
+        for line in open(alone_sidecar(results_path), encoding='utf-8'):
+            if line.strip():
+                alone[url_path(json.loads(line)['url'])] = line
+    if alone:
+        lines = [alone.get(url_path(json.loads(l)['url']), l) for l in lines]
     filled = 0
     side = gate_sidecar(results_path)
     if os.path.isfile(side):
@@ -248,7 +262,8 @@ def save_baseline(name, results_path, exe=None, commit=None, directory=BASELINES
     meta = {'name': name, 'commit': commit or git_commit(), 'date': datetime.datetime.now().isoformat(timespec='seconds'),
             'binary': binary_info(exe), 'source': os.path.abspath(results_path),
             'files': len(all_recs), 'testharness': sum(not r.reftest for r in all_recs.values()),
-            'reftests': sum(r.reftest for r in all_recs.values()), 'filled_from_gate_skips': filled}
+            'reftests': sum(r.reftest for r in all_recs.values()), 'filled_from_gate_skips': filled,
+            'kept_from_reruns_alone': sum(1 for p in alone if p in recs)}
     with open(os.path.join(directory, name + '.json'), 'w', encoding='utf-8') as f:
         json.dump(meta, f, indent=2)
         f.write('\n')
@@ -457,9 +472,11 @@ def compare(base, run, flaky=None, skipped=()):
 INCOMPLETE = object()  # (the key of a re-run's set of files that did not run to their end)
 
 
-def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
+def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False, alone=None):
     """Re-runs the files of the lost subtests alone, `times` times each, with the branch binary and (when
-    given) the baseline binary. Returns {(path, name): 'real'|'recovered'|'flaky'|'unresolved'}:
+    given) the baseline binary. When `alone` is a dict, it receives {path: result line} for each re-run file:
+    the branch's best re-run of it (one that ran to its end, then the most passes), the file's result without
+    the gate's load. Returns {(path, name): 'real'|'recovered'|'flaky'|'unresolved'}:
     recovered = the branch passed the subtest in every re-run in which the file ran to its end (the gate's
     load made the first miss);
     flaky = the branch passed it in some re-run and failed it in another in which the file ran to its end
@@ -482,6 +499,14 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
         for u, l in runner.tests_in(a, skip_slow=False):
             longs[u] = l
 
+    best = {}  # path: ((ran to its end, passes), result line) of the branch's best re-run
+
+    def keep(tag, path, completed, n_passed, line):
+        if tag == 'branch' and alone is not None:
+            rank = (completed, n_passed)
+            if path not in best or rank > best[path][0]:
+                best[path] = (rank, line if line.endswith('\n') else line + '\n')
+
     def passes(exe_path, tag):
         """{path: set of passing names, or {'reftest'}} over `times` runs: a list of dicts. A file that did
         not run to its end in a run is in that run's `incomplete`."""
@@ -501,10 +526,14 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
                 for j in range(jobs):
                     f = part + f'.{j}'
                     if os.path.exists(f):
-                        for k, v in load_unchecked(f).items():
-                            got[k] = v.passed
+                        for raw in open(f, encoding='utf-8'):
+                            if not raw.strip():
+                                continue
+                            v = parse_line(raw)
+                            got[v.path] = v.passed
                             if not v.completed:
-                                incomplete.add(k)
+                                incomplete.add(v.path)
+                            keep(tag, v.path, v.completed, len(v.passed), raw)
                         os.remove(f)
             if refs:
                 lines = runner.run_reftests(exe_path, [r.strip('/').split('?')[0] for r in refs], jobs, work,
@@ -514,6 +543,7 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
                     got[url_path(line['url'])] = {'reftest'} if st == 'PASS' else set()
                     if st not in ('PASS', 'FAIL'):
                         incomplete.add(url_path(line['url']))
+                    keep(tag, url_path(line['url']), st in ('PASS', 'FAIL'), int(st == 'PASS'), json.dumps(line))
             got[INCOMPLETE] = incomplete
             out.append(got)
         return out
@@ -531,6 +561,8 @@ def recheck(losses, exe, base_exe, times, jobs=4, have_slot=False):
             verdict[(p, name)] = 'unresolved'
         else:
             verdict[(p, name)] = 'real'
+    if alone is not None:
+        alone.update({p: line for p, (_, line) in best.items()})
     if server:
         server.terminate()
     return verdict
@@ -645,6 +677,8 @@ def run_compare(baseline, run, flaky_path=FLAKY, recheck_n=0, exe=None, base_exe
     if meta:
         label += f' (commit {meta.get("commit")}, {meta.get("date")})'
     verdicts = {}
+    if os.path.isfile(alone_sidecar(run_path)):  # (a stale one from an earlier compare of this run)
+        os.remove(alone_sidecar(run_path))
     if result['real'] and recheck_n > 0:
         if not exe:
             print('gate: no --exe, so the losses are not re-run alone; counting them as found', file=sys.stderr)
@@ -656,7 +690,11 @@ def run_compare(baseline, run, flaky_path=FLAKY, recheck_n=0, exe=None, base_exe
                   flush=True)
             if watch is None:
                 watch = LoadWatch(own_wpt=1 if have_slot else 0).start()
-            verdicts = recheck(result['real'], exe, base_exe, recheck_n, have_slot=have_slot)
+            alone = {}
+            verdicts = recheck(result['real'], exe, base_exe, recheck_n, have_slot=have_slot, alone=alone)
+            if alone:  # (read by save_baseline: a baseline saved from this run keeps these)
+                with open(alone_sidecar(run_path), 'w', encoding='utf-8') as f:
+                    f.writelines(alone[p] for p in sorted(alone))
     real, unresolved = print_report(result, label, os.path.basename(run_path), verdicts, limit, run=new)
     if watch is not None:
         watch.stop()

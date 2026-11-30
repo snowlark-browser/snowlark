@@ -58,6 +58,7 @@ use crate::event_loop::TaskSource;
 use crate::media::AutoplayPolicy;
 
 mod nodes;
+mod script;
 use nodes::{Extra, ListenerData};
 
 /// The engine's audio state: the contexts whose rendering may still report.
@@ -115,6 +116,7 @@ impl AudioObject {
                 NodeKind::Iir => InterfaceId::IIRFilterNode,
                 NodeKind::Analyser => InterfaceId::AnalyserNode,
                 NodeKind::Convolver => InterfaceId::ConvolverNode,
+                NodeKind::Script => InterfaceId::ScriptProcessorNode,
             },
             AudioObject::Param(_) => InterfaceId::AudioParam,
             AudioObject::Buffer(_) => InterfaceId::AudioBuffer,
@@ -221,6 +223,7 @@ pub enum NodeKind {
     Iir,
     Analyser,
     Convolver,
+    Script,
 }
 
 /// Where an output goes.
@@ -740,6 +743,14 @@ impl Engine {
             return;
         };
         self.in_global(cx, global, |cx| match notice {
+            OfflineNotice::Graph(Notice::AudioProcess(id)) => {
+                if let Some(node) = self
+                    .audio_ctx(ctx, |c| c.nodes.get(id as usize).copied())
+                    .flatten()
+                {
+                    self.script_process(cx, node);
+                }
+            }
             OfflineNotice::Graph(Notice::Ended(id)) => {
                 if let Some(node) = self
                     .audio_ctx(ctx, |c| c.nodes.get(id as usize).copied())
@@ -999,6 +1010,23 @@ impl BaseAudioContextImpl for Engine {
 
     fn listener(&self, this: Handle) -> Handle {
         self.audio_listener(this)
+    }
+
+    fn create_script_processor(
+        &self,
+        cx: &mut Cx,
+        this: Handle,
+        buffer_size: u32,
+        number_of_input_channels: u32,
+        number_of_output_channels: u32,
+    ) -> rt::Result<Handle> {
+        self.new_script_processor(
+            cx,
+            this,
+            buffer_size,
+            number_of_input_channels,
+            number_of_output_channels,
+        )
     }
 
     fn create_analyser(&self, cx: &mut Cx, this: Handle) -> rt::Result<Handle> {
@@ -1524,6 +1552,14 @@ impl Engine {
             return;
         };
         self.in_global(cx, global, |cx| match notice {
+            RealtimeNotice::Graph(Notice::AudioProcess(id)) => {
+                if let Some(node) = self
+                    .audio_ctx(ctx, |c| c.nodes.get(id as usize).copied())
+                    .flatten()
+                {
+                    self.script_process(cx, node);
+                }
+            }
             RealtimeNotice::Graph(Notice::Ended(id)) => {
                 if let Some(node) = self
                     .audio_ctx(ctx, |c| c.nodes.get(id as usize).copied())
@@ -2134,6 +2170,15 @@ impl AudioNodeImpl for Engine {
             }
             return Ok(());
         }
+        // §1.29: a ScriptProcessorNode's channel count is its number of input channels.
+        if kind == NodeKind::Script {
+            if value != current {
+                return Err(not_supported(
+                    "The channel count of a ScriptProcessorNode cannot change",
+                ));
+            }
+            return Ok(());
+        }
         if value == 0 || value > MAX_CHANNELS {
             return Err(not_supported("The channel count is not supported"));
         }
@@ -2179,6 +2224,11 @@ impl AudioNodeImpl for Engine {
         if matches!(kind, NodeKind::Splitter | NodeKind::Merger) && mode != current {
             return Err(invalid_state(
                 "The channel count mode of this node cannot change",
+            ));
+        }
+        if kind == NodeKind::Script && mode != CountMode::Explicit {
+            return Err(not_supported(
+                "The channel count mode of a ScriptProcessorNode is explicit",
             ));
         }
         if matches!(

@@ -222,6 +222,27 @@ pub trait BaseAudioContextImpl {
     ) -> Result<Handle> {
         rt::stub("BaseAudioContext.create_periodic_wave")
     }
+    /// ScriptProcessorNode createScriptProcessor(optional unsigned long bufferSize = 0, optional unsigned long numberOfInputChannels = 2, optional unsigned long numberOfOutputChannels = 2);
+    #[cfg(not(feature = "stubs"))]
+    fn create_script_processor(
+        &self,
+        cx: &mut Cx,
+        this: Handle,
+        buffer_size: u32,
+        number_of_input_channels: u32,
+        number_of_output_channels: u32,
+    ) -> Result<Handle>;
+    #[cfg(feature = "stubs")]
+    fn create_script_processor(
+        &self,
+        cx: &mut Cx,
+        this: Handle,
+        buffer_size: u32,
+        number_of_input_channels: u32,
+        number_of_output_channels: u32,
+    ) -> Result<Handle> {
+        rt::stub("BaseAudioContext.create_script_processor")
+    }
     /// StereoPannerNode createStereoPanner();
     #[cfg(not(feature = "stubs"))]
     fn create_stereo_panner(&self, cx: &mut Cx, this: Handle) -> Result<Handle>;
@@ -773,6 +794,49 @@ pub(crate) fn op_create_periodic_wave<D: Dom, const LO: u16, const HI: u16>(call
     call.return_handle(Some(v));
 }
 
+/// `BaseAudioContext.createScriptProcessor`: `ScriptProcessorNode createScriptProcessor(optional unsigned long bufferSize = 0, optional unsigned long numberOfInputChannels = 2, optional unsigned long numberOfOutputChannels = 2);`
+pub(crate) fn op_create_script_processor<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
+    let _prof = call.prof("BaseAudioContext.createScriptProcessor");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { call.receiver() };
+    let argc = call.length();
+    let dom = call.state().engine::<D>();
+    let v = call.with_scope(|scope, mut rv| {
+        let a0 = {
+            let v = call.arg(0);
+            if argc > 0 && !v.is_undefined() {
+                rt::to_unsigned_long(scope, v, rt::IntMode::Wrap)?
+            } else {
+                0
+            }
+        };
+        let a1 = {
+            let v = call.arg(1);
+            if argc > 1 && !v.is_undefined() {
+                rt::to_unsigned_long(scope, v, rt::IntMode::Wrap)?
+            } else {
+                2
+            }
+        };
+        let a2 = {
+            let v = call.arg(2);
+            if argc > 2 && !v.is_undefined() {
+                rt::to_unsigned_long(scope, v, rt::IntMode::Wrap)?
+            } else {
+                2
+            }
+        };
+        let r = {
+            let mut cx = Cx::new(scope);
+            <D as BaseAudioContextImpl>::create_script_processor(dom, &mut cx, this, a0, a1, a2)
+        };
+        let v = rt::check(scope, r)?;
+        Some(v)
+    });
+    let Some(v) = v else { return };
+    call.return_handle(Some(v));
+}
+
 /// `BaseAudioContext.createStereoPanner`: `StereoPannerNode createStereoPanner();`
 pub(crate) fn op_create_stereo_panner<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
     let _prof = call.prof("BaseAudioContext.createStereoPanner");
@@ -1182,6 +1246,16 @@ pub(crate) fn template<'s, D: Dom>(
             Some(sig),
         );
         rt::operation(scope, &proto, "createPeriodicWave", f, false);
+    }
+    {
+        let f = rt::method(
+            scope,
+            rt::light_builder(super::base_audio_context::op_create_script_processor::<D, LO, HI>),
+            "createScriptProcessor",
+            0,
+            Some(sig),
+        );
+        rt::operation(scope, &proto, "createScriptProcessor", f, false);
     }
     {
         let f = rt::method(

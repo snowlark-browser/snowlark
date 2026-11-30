@@ -32,6 +32,7 @@ pub mod panner;
 pub mod param;
 pub mod realtime;
 pub mod resample;
+pub mod script;
 pub mod shaper;
 
 /// The number of sample-frames in a render quantum (§1.1 "render quantum size", the default).

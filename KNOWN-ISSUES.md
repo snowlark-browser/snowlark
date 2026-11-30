@@ -202,9 +202,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **WebAssembly modules through message ports.** A `WebAssembly.Module` crosses to a worker or a same-site window
   with `postMessage`, but not through a `MessagePort` or a `BroadcastChannel` (a `DataCloneError`), and a
   `WebAssembly.Memory` or `Module` in a transfer list does not throw a `DataCloneError`. (ref 752)
-- **Web Audio: no script or media element sources.** `createScriptProcessor()`, `audioWorklet` and
-  `createMediaElementSource()` are missing, so games and players that feed their own sound into Web Audio (many
-  Emscripten builds) stop with a `TypeError` while starting. (ref 1061)
+- **Web Audio: no AudioWorklet or media element sources.** `audioWorklet` and `createMediaElementSource()` are
+  missing, so games and players that feed their own sound into Web Audio through an AudioWorklet (newer Emscripten
+  builds) or route a media element through it stop with a `TypeError` while starting. `createScriptProcessor()`,
+  which older Emscripten builds use, works. (ref 1061)
 - **Web Audio output device change.** An `AudioContext` stops with an `error` event when the default output device
   changes or is removed, instead of moving to the new device. (ref 125)
 

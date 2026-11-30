@@ -1228,17 +1228,21 @@ def main():
         print(f'flaky.json: {sum(len(v) for v in flaky["subtests"].values())} subtests in {len(flaky["subtests"])} files and '
               f'{len(flaky["reftests"])} reftests differed across the {args.repeat} runs; the list now holds '
               f'{sum(len(v) for v in data["subtests"].values())} subtests and {len(data["reftests"])} reftests')
+    status = None
+    if baseline is not None and not args.no_compare:
+        # (before saving a baseline: the compare's re-runs alone replace what the run lost only under its load)
+        status = gate.run_compare(baseline[0], paths[-1], recheck_n=args.recheck, exe=exe, base_exe=args.base_exe,
+                                  allow_set_diff=args.allow_set_diff, have_slot=True,
+                                  learn=not args.no_learn_flaky, watch=watch)
     if args.save_baseline:
         import gate
         meta = gate.save_baseline(args.save_baseline, paths[-1], exe, args.commit)
         side = os.path.splitext(paths[-1])[0] + '.notrunnable.json'
         if os.path.isfile(side):  # (what the run could not start travels with the baseline: parity.py reads it)
             shutil.copyfile(side, os.path.join(gate.BASELINES, args.save_baseline + '.notrunnable.json'))
-        print(f'baseline {meta["name"]} saved: {meta["files"]} files, commit {meta["commit"]}, binary {meta["binary"] and meta["binary"]["size"]} bytes')
-    if baseline is not None and not args.no_compare:
-        status = gate.run_compare(baseline[0], paths[-1], recheck_n=args.recheck, exe=exe, base_exe=args.base_exe,
-                                  allow_set_diff=args.allow_set_diff, have_slot=True,
-                                  learn=not args.no_learn_flaky, watch=watch)
+        print(f'baseline {meta["name"]} saved: {meta["files"]} files ({meta["kept_from_reruns_alone"]} from the '
+              f're-runs alone), commit {meta["commit"]}, binary {meta["binary"] and meta["binary"]["size"]} bytes')
+    if status is not None:
         sys.exit(status)
 
 
