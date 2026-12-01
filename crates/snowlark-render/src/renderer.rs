@@ -2119,7 +2119,19 @@ impl Renderer {
                     .iter()
                     .map(|(tag, value)| snowlark_paint::FontVariation::new(tag, *value))
                     .collect();
-                text.set_web_face_descriptors(&web.internal, web.ranges, &settings);
+                let adjust = snowlark_paint::FaceMetricsOverride {
+                    size_adjust: f.face.size_adjust,
+                    ascent: f.face.ascent_override,
+                    descent: f.face.descent_override,
+                    line_gap: f.face.line_gap_override,
+                };
+                text.set_web_face_descriptors(
+                    &web.internal,
+                    web.ranges,
+                    &settings,
+                    adjust,
+                    &f.face.unicode_ranges,
+                );
                 family.faces.push(WebFace {
                     order: position,
                     ..web.clone()
@@ -2147,16 +2159,16 @@ impl Renderer {
                     }
                 }
                 FontFaceSource::Local(name) => {
-                    // `local()`: the installed family of that name stands in for the face; with
-                    // none installed the source fails.
-                    if !text.has_family(name) {
+                    // `local()`: the installed face of that full or PostScript name (CSS Fonts 4
+                    // §4.3.2: one face, not a family); with none installed the source fails.
+                    let Some(internal) = text.add_local_face(name) else {
                         i += 1;
                         continue;
-                    }
+                    };
                     f.source = i;
                     f.loaded = true;
                     f.web = Some(WebFace::described(
-                        name.clone(),
+                        internal,
                         &f.face.weight,
                         &f.face.style,
                         &f.face.stretch,
@@ -5911,8 +5923,13 @@ impl Renderer {
         f.face.style = face.style;
         f.face.stretch = face.stretch;
         f.face.unicode_range = face.unicode_range;
+        f.face.unicode_ranges = face.unicode_ranges;
         f.face.display = face.display;
         f.face.variation_settings = face.variation_settings;
+        f.face.size_adjust = face.size_adjust;
+        f.face.ascent_override = face.ascent_override;
+        f.face.descent_override = face.descent_override;
+        f.face.line_gap_override = face.line_gap_override;
         if let Some(web) = &mut f.web {
             let internal = std::mem::take(&mut web.internal);
             *web = WebFace::described(internal, &f.face.weight, &f.face.style, &f.face.stretch);

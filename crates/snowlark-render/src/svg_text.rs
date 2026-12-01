@@ -273,7 +273,8 @@ impl SvgQuery<'_> {
         for (i, &(owner, ch)) in chars.iter().enumerate() {
             let font = *fonts.entry(owner).or_insert_with(|| {
                 let (text, list, size) = self.font_of(owner)?;
-                let m = text.metrics(text.primary_font(list), size);
+                let primary = text.primary_font(list);
+                let m = text.metrics(primary, text.used_size(primary, size));
                 Some((list, size, m.ascent, m.descent))
             });
             let (advance, size, ascent, descent) = match font {

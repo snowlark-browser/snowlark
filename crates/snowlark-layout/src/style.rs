@@ -1344,6 +1344,17 @@ pub enum CaptionSide {
     Bottom,
 }
 
+/// `font-size-adjust` (CSS Fonts 5 §2.5): the metric of the first available font that the used font
+/// size makes the given fraction of the computed one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FontSizeAdjust {
+    ExHeight(f32),
+    CapHeight(f32),
+    ChWidth(f32),
+    IcWidth(f32),
+    IcHeight(f32),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EmptyCells {
     #[default]
@@ -2592,6 +2603,10 @@ pub trait Style: Clone {
     fn font_family(&self) -> impl Iterator<Item = &str> + '_;
     /// Computed `font-size` in px.
     fn font_size(&self) -> f32;
+    /// Computed `font-size-adjust` (`None` for `none`; `from-font` is a number once computed).
+    fn font_size_adjust(&self) -> Option<FontSizeAdjust> {
+        None
+    }
     /// 1..=1000.
     fn font_weight(&self) -> u16;
     fn font_style(&self) -> FontStyle;

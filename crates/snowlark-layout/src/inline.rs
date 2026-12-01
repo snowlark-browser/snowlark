@@ -229,7 +229,6 @@ pub(crate) fn resolve_font<S: Style>(text: &TextEngine, style: &S) -> FontInfo {
         stretch: style.font_stretch(),
         variation: style.font_variation(&mut settings),
     };
-    let size = style.font_size();
     let list = text
         .font_list(&query)
         .or_else(|_| {
@@ -240,13 +239,57 @@ pub(crate) fn resolve_font<S: Style>(text: &TextEngine, style: &S) -> FontInfo {
         })
         .expect("a system font");
     let primary = text.primary_font(list);
+    let size = match style.font_size_adjust() {
+        Some(adjust) => adjusted_font_size(text, list, primary, style.font_size(), adjust),
+        None => style.font_size(),
+    };
     FontInfo {
         list,
         primary,
-        metrics: line_metrics(text.metrics(primary, size)),
+        // (at the size the face is used at: an `@font-face` face's `size-adjust` scales its metrics)
+        metrics: line_metrics(text.metrics(primary, text.used_size(primary, size))),
         size,
         vertical: VerticalText::None,
         alphabetic: 0.0,
+    }
+}
+
+/// The used font size for a computed `font-size` of `size` with `font-size-adjust` (CSS Fonts 5
+/// §2.5): the size at which the chosen metric of the first available font (`primary`, at the size
+/// it is used at, so after its `size-adjust`) is the given fraction of the font size. A font without
+/// the metric takes the ratio `font-size-adjust: from-font` falls back to.
+fn adjusted_font_size(
+    text: &TextEngine,
+    list: FontListId,
+    primary: FontId,
+    size: f32,
+    adjust: crate::style::FontSizeAdjust,
+) -> f32 {
+    use crate::style::FontSizeAdjust as A;
+    if size.is_nan() || size <= 0.0 {
+        return size;
+    }
+    let m = text.metrics(primary, text.used_size(primary, size));
+    let positive = |v: f32| (v > 0.0).then_some(v);
+    let measure = |s: &str, upright: bool| {
+        if upright {
+            text.measure_upright(s, list, size).ok()
+        } else {
+            text.measure(s, list, size).ok()
+        }
+        .and_then(positive)
+    };
+    let (value, metric) = match adjust {
+        A::ExHeight(v) => (v, positive(m.x_height).unwrap_or(0.5 * size)),
+        A::CapHeight(v) => (v, positive(m.cap_height).unwrap_or(m.ascent)),
+        A::ChWidth(v) => (v, measure("0", false).unwrap_or(0.5 * size)),
+        A::IcWidth(v) => (v, measure("\u{6C34}", false).unwrap_or(size)),
+        A::IcHeight(v) => (v, measure("\u{6C34}", true).unwrap_or(size)),
+    };
+    if metric > 0.0 {
+        size * value / (metric / size)
+    } else {
+        size
     }
 }
 

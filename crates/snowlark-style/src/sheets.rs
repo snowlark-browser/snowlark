@@ -402,9 +402,18 @@ pub struct FontFace {
     pub stretch: String,
     pub unicode_range: String,
     pub display: String,
+    /// `unicode-range` as inclusive ranges of code points (empty when absent: every character).
+    pub unicode_ranges: Vec<(u32, u32)>,
     /// `font-variation-settings` (CSS Fonts 4 §4.8): the axes a variable face is set to before the
     /// property's settings apply, in order.
     pub variation_settings: Vec<([u8; 4], f32)>,
+    /// `size-adjust` (CSS Fonts 5 §4.10) as a factor: 1 when absent.
+    pub size_adjust: f32,
+    /// `ascent-override`, `descent-override` and `line-gap-override` (CSS Fonts 5 §4.9) as
+    /// fractions of the font size, `None` for `normal`.
+    pub ascent_override: Option<f32>,
+    pub descent_override: Option<f32>,
+    pub line_gap_override: Option<f32>,
 }
 
 /// One entry of an `@font-face` `src` list.
@@ -593,6 +602,11 @@ fn face_of(d: &style::font_face::Descriptors) -> Option<FontFace> {
             })
             .unwrap_or_default(),
         display: css_of(&d.font_display),
+        unicode_ranges: d
+            .unicode_range
+            .as_ref()
+            .map(|r| r.iter().map(|u| (u.start, u.end)).collect())
+            .unwrap_or_default(),
         variation_settings: d
             .font_variation_settings
             .as_ref()
@@ -602,7 +616,20 @@ fn face_of(d: &style::font_face::Descriptors) -> Option<FontFace> {
                     .collect()
             })
             .unwrap_or_default(),
+        size_adjust: d
+            .size_adjust
+            .as_ref()
+            .and_then(|p| p.compute())
+            .map_or(1.0, |p| p.0),
+        ascent_override: metric_override(&d.ascent_override),
+        descent_override: metric_override(&d.descent_override),
+        line_gap_override: metric_override(&d.line_gap_override),
     })
+}
+
+/// A metric override descriptor's percentage as a fraction (`None` when absent or `normal`).
+fn metric_override(value: &Option<style::values::specified::font::MetricsOverride>) -> Option<f32> {
+    value.as_ref()?.compute().map(|p| p.0).filter(|f| *f >= 0.0)
 }
 
 /// The `@font-face` rules that apply to `device` in `sheet` (inside matching `@media`, `@supports` and

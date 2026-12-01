@@ -263,7 +263,8 @@ impl SvgQuery<'_> {
             if let Some((text, list, size)) = self.font_of(n) {
                 ctx.font_size = Some(size);
                 if needs.has(Needs::METRICS) {
-                    let m = text.metrics(text.primary_font(list), size);
+                    let primary = text.primary_font(list);
+                    let m = text.metrics(primary, text.used_size(primary, size));
                     ctx.x_height = (m.x_height > 0.0).then_some(m.x_height);
                     ctx.cap_height = (m.cap_height > 0.0).then_some(m.cap_height);
                 }

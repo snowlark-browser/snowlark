@@ -690,7 +690,7 @@ impl TextEngine {
             }
         }
         let script = script.unwrap_or(COMMON);
-        let font = self.primary_font(list);
+        let font = self.simple_primary(list, units)?;
         if !cache.covers_all(self, font, units) {
             return None;
         }

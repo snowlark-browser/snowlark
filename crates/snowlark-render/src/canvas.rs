@@ -2494,7 +2494,8 @@ impl Canvas2D {
                     })
                 })
                 .ok()?;
-            let m = engine.metrics(engine.primary_font(list), spec.size);
+            let primary = engine.primary_font(list);
+            let m = engine.metrics(primary, engine.used_size(primary, spec.size));
             self.font = Some(ResolvedFont {
                 value: self.state.font.css.clone(),
                 stretch,

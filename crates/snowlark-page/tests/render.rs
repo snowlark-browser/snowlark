@@ -3255,6 +3255,48 @@ fn font_face_rule_style_reads_and_writes_descriptors() {
     assert!(eval(&mut page, "rules[1].cssText").contains("font-weight: 900"));
 }
 
+/// CSS Fonts 4 §4.3.2: `src: local()` names one installed face by its full name, not a family;
+/// CSS Fonts 5 §4.9-4.10: `size-adjust` scales that face's text and metrics, and the metric
+/// overrides replace its ascent and descent, while the same font used plainly keeps its own.
+#[test]
+fn local_faces_take_size_adjust_and_metric_overrides() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>\
+         @font-face { font-family: A; src: local('Arial') }\
+         @font-face { font-family: B; src: local('Arial'); size-adjust: 150%;\
+                      ascent-override: 100%; descent-override: 50% }\
+         @font-face { font-family: Bold; src: local('Arial Bold') }\
+         span { font-size: 20px }\
+         </style><span id=a style='font-family: A'>Handgloves</span><br>\
+         <span id=b style='font-family: B'>Handgloves</span><br>\
+         <span id=p style='font-family: Arial'>Handgloves</span><br>\
+         <span id=bold style='font-family: Bold'>Handgloves</span><br>\
+         <span id=arialbold style='font-family: Arial; font-weight: bold'>Handgloves</span>",
+    );
+    let r = eval(
+        &mut page,
+        "const r = id => document.getElementById(id).getBoundingClientRect();\
+         [r('a').width / r('p').width, r('b').width / r('a').width, r('b').height,\
+          r('bold').width / r('arialbold').width].map(v => +v.toFixed(3)).join()",
+    );
+    // (Windows has Arial; the text is 45px tall: an ascent of 100% and a descent of 50% of 30px)
+    assert_eq!(r, "1,1.5,45,1");
+    // CSS Fonts 5 §2.5: `font-size-adjust` sets the used size from the first available font's
+    // x-height, after `size-adjust` (so it undoes it), and 0 makes the text vanish.
+    let r = eval(
+        &mut page,
+        "const set = (id, v) => document.getElementById(id).style.fontSizeAdjust = v;\
+         const w = id => document.getElementById(id).getBoundingClientRect().width;\
+         const p = w('p'); set('p', 'from-font'); const same = w('p') / p;\
+         set('p', '0.5'); const half = w('p'); set('p', '1'); const one = w('p');\
+         set('a', '0.5'); set('b', '0.5'); const ab = w('b') / w('a');\
+         set('p', '0'); [same, one / half, ab, w('p')].map(v => +v.toFixed(3)).join()",
+    );
+    assert_eq!(r, "1,2,1,0");
+}
+
 /// CSS Anchor Positioning 1 `CSSPositionTryRule`: its name, and its `style`, a
 /// `CSSPositionTryDescriptors` that takes only the properties a `@position-try` rule accepts, and
 /// whose changes position fallback sees.

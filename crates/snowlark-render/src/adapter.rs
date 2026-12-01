@@ -1771,6 +1771,18 @@ pub(crate) fn font_variation<'a>(
             FontSynthesisStyle::None => false,
             FontSynthesisStyle::ObliqueOnly => !italic,
         },
+        size_adjust_basis: {
+            use snowlark_paint::SizeAdjustBasis as B;
+            use style::values::generics::font::GenericFontSizeAdjust as A;
+            match font.font_size_adjust {
+                A::None => None,
+                A::ExHeight(_) => Some(B::ExHeight),
+                A::CapHeight(_) => Some(B::CapHeight),
+                A::ChWidth(_) => Some(B::ChWidth),
+                A::IcWidth(_) => Some(B::IcWidth),
+                A::IcHeight(_) => Some(B::IcHeight),
+            }
+        },
     }
 }
 
@@ -2611,6 +2623,18 @@ impl ls::Style for RenderStyle {
 
     fn font_size(&self) -> f32 {
         self.values.get_font().font_size.computed_size().px()
+    }
+
+    fn font_size_adjust(&self) -> Option<ls::FontSizeAdjust> {
+        use style::values::generics::font::GenericFontSizeAdjust as A;
+        Some(match self.values.get_font().font_size_adjust {
+            A::None => return None,
+            A::ExHeight(v) => ls::FontSizeAdjust::ExHeight(v.0),
+            A::CapHeight(v) => ls::FontSizeAdjust::CapHeight(v.0),
+            A::ChWidth(v) => ls::FontSizeAdjust::ChWidth(v.0),
+            A::IcWidth(v) => ls::FontSizeAdjust::IcWidth(v.0),
+            A::IcHeight(v) => ls::FontSizeAdjust::IcHeight(v.0),
+        })
     }
 
     fn font_weight(&self) -> u16 {

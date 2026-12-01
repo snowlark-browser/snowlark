@@ -106,9 +106,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **CSS images.** Open: `object`/`embed` showing an SVG document under `object-fit`, `image-resolution`,
   `object-fit: contain scale-down`, `image()` orientation tags, and `conic-gradient` stops that mix angles and
   percentages inside `calc()`. (ref 69)
-- **Fonts.** Missing: matching on `font-stretch` and `unicode-range` when selecting faces, `size-adjust`, metric
-  override descriptors, `font-display` periods, `FontFaceSet` loading events, and lazy loading of faces nothing
+- **Fonts.** Missing: `font-display` periods, `FontFaceSet` loading events, and lazy loading of faces nothing
   uses. Request modifiers on a `src` URL are not parsed. (ref 68)
+- **`font-size-adjust` details.** `font-size-adjust: ic-height` sizes every fallback face as 1em tall, and a few
+  cases (length units, `0` with `line-height: normal`) differ. (ref 1078)
 - **Animations.** Once script replaces a CSS animation's effect or drives it (`effect`, `cancel()`, seeking), its
   events and finished state still follow the CSS timing, and a later `animation-play-state` no longer reaches it.
   Script animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
@@ -157,7 +158,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Variable fonts with `avar` version 2.** Their axes are mapped as `avar` version 1 describes, so text in them is
   drawn with the wrong shapes away from the default instance. (ref 963)
 - **Web fonts on Linux.** A variable web font is used as its nearest named instance (no `opsz`, in-between weights or
-  `font-variation-settings`), and `font-synthesis` has no effect. (ref 964)
+  `font-variation-settings`), `font-synthesis` has no effect, `src: local()` names a family rather than one face, and
+  `size-adjust`, the metric overrides and `unicode-range` are ignored. (ref 964)
 - **Text emphasis marks.** `text-emphasis` and its longhands (and their `-webkit-` names) are not supported: no
   emphasis marks are drawn. (ref 971)
 

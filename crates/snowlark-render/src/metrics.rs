@@ -88,7 +88,10 @@ impl FontMetricsProvider for TextMetrics {
             return FontMetrics::default();
         };
         let size = base_size.px();
-        let m = self.text.metrics(self.text.primary_font(list), size);
+        let primary = self.text.primary_font(list);
+        let m = self
+            .text
+            .metrics(primary, self.text.used_size(primary, size));
         // (the advance in the inline axis: vertical for upright text, CSS Values 4 §6.1.1)
         let advance = |s: &str| {
             if vertical {

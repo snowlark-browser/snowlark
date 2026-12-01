@@ -2035,7 +2035,9 @@ struct LinePlaces {
     through: f32,
 }
 
-/// Where decoration `d`'s lines go over a run in a font with metrics `m` at `size`. `from-font`
+/// Where decoration `d`'s lines go over a run in a font with metrics `m` (at the size the run's
+/// face is used at) and the text's computed font size `size`, which lengths and percentages are
+/// resolved against (not the size `font-size-adjust` or `size-adjust` makes). `from-font`
 /// takes the font's underline thickness, `auto` a tenth of the font size (both at least a pixel).
 /// An `auto` underline goes just below the alphabetic baseline, half its thickness clear of it
 /// (at least a pixel) unless `text-underline-offset` places it; `from-font` takes the font's
@@ -2758,7 +2760,7 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
                 // (the band every such line covers, a double line's or a wave's whole height)
                 let mut band: Option<(f32, f32, f32)> = None;
                 for d in t.decorations.iter().filter(|d| d.line.contains(which)) {
-                    let p = line_places(d, &m, run.size);
+                    let p = line_places(d, &m, t.style.font_size());
                     let top = if k == 0 { p.under } else { p.over };
                     let (a, b) = line_extent(d.style, top, p.thickness, k == 1);
                     band = Some(match band {
@@ -2792,7 +2794,7 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
             let (x, base) = (at.x + shift.x, origin.y + shift.y);
             for d in &t.decorations {
                 let color = paint.unwrap_or(d.color);
-                let p = line_places(d, &m, run.size);
+                let p = line_places(d, &m, t.style.font_size());
                 let line = |out: &mut DisplayListBuilder,
                             top: f32,
                             kind: LineKind,

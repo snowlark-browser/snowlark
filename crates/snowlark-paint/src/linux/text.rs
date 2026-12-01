@@ -860,13 +860,28 @@ impl TextEngine {
 
     /// The `@font-face` descriptors of a web font's face, as the Windows engine takes them to
     /// resolve its synthesis and variable axes (CSS Fonts 4 §7.1-7.2). This engine uses web fonts
-    /// as their named instances and fontconfig's synthesis, and keeps none of them yet.
+    /// as their named instances and fontconfig's synthesis, and keeps none of them yet (nor
+    /// `size-adjust` and the metric overrides).
     pub fn set_web_face_descriptors(
         &self,
         _name: &str,
         _ranges: FaceRanges,
         _settings: &[FontVariation],
+        _adjust: FaceMetricsOverride,
+        _unicode_range: &[(u32, u32)],
     ) {
+    }
+
+    /// The name to use for an `@font-face` `src: local(name)` face. This engine matches it as a
+    /// family name (the Windows engine matches one face by its full or PostScript name).
+    pub fn add_local_face(&self, name: &str) -> Option<String> {
+        self.has_family(name).then(|| name.to_owned())
+    }
+
+    /// The size a face is used at for a font size of `size` (`size-adjust`, which this engine does
+    /// not keep yet).
+    pub fn used_size(&self, _font: FontId, size: f32) -> f32 {
+        size
     }
 
     /// Registers a font (TrueType/OpenType bytes) as if it were installed on the system: its family

@@ -39,6 +39,10 @@ struct Face {
     metrics: DWRITE_FONT_METRICS,
     color: bool,
     family: String,
+    /// The `@font-face` face's `size-adjust` and metric overrides (none for other faces).
+    adjust: FaceMetricsOverride,
+    /// Whether it is used as an `@font-face` face (a web font, or an installed face `local()` names).
+    web: bool,
 }
 
 /// One family of a resolved list.
@@ -59,6 +63,29 @@ struct FontList {
     /// What sets the faces of the list's web fonts ([`TextEngine::general_request`] of the query's).
     variation: Variation,
     primary: FontId,
+    /// Whether text all of whose characters the primary font has may skip font mapping: the
+    /// primary font is the first family's, and that family takes every character (no
+    /// `unicode-range`) or `simple_range`'s.
+    simple: bool,
+    simple_range: Box<[(u32, u32)]>,
+}
+
+/// Whether `ranges` (a `unicode-range`, empty for every character) has `c`.
+fn range_has(ranges: &[(u32, u32)], c: u32) -> bool {
+    ranges.is_empty() || ranges.iter().any(|&(a, b)| a <= c && c <= b)
+}
+
+/// The code point at UTF-16 index `i` of `text` and its length in code units.
+fn code_point_at(text: &[u16], i: usize) -> (u32, usize) {
+    let u = text[i] as u32;
+    if (0xD800..0xDC00).contains(&u) {
+        if let Some(&low) = text.get(i + 1) {
+            if (0xDC00..0xE000).contains(&low) {
+                return (0x10000 + ((u - 0xD800) << 10) + (low as u32 - 0xDC00), 2);
+            }
+        }
+    }
+    (u, 1)
 }
 
 struct WebFont {
@@ -70,9 +97,15 @@ struct WebFont {
     ranges: FaceRanges,
     /// Its face's `font-variation-settings` descriptor.
     settings: Box<[FontVariation]>,
+    /// Its face's `size-adjust` and metric override descriptors.
+    adjust: FaceMetricsOverride,
+    /// Its face's `unicode-range` descriptor as inclusive ranges of code points (empty: all).
+    unicode_range: Box<[(u32, u32)]>,
 }
 
-type FaceIdentity = (usize, Vec<u8>, u32, i32, Vec<(u32, u32)>);
+/// A face's file (loader and key), index in it, simulations, axis values (as bits), the
+/// `@font-face` adjustments it is used with and whether it is used as an `@font-face` face.
+type FaceIdentity = (usize, Vec<u8>, u32, i32, Vec<(u32, u32)>, [u32; 4], bool);
 
 /// What decides the face CSS uses for a font of a list's family ([`TextEngine::css_face`]).
 struct UsedFace<'a> {
@@ -162,7 +195,8 @@ impl ListKey {
 #[derive(Default)]
 struct State {
     faces: Vec<Face>,
-    by_pointer: HashMap<usize, FontId>,
+    /// Faces by object address and the adjustments they are used with.
+    by_pointer: HashMap<(usize, [u32; 4]), FontId>,
     /// A face's file (loader and key), index in it, simulations, and axis values (as bits).
     by_identity: HashMap<FaceIdentity, FontId>,
     lists: Vec<FontList>,
@@ -170,13 +204,22 @@ struct State {
     /// allocates nothing.
     list_keys: rustc_hash::FxHashMap<u64, smallvec::SmallVec<[(ListKey, FontListId); 1]>>,
     web: Vec<WebFont>,
-    /// The face a list uses for a named instance of one of its variable web fonts, by the list and
-    /// that instance's id (made once: a face made at axis values is a new object each time).
-    instances: HashMap<(u32, FontId), FontId>,
+    /// The face a list uses for a font DirectWrite matched in one of its families, by the list, the
+    /// family's position in it and that font's id (made once: a face made at axis values is a new
+    /// object each time). The position matters: two families of a list can be one installed font
+    /// used with different `@font-face` descriptors.
+    instances: HashMap<(u32, u32, FontId), FontId>,
     /// Fonts registered as if installed on the system ([`TextEngine::add_local_font`]).
     local: Vec<IDWriteFontCollection>,
+    /// The faces `src: local()` names were found to be, by the name in ASCII lowercase (`None`: no
+    /// such face is installed).
+    local_faces: HashMap<String, Option<LocalFace>>,
     memory_loader: Option<IDWriteInMemoryFontFileLoader>,
 }
+
+/// An installed face as a collection of that one face: the collection, its family name
+/// (NUL-terminated) and whether the face has variation axes.
+type LocalFace = (IDWriteFontCollection, Vec<u16>, bool);
 
 /// The prefix of the internal family names given to web fonts.
 const WEB_PREFIX: &str = "__snowlark_web_";
@@ -414,6 +457,15 @@ impl TextEngine {
                 .and_then(|f| f.cast::<IDWriteFontFace5>())
                 .is_ok_and(|f| f.HasVariations().as_bool())
         };
+        Ok(Self::push_web(&mut state, collection, family, variable))
+    }
+
+    fn push_web(
+        state: &mut State,
+        collection: IDWriteFontCollection,
+        family: Vec<u16>,
+        variable: bool,
+    ) -> String {
         let name = format!("{WEB_PREFIX}{}", state.web.len());
         state.web.push(WebFont {
             collection,
@@ -421,20 +473,117 @@ impl TextEngine {
             variable,
             ranges: FaceRanges::default(),
             settings: Box::default(),
+            adjust: FaceMetricsOverride::default(),
+            unicode_range: Box::default(),
         });
-        Ok(name)
+        name
     }
 
-    /// Gives a web font ([`TextEngine::add_font_data`]'s name) the `font-weight`, `font-style`,
-    /// `font-width` and `font-variation-settings` descriptors of the `@font-face` face it was loaded
-    /// for: its synthesis is decided by them and a variable font's axes are clamped and set to them
-    /// (CSS Fonts 4 §7.1-7.2). Font lists resolved with other descriptors are not found again.
-    /// Other names are ignored.
+    /// Registers the installed (or locally added) face whose full name or PostScript name is `name`
+    /// (ASCII case-insensitively) as a web font of that one face, as an `@font-face` `src: local()`
+    /// names it (CSS Fonts 4 §4.3.2: a single face, not a family), and returns the internal family
+    /// name to use in [`FontQuery::families`]; `None` when no such face is installed.
+    /// A standard font family (`ui-serif`, `ui-monospace` and the like, CSS Fonts 4 §2.1.3) names
+    /// the whole family it maps to, its bold and italic faces too (as the system font families
+    /// do where they are installed), and is returned as it is.
+    pub fn add_local_face(&self, name: &str) -> Option<String> {
+        let key = name.trim().to_ascii_lowercase();
+        if key.starts_with("ui-") && generic_family(&key).is_some() {
+            return Some(name.trim().to_owned());
+        }
+        let cached = self.state.read().unwrap().local_faces.get(&key).cloned();
+        let found = match cached {
+            Some(found) => found,
+            None => {
+                let found = self.find_local_face(name.trim());
+                self.state
+                    .write()
+                    .unwrap()
+                    .local_faces
+                    .insert(key, found.clone());
+                found
+            }
+        };
+        let (collection, family, variable) = found?;
+        let mut state = self.state.write().unwrap();
+        Some(Self::push_web(&mut state, collection, family, variable))
+    }
+
+    /// The installed (or locally added) face whose full name or PostScript name is `name`, as a
+    /// collection of that one face.
+    fn find_local_face(&self, name: &str) -> Option<LocalFace> {
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let empty = [0u16];
+        let mut sets: Vec<IDWriteFontSet> = Vec::new();
+        // SAFETY: owned interfaces.
+        unsafe {
+            sets.extend(self.factory.GetSystemFontSet().ok());
+            let state = self.state.read().unwrap();
+            for c in &state.local {
+                if let Ok(c) = c.cast::<IDWriteFontCollection1>() {
+                    sets.extend(c.GetFontSet().ok());
+                }
+            }
+        }
+        for set in &sets {
+            for id in [
+                DWRITE_FONT_PROPERTY_ID_FULL_NAME,
+                DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,
+            ] {
+                let property = DWRITE_FONT_PROPERTY {
+                    propertyId: id,
+                    propertyValue: PCWSTR(wide.as_ptr()),
+                    localeName: PCWSTR(empty.as_ptr()),
+                };
+                // SAFETY: the strings are NUL-terminated and outlive the calls; owned interfaces.
+                let made = unsafe {
+                    let Ok(found) = set.GetMatchingFonts2(&[property]) else {
+                        continue;
+                    };
+                    if found.GetFontCount() == 0 {
+                        continue;
+                    }
+                    let Ok(reference) = found.GetFontFaceReference(0) else {
+                        continue;
+                    };
+                    (|| -> Result<LocalFace> {
+                        let builder: IDWriteFontSetBuilder1 =
+                            self.factory.CreateFontSetBuilder()?.cast()?;
+                        builder.AddFontFaceReference2(&reference)?;
+                        let one = builder.CreateFontSet()?;
+                        let collection: IDWriteFontCollection =
+                            self.factory.CreateFontCollectionFromFontSet(&one)?.cast()?;
+                        let family = collection.GetFontFamily(0)?;
+                        let variable = family
+                            .GetFont(0)
+                            .and_then(|f| f.CreateFontFace())
+                            .and_then(|f| f.cast::<IDWriteFontFace5>())
+                            .is_ok_and(|f| f.HasVariations().as_bool());
+                        Ok((collection, family_name_w(&family)?, variable))
+                    })()
+                };
+                if let Ok(face) = made {
+                    return Some(face);
+                }
+            }
+        }
+        None
+    }
+
+    /// Gives a web font ([`TextEngine::add_font_data`]'s or [`TextEngine::add_local_face`]'s name)
+    /// the `font-weight`, `font-style`, `font-width`, `font-variation-settings`, `size-adjust` and
+    /// metric override descriptors of the `@font-face` face it was loaded for: its synthesis is
+    /// decided by them, a variable font's axes are clamped and set to them (CSS Fonts 4 §7.1-7.2),
+    /// its glyphs and metrics are scaled and overridden (CSS Fonts 5 §4.9-4.10), and it is used
+    /// for the characters of its `unicode-range` only (CSS Fonts 4 §4.5, §5). Font lists
+    /// resolved with other descriptors are not found again. Other names are ignored.
     pub fn set_web_face_descriptors(
         &self,
         name: &str,
         ranges: FaceRanges,
         settings: &[FontVariation],
+        adjust: FaceMetricsOverride,
+        unicode_range: &[(u32, u32)],
     ) {
         let Some(n) = name
             .strip_prefix(WEB_PREFIX)
@@ -446,11 +595,17 @@ impl TextEngine {
         let Some(web) = state.web.get_mut(n) else {
             return;
         };
-        if web.ranges == ranges && *web.settings == *settings {
+        if web.ranges == ranges
+            && *web.settings == *settings
+            && web.adjust == adjust
+            && *web.unicode_range == *unicode_range
+        {
             return;
         }
         web.ranges = ranges;
         web.settings = settings.into();
+        web.adjust = adjust;
+        web.unicode_range = unicode_range.into();
         for keys in state.list_keys.values_mut() {
             keys.retain(|(k, _)| !k.families.iter().any(|f| f.eq_ignore_ascii_case(name)));
         }
@@ -471,6 +626,7 @@ impl TextEngine {
             slope: if web { request.slope } else { 0.0 },
             synthesize_weight: request.synthesize_weight,
             synthesize_style: request.synthesize_style,
+            size_adjust_basis: if web { request.size_adjust_basis } else { None },
             ..Default::default()
         }
     }
@@ -485,6 +641,7 @@ impl TextEngine {
         // SAFETY: an owned collection with at least one family.
         let family = unsafe { family_name_w(&collection.GetFontFamily(0)?)? };
         state.local.push(collection);
+        state.local_faces.clear();
         Ok(String::from_utf16_lossy(
             &family[..family.len().saturating_sub(1)],
         ))
@@ -561,9 +718,21 @@ impl TextEngine {
                 families.push(f);
             }
         }
-        let first = families
-            .first()
-            .ok_or_else(|| windows::core::Error::from(E_INVALIDARG))?;
+        if families.is_empty() {
+            return Err(E_INVALIDARG.into());
+        }
+        // The first available font (CSS Fonts 4 §5): of the first family whose `unicode-range`
+        // has the space character.
+        let (level, first_range) = {
+            let state = self.state.read().unwrap();
+            let range = |f: &Family| f.web.map(|w| state.web[w].unicode_range.clone());
+            let level = families
+                .iter()
+                .position(|f| range(f).is_none_or(|r| range_has(&r, 0x20)))
+                .unwrap_or(0);
+            (level, range(&families[0]).unwrap_or_default())
+        };
+        let first = &families[level];
         // SAFETY: owned interfaces; the name is NUL-terminated.
         let font = unsafe {
             let mut index = 0;
@@ -606,7 +775,7 @@ impl TextEngine {
             weight: weight.0 as f32,
             request: &key_query.variation,
         };
-        let primary = self.css_face(&font, &used(0))?.unwrap_or(base);
+        let primary = self.css_face(&font, &used(level))?.unwrap_or(base);
         let key_hash = ListKey::hash_of(key_query);
         let id = {
             let mut state = self.state.write().unwrap();
@@ -629,6 +798,8 @@ impl TextEngine {
                 stretch,
                 variation: Variation::of(&key_query.variation),
                 primary,
+                simple: level == 0,
+                simple_range: first_range,
             });
             state
                 .list_keys
@@ -642,7 +813,7 @@ impl TextEngine {
                     .or_default()
                     .push((ListKey::of(query), id));
             }
-            state.instances.insert((id.0, base), primary);
+            state.instances.insert((id.0, level as u32, base), primary);
             id
         };
         Ok(id)
@@ -660,7 +831,7 @@ impl TextEngine {
     ) -> Result<FontId> {
         let (web, weight, variation) = {
             let state = self.state.read().unwrap();
-            if let Some(id) = state.instances.get(&(list.0, base)) {
+            if let Some(id) = state.instances.get(&(list.0, level as u32, base)) {
                 return Ok(*id);
             }
             let l = &state.lists[list.0 as usize];
@@ -685,7 +856,7 @@ impl TextEngine {
             .write()
             .unwrap()
             .instances
-            .insert((list.0, base), id);
+            .insert((list.0, level as u32, base), id);
         Ok(id)
     }
 
@@ -707,6 +878,13 @@ impl TextEngine {
             let state = self.state.read().unwrap();
             (state.web[w].ranges, state.web[w].settings.clone())
         });
+        let mut adjust = used.web.map_or_else(FaceMetricsOverride::default, |w| {
+            self.state.read().unwrap().web[w].adjust
+        });
+        // (CSS Fonts 5 §2.5: with `font-size-adjust`, `size-adjust` has no effect)
+        if used.request.size_adjust_basis.is_some() {
+            adjust.size_adjust = 1.0;
+        }
         // SAFETY: owned interfaces; each buffer has exactly the count DirectWrite reports for it.
         unsafe {
             let face = font.CreateFontFace()?;
@@ -793,7 +971,9 @@ impl TextEngine {
                         .iter()
                         .any(|c| c.tag == v.tag && c.value.to_bits() == v.value.to_bits())
                 });
-            if same_values && simulations == own {
+            // (an `@font-face` face always has an id of its own: an installed face that
+            // `local()` names is sized as one under `font-size-adjust`)
+            if same_values && simulations == own && adjust.is_none() && used.web.is_none() {
                 return Ok(None);
             }
             let values: Vec<DWRITE_FONT_AXIS_VALUE> = values
@@ -804,8 +984,21 @@ impl TextEngine {
                 })
                 .collect();
             let made: IDWriteFontFace = resource.CreateFontFace(simulations, &values)?.cast()?;
-            self.intern_face(font, made, false).map(Some)
+            self.intern_face(font, made, false, adjust, used.web.is_some())
+                .map(Some)
         }
+    }
+
+    /// The primary font, when it is the list's first family's and that family takes every one of
+    /// `units` (code units of the BMP) by its `unicode-range`: text the font has then needs no
+    /// font mapping.
+    pub(crate) fn simple_primary(&self, list: FontListId, units: &[u16]) -> Option<FontId> {
+        let state = self.state.read().unwrap();
+        let l = &state.lists[list.0 as usize];
+        (l.simple
+            && (l.simple_range.is_empty()
+                || units.iter().all(|&u| range_has(&l.simple_range, u as u32))))
+        .then_some(l.primary)
     }
 
     /// The list's first available font (the one CSS takes line metrics from).
@@ -813,7 +1006,59 @@ impl TextEngine {
         self.state.read().unwrap().lists[list.0 as usize].primary
     }
 
-    /// A face's metrics at `size` CSS px.
+    /// The size a face is used at for a font size of `size` CSS px: scaled by its `@font-face`
+    /// face's `size-adjust` (CSS Fonts 5 §4.10). Shaped runs are at this size; [`TextEngine::metrics`]
+    /// and [`TextEngine::char_advance`] take it.
+    pub fn used_size(&self, font: FontId, size: f32) -> f32 {
+        let state = self.state.read().unwrap();
+        state
+            .faces
+            .get(font.0 as usize)
+            .map_or(size, |f| size * f.adjust.size_adjust)
+    }
+
+    /// The size the list's `font` is used at for its font size `size`: scaled by an `@font-face`
+    /// face's `size-adjust` or, where the list's request has a `font-size-adjust` basis (which
+    /// `size` already applies for the first available font), by that face's own ratio of the
+    /// basis metric to the font size against the first available font's (CSS Fonts 5 §2.5).
+    fn run_size(&self, list: FontListId, font: FontId, size: f32) -> f32 {
+        let (basis, primary, web) = {
+            let state = self.state.read().unwrap();
+            let l = &state.lists[list.0 as usize];
+            let web = state.faces.get(font.0 as usize).is_some_and(|f| f.web);
+            (l.variation.request.size_adjust_basis, l.primary, web)
+        };
+        match basis {
+            Some(basis) if web && font != primary => {
+                let (a, b) = (self.aspect(primary, basis), self.aspect(font, basis));
+                if a > 0.0 && b > 0.0 {
+                    size * a / b
+                } else {
+                    size
+                }
+            }
+            _ => self.used_size(font, size),
+        }
+    }
+
+    /// A face's ratio of a `font-size-adjust` metric to the font size, with the fallbacks
+    /// `from-font` takes where the face lacks it.
+    fn aspect(&self, font: FontId, basis: SizeAdjustBasis) -> f32 {
+        let m = self.metrics(font, 1.0);
+        let positive = |v: f32| (v > 0.0).then_some(v);
+        match basis {
+            SizeAdjustBasis::ExHeight => positive(m.x_height).unwrap_or(0.5),
+            SizeAdjustBasis::CapHeight => positive(m.cap_height).unwrap_or(m.ascent),
+            SizeAdjustBasis::ChWidth => positive(self.char_advance(font, 1.0, '0')).unwrap_or(0.5),
+            SizeAdjustBasis::IcWidth => {
+                positive(self.char_advance(font, 1.0, '\u{6C34}')).unwrap_or(1.0)
+            }
+            SizeAdjustBasis::IcHeight => 1.0,
+        }
+    }
+
+    /// A face's metrics at `size` CSS px (the size it is used at, [`TextEngine::used_size`]), with
+    /// its `@font-face` face's metric overrides applied (CSS Fonts 5 §4.9).
     pub fn metrics(&self, font: FontId, size: f32) -> FontMetrics {
         let state = self.state.read().unwrap();
         let Some(face) = state.faces.get(font.0 as usize) else {
@@ -821,7 +1066,7 @@ impl TextEngine {
         };
         let m = &face.metrics;
         let s = size / m.designUnitsPerEm.max(1) as f32;
-        FontMetrics {
+        let metrics = FontMetrics {
             ascent: m.ascent as f32 * s,
             descent: m.descent as f32 * s,
             line_gap: m.lineGap as f32 * s,
@@ -832,7 +1077,8 @@ impl TextEngine {
             strikeout_offset: -(m.strikethroughPosition as f32) * s,
             strikeout_thickness: m.strikethroughThickness as f32 * s,
             units_per_em: m.designUnitsPerEm,
-        }
+        };
+        face.adjust.apply(metrics, size)
     }
 
     /// The advance of a face's space glyph at `size` CSS px (0 when it has none).
@@ -936,16 +1182,24 @@ impl TextEngine {
     fn intern(&self, font: &IDWriteFont) -> Result<FontId> {
         // SAFETY: an owned interface.
         let face = unsafe { font.CreateFontFace()? };
-        self.intern_face(font, face, true)
+        self.intern_face(font, face, true, FaceMetricsOverride::default(), false)
     }
 
-    /// The id for `face`, registering it the first time: `font`'s own face (`own`), or one made
-    /// from it at other axis values.
-    fn intern_face(&self, font: &IDWriteFont, face: IDWriteFontFace, own: bool) -> Result<FontId> {
+    /// The id for `face` used with `adjust`, registering it the first time: `font`'s own face
+    /// (`own`), or one made from it at other axis values or for an `@font-face` face.
+    fn intern_face(
+        &self,
+        font: &IDWriteFont,
+        face: IDWriteFontFace,
+        own: bool,
+        adjust: FaceMetricsOverride,
+        web: bool,
+    ) -> Result<FontId> {
         // SAFETY: owned interfaces; GetFiles is called first for the count, then with a buffer of
         // exactly that many slots; the reference key pointer is valid while `file` lives, and is copied.
         unsafe {
             let pointer = face.as_raw() as usize;
+            let pointer = (pointer, adjust.bits());
             if let Some(id) = self.state.read().unwrap().by_pointer.get(&pointer) {
                 return Ok(*id);
             }
@@ -981,6 +1235,8 @@ impl TextEngine {
                 face.GetIndex(),
                 face.GetSimulations().0,
                 axes,
+                adjust.bits(),
+                web,
             );
             let mut state = self.state.write().unwrap();
             if let Some(id) = state.by_pointer.get(&pointer).copied() {
@@ -1018,6 +1274,8 @@ impl TextEngine {
                 metrics,
                 color,
                 family,
+                adjust,
+                web,
             });
             state.by_pointer.insert(pointer, id);
             state.by_identity.insert(identity, id);
@@ -1164,6 +1422,7 @@ impl TextEngine {
             let rtl = level % 2 == 1;
             let g0 = out.glyphs.len();
             run_map.clear();
+            let size = self.run_size(list, font, options.size);
             let shape = RunShape {
                 units: &wide[start..end],
                 font,
@@ -1172,7 +1431,7 @@ impl TextEngine {
                 rtl,
                 locale: &analysis.locale,
                 features: &feature_list,
-                size: options.size,
+                size,
                 upright,
             };
             let by_words = match cache.as_deref_mut() {
@@ -1224,7 +1483,7 @@ impl TextEngine {
             let advance = out.advances[g0..].iter().sum();
             out.runs.push(ShapedRun {
                 font,
-                size: options.size,
+                size,
                 text: (byte_of[start], byte_of[end]),
                 glyphs: (g0 as u32, out.glyphs.len() as u32),
                 clusters: (c0 as u32, out.clusters.len() as u32),
@@ -1251,7 +1510,7 @@ impl TextEngine {
         // Per code unit: the font, the script run, the bidi level.
         let n = analysis.text.len();
         let mut font_of = vec![FontId(0); n];
-        self.map_fonts(source, list, &mut font_of)?;
+        self.map_fonts(source, &analysis.text, list, &mut font_of)?;
         let base_level = if options.direction == Direction::Rtl {
             1
         } else {
@@ -1445,22 +1704,32 @@ impl TextEngine {
     fn map_fonts(
         &self,
         source: &IDWriteTextAnalysisSource,
+        text: &[u16],
         list: FontListId,
         font_of: &mut [FontId],
     ) -> Result<()> {
         let (families, weight, style, stretch, primary, css_faces) = {
             let state = self.state.read().unwrap();
             let l = &state.lists[list.0 as usize];
-            let families: Vec<(IDWriteFontCollection, Vec<u16>, bool)> = l
+            let families: Vec<MapFamily> = l
                 .families
                 .iter()
-                .map(|f| (f.collection.clone(), f.name.clone(), f.web.is_some()))
+                .map(|f| MapFamily {
+                    collection: f.collection.clone(),
+                    name: f.name.clone(),
+                    web: f.web.is_some(),
+                    range: f
+                        .web
+                        .map(|w| state.web[w].unicode_range.clone())
+                        .unwrap_or_default(),
+                })
                 .collect();
             let css_faces = Self::needs_css_face(false, &l.variation.request());
             (families, l.weight, l.style, l.stretch, l.primary, css_faces)
         };
         let ctx = MapContext {
             source,
+            text,
             list,
             css_faces,
             families: &families,
@@ -1493,9 +1762,9 @@ impl TextEngine {
                     ctx.source,
                     pos,
                     end - pos,
-                    base.map(|b| &b.0),
+                    base.map(|b| &b.collection),
                     match base {
-                        Some(b) => PCWSTR(b.1.as_ptr()),
+                        Some(b) => PCWSTR(b.name.as_ptr()),
                         None => PCWSTR::null(),
                     },
                     ctx.weight,
@@ -1510,12 +1779,37 @@ impl TextEngine {
             let piece = pos..pos + mapped_len;
             match (&mapped, base) {
                 // The list's family itself covers these characters.
-                (Some(font), Some(b)) if is_family(font, &b.1) => {
+                (Some(font), Some(b)) if is_family(font, &b.name) => {
                     let mut id = self.intern(font)?;
-                    if ctx.css_faces || b.2 {
+                    if ctx.css_faces || b.web {
                         id = self.used_face(ctx.list, level, font, id)?;
                     }
-                    font_of[piece.start as usize..piece.end as usize].fill(id);
+                    if b.range.is_empty() {
+                        font_of[piece.start as usize..piece.end as usize].fill(id);
+                    } else {
+                        // CSS Fonts 4 §4.5: a face is used for the characters of its
+                        // `unicode-range` only; the list's next family is tried for the others.
+                        let mut i = piece.start as usize;
+                        while i < piece.end as usize {
+                            let (c, n) = code_point_at(ctx.text, i);
+                            let inside = range_has(&b.range, c);
+                            let mut j = i + n;
+                            while j < piece.end as usize {
+                                let (c, n) = code_point_at(ctx.text, j);
+                                if range_has(&b.range, c) != inside {
+                                    break;
+                                }
+                                j += n;
+                            }
+                            let j = j.min(piece.end as usize);
+                            if inside {
+                                font_of[i..j].fill(id);
+                            } else {
+                                self.map_range(ctx, i as u32, j as u32, level + 1, font_of)?;
+                            }
+                            i = j;
+                        }
+                    }
                 }
                 // Another family of the list may: CSS tries them in order before system fallback.
                 (_, Some(_)) => self.map_range(ctx, piece.start, piece.end, level + 1, font_of)?,
@@ -1631,15 +1925,27 @@ pub(crate) struct GlyphScratch {
 
 struct MapContext<'a> {
     source: &'a IDWriteTextAnalysisSource,
+    /// The text, UTF-16.
+    text: &'a [u16],
     list: FontListId,
     /// Whether installed fonts' faces may differ from DirectWrite's match (`font-synthesis`).
     css_faces: bool,
-    /// Each family's collection, name, and whether it is a web font.
-    families: &'a [(IDWriteFontCollection, Vec<u16>, bool)],
+    families: &'a [MapFamily],
     weight: DWRITE_FONT_WEIGHT,
     style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
     primary: FontId,
+}
+
+/// A family of a list as font mapping sees it.
+struct MapFamily {
+    collection: IDWriteFontCollection,
+    /// NUL-terminated.
+    name: Vec<u16>,
+    /// Whether it is a web font.
+    web: bool,
+    /// A web font's `unicode-range` (empty: every character).
+    range: Box<[(u32, u32)]>,
 }
 
 /// The family looked for when a named family is not installed: the names a page uses for the
@@ -2051,6 +2357,8 @@ mod tests {
                 ..Default::default()
             },
             &[],
+            Default::default(),
+            &[],
         );
         let clamped = query(800, Some(16.0), &[]);
         assert_eq!(value(clamped, b"wght"), Some(500.0));
@@ -2062,6 +2370,209 @@ mod tests {
         // Text shaped in the list uses the same face as its primary font.
         let shaped = shape(&e, "Handgloves", medium, 16.0);
         assert!(shaped.runs.iter().all(|r| r.font == e.primary_font(medium)));
+    }
+
+    /// CSS Fonts 4 §4.3.2: `src: local()` names one installed face by its full or PostScript
+    /// name, ASCII case-insensitively, not a family.
+    #[test]
+    fn local_faces_are_one_face_found_by_full_or_postscript_name() {
+        let e = engine();
+        if e.find_family("Arial").unwrap().is_none() {
+            return;
+        }
+        let face = |name: &str| e.add_local_face(name).unwrap();
+        let width = |l: FontListId| e.measure("Handgloves", l, 20.0).unwrap();
+        let sims = |l: FontListId| e.font_source(e.primary_font(l)).unwrap().simulations;
+        let arial_bold = width(list(&e, &["Arial"], 700));
+        // By full name and by PostScript name, ASCII case-insensitively: the bold face, whatever
+        // weight is asked for.
+        for name in ["Arial Bold", "Arial-BoldMT", "arial bold", "ARIAL-BOLDMT"] {
+            let l = list(&e, &[face(name).as_str()], 400);
+            assert_eq!(width(l), arial_bold, "{name}");
+            assert_eq!(sims(l), 0, "{name}");
+        }
+        // The regular face alone: bold is made from it (CSS Fonts 4 §7.1), not Arial Bold.
+        let regular = face("Arial");
+        assert_eq!(
+            sims(list(&e, &[regular.as_str()], 700)),
+            DWRITE_FONT_SIMULATIONS_BOLD.0 as u32
+        );
+        assert_eq!(
+            width(list(&e, &[regular.as_str()], 400)),
+            width(list(&e, &["Arial"], 400))
+        );
+        assert!(e.add_local_face("Arial No Such Face").is_none());
+        // A standard font family names the family it maps to; a generic family nothing.
+        assert_eq!(
+            width(list(&e, &[face("ui-monospace").as_str()], 400)),
+            width(list(&e, &["Consolas"], 400))
+        );
+        assert!(e.add_local_face("monospace").is_none());
+    }
+
+    /// CSS Fonts 5 §4.9-4.10: `size-adjust` scales a face's glyphs and metrics, the metric
+    /// overrides replace its ascent, descent and line gap; an installed font used plainly in the
+    /// same document keeps its own.
+    #[test]
+    fn size_adjust_and_metric_overrides_apply_to_their_face_only() {
+        let e = engine();
+        let ahem = include_bytes!("../../snowlark-layout/tests/fixtures/Ahem.ttf");
+        let adjust = FaceMetricsOverride {
+            size_adjust: 1.5,
+            ascent: Some(1.0),
+            descent: Some(0.5),
+            line_gap: Some(0.25),
+        };
+        let plain = e.add_font_data(ahem).unwrap();
+        let adjusted = e.add_font_data(ahem).unwrap();
+        e.set_web_face_descriptors(&adjusted, FaceRanges::default(), &[], adjust, &[]);
+        let (lp, la) = (
+            list(&e, &[plain.as_str()], 400),
+            list(&e, &[adjusted.as_str()], 400),
+        );
+        assert_eq!(e.measure("XX", lp, 20.0).unwrap(), 40.0);
+        assert_eq!(e.measure("XX", la, 20.0).unwrap(), 60.0);
+        let (fp, fa) = (e.primary_font(lp), e.primary_font(la));
+        assert_eq!(e.used_size(fp, 20.0), 20.0);
+        assert_eq!(e.used_size(fa, 20.0), 30.0);
+        let m = e.metrics(fa, 30.0);
+        assert_eq!((m.ascent, m.descent, m.line_gap), (30.0, 15.0, 7.5));
+        let m = e.metrics(fp, 20.0);
+        assert_eq!((m.ascent, m.descent), (16.0, 4.0));
+        let mut shaped = ShapedText::default();
+        e.shape(
+            "X",
+            la,
+            &ShapeOptions {
+                size: 20.0,
+                ..Default::default()
+            },
+            &mut shaped,
+        )
+        .unwrap();
+        assert_eq!(shaped.runs[0].size, 30.0);
+
+        // One installed face, adjusted through `local()` and plain beside it in one list.
+        if e.find_family("Arial").unwrap().is_none() {
+            return;
+        }
+        let arial = |l: FontListId| e.measure("Handgloves", l, 20.0).unwrap();
+        let before = arial(list(&e, &["Arial"], 400));
+        let local = e.add_local_face("Arial").unwrap();
+        e.set_web_face_descriptors(
+            &local,
+            FaceRanges::default(),
+            &[],
+            FaceMetricsOverride {
+                size_adjust: 2.0,
+                ..Default::default()
+            },
+            &[],
+        );
+        let both = list(&e, &[local.as_str(), "Arial"], 400);
+        assert!((arial(both) - 2.0 * before).abs() < 0.01);
+        assert_eq!(arial(list(&e, &["Arial"], 400)), before);
+        assert_ne!(
+            e.primary_font(both),
+            e.primary_font(list(&e, &["Arial"], 400))
+        );
+    }
+
+    /// CSS Fonts 4 §4.5 and §5: a face is used for the characters of its `unicode-range` only, the
+    /// next family for the others, and the first available font is the first family whose range
+    /// has the space character; with or without the word cache.
+    #[test]
+    fn unicode_range_limits_a_face_to_its_characters() {
+        let e = engine();
+        if e.find_family("Arial").unwrap().is_none() {
+            return;
+        }
+        let ahem = include_bytes!("../../snowlark-layout/tests/fixtures/Ahem.ttf");
+        let upper = e.add_font_data(ahem).unwrap();
+        e.set_web_face_descriptors(
+            &upper,
+            FaceRanges::default(),
+            &[],
+            Default::default(),
+            &[(0x41, 0x5A)],
+        );
+        let both = list(&e, &[upper.as_str(), "Arial"], 400);
+        let arial = list(&e, &["Arial"], 400);
+        let w = |text: &str, l: FontListId, cached: bool| {
+            let mut out = ShapedText::default();
+            let mut cache = crate::text_cache::WordCache::new();
+            let options = ShapeOptions {
+                size: 20.0,
+                ..Default::default()
+            };
+            e.shape_cached(text, l, &options, cached.then_some(&mut cache), &mut out)
+                .unwrap();
+            out.width()
+        };
+        for cached in [false, true] {
+            assert_eq!(w("ABC", both, cached), 60.0, "cached: {cached}");
+            assert_eq!(w("abc", both, cached), w("abc", arial, cached), "{cached}");
+            assert_eq!(
+                w("aBc", both, cached),
+                w("a", arial, cached) + 20.0 + w("c", arial, cached),
+                "cached: {cached}"
+            );
+        }
+        // (the space is not in the range: Arial's face is the first available font)
+        assert_eq!(e.primary_font(both), e.primary_font(arial));
+    }
+
+    /// CSS Fonts 5 §2.5: with a `font-size-adjust` basis, `size-adjust` has no effect, and each
+    /// `@font-face` face other than the first available font is used at the size that gives it
+    /// that font's ratio of the metric to the font size.
+    #[test]
+    fn font_size_adjust_sizes_each_web_face_by_its_own_metric() {
+        let e = engine();
+        if e.find_family("Arial").unwrap().is_none() {
+            return;
+        }
+        let ahem = include_bytes!("../../snowlark-layout/tests/fixtures/Ahem.ttf");
+        let upper = e.add_font_data(ahem).unwrap();
+        e.set_web_face_descriptors(
+            &upper,
+            FaceRanges::default(),
+            &[],
+            FaceMetricsOverride {
+                size_adjust: 1.5,
+                ..Default::default()
+            },
+            &[(0x20, 0x20), (0x41, 0x5A)],
+        );
+        let arial = e.add_local_face("Arial").unwrap();
+        let shaped = |text: &str, basis: Option<SizeAdjustBasis>| {
+            let l = e
+                .font_list(&FontQuery {
+                    families: &[upper.as_str(), arial.as_str()],
+                    weight: 400,
+                    style: FontStyle::Normal,
+                    stretch: FontStretch::NORMAL,
+                    variation: FontVariationRequest {
+                        size_adjust_basis: basis,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            let mut out = ShapedText::default();
+            let options = ShapeOptions {
+                size: 20.0,
+                ..Default::default()
+            };
+            e.shape(text, l, &options, &mut out).unwrap();
+            out
+        };
+        let basis = Some(SizeAdjustBasis::ExHeight);
+        assert_eq!(shaped("A", None).runs[0].size, 30.0);
+        assert_eq!(shaped("A", basis).runs[0].size, 20.0);
+        assert_eq!(shaped("a", None).runs[0].size, 20.0);
+        let run = shaped("a", basis).runs[0];
+        let x = e.metrics(run.font, 1.0).x_height;
+        // (Ahem's x-height is 0.8em)
+        assert!((run.size - 20.0 * 0.8 / x).abs() < 0.01, "{} {x}", run.size);
     }
 
     /// CSS Fonts 4 §7.1: a web font face is made bold or slanted when its descriptors (or, where
@@ -2112,6 +2623,8 @@ mod tests {
                 slope: Some((14.0, 14.0)),
                 width: None,
             },
+            &[],
+            Default::default(),
             &[],
         );
         assert_eq!(sims(700, FontStyle::Italic, true), 0);
@@ -2168,7 +2681,7 @@ mod tests {
             .flat_map(|f| std::iter::once(&f.face).chain(&f.aliases))
             .map(|f| f.as_raw() as usize)
             .collect();
-        for pointer in state.by_pointer.keys() {
+        for (pointer, _) in state.by_pointer.keys() {
             assert!(held.contains(pointer), "{pointer:#x} is not held");
         }
     }

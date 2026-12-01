@@ -540,15 +540,17 @@ fn oblique_rank(lo: f32, hi: f32, a: f32) -> (u8, u32) {
     }
 }
 
-/// CSS Fonts 4 §5.2 step 4, `font-style`. `italic` takes italic faces, then the oblique ones as for an
-/// 11deg request. `normal` takes oblique angles from 0 up, then italic faces, then negative angles.
+/// CSS Fonts 4 §5.2 step 4, `font-style`. `italic` takes italic faces, then the oblique ones as for a
+/// 14deg request. `normal` takes oblique angles from 0 up, then italic faces, then negative angles.
 /// An oblique request never falls back to an italic face before every oblique and normal one (the
 /// CSS Working Group's resolution on issue 9389); `oblique 0deg` is `normal`.
 fn style_rank(slope: FaceSlope, want: WantStyle) -> (u8, u32) {
     match (want, slope) {
         (WantStyle::Italic, FaceSlope::Italic) => (0, 0),
         (WantStyle::Italic, FaceSlope::Oblique(lo, hi)) => {
-            let (g, d) = oblique_rank(lo, hi, 11.0);
+            // (as `oblique 14deg`, the angle `italic` stands for, §2.4: a face whose range
+            // takes 14deg matches before one that only reaches 11deg)
+            let (g, d) = oblique_rank(lo, hi, 14.0);
             (g + 1, d)
         }
         (WantStyle::Normal, FaceSlope::Italic) => (3, 0),
@@ -810,5 +812,17 @@ mod tests {
         assert_eq!(best(want(400, WantStyle::Italic, 125.0)), 0);
         assert_eq!(best(want(350, WantStyle::Normal, 125.0)), 0);
         assert_eq!(best(want(350, WantStyle::Italic, 100.0)), 1);
+    }
+
+    /// With no italic face, `italic` takes the oblique faces as `oblique 14deg` does: two whose
+    /// ranges both reach 14deg are equal in style, and the weight decides between them.
+    #[test]
+    fn italic_takes_oblique_faces_as_14deg() {
+        let faces = [
+            face("400", "oblique 14deg 30deg", ""),
+            face("700", "oblique 5deg 14deg", ""),
+        ];
+        let rank = |i: usize| face_rank(&faces[i], &want(400, WantStyle::Italic, 100.0));
+        assert!(rank(0) < rank(1));
     }
 }

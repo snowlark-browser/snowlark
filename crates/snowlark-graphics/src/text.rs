@@ -84,6 +84,20 @@ pub struct FontVariationRequest<'a> {
     pub synthesize_weight: bool,
     /// `font-synthesis-style: auto`: a face that is not italic or oblique may be slanted.
     pub synthesize_style: bool,
+    /// The metric `font-size-adjust` sets (`None` for `none`), CSS Fonts 5 §2.5: each web
+    /// font face is then used at the size that gives it the first available font's ratio of that
+    /// metric to the font size, and `size-adjust` has no effect.
+    pub size_adjust_basis: Option<SizeAdjustBasis>,
+}
+
+/// The font metric `font-size-adjust` compares (CSS Fonts 5 §2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SizeAdjustBasis {
+    ExHeight,
+    CapHeight,
+    ChWidth,
+    IcWidth,
+    IcHeight,
 }
 
 impl Default for FontVariationRequest<'_> {
@@ -96,6 +110,7 @@ impl Default for FontVariationRequest<'_> {
             settings: &[],
             synthesize_weight: true,
             synthesize_style: true,
+            size_adjust_basis: None,
         }
     }
 }
@@ -109,6 +124,7 @@ impl FontVariationRequest<'_> {
             && self.optical_size.map(f32::to_bits) == other.optical_size.map(f32::to_bits)
             && self.synthesize_weight == other.synthesize_weight
             && self.synthesize_style == other.synthesize_style
+            && self.size_adjust_basis == other.size_adjust_basis
             && self.settings.len() == other.settings.len()
             && self
                 .settings
@@ -127,6 +143,7 @@ impl FontVariationRequest<'_> {
                 | (self.synthesize_style as u8) << 2,
         );
         h.write_u32(self.optical_size.map_or(u32::MAX, f32::to_bits));
+        h.write_u8(self.size_adjust_basis.map_or(0, |b| b as u8 + 1));
         for s in self.settings {
             h.write(&s.tag);
             h.write_u32(s.value.to_bits());
@@ -144,6 +161,61 @@ pub struct FaceRanges {
     pub slope: Option<(f32, f32)>,
     /// Percent.
     pub width: Option<(f32, f32)>,
+}
+
+/// A web font face's `size-adjust` and metric override descriptors (CSS Fonts 5 §4.9-4.10): the
+/// factor its glyph outlines, advances and metrics are scaled by, and the ascent, descent and line
+/// gap that replace its own, as fractions of the size the face is used at (which `size_adjust` has
+/// already scaled), `None` where the descriptor is `normal`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceMetricsOverride {
+    pub size_adjust: f32,
+    pub ascent: Option<f32>,
+    pub descent: Option<f32>,
+    pub line_gap: Option<f32>,
+}
+
+impl Default for FaceMetricsOverride {
+    fn default() -> FaceMetricsOverride {
+        FaceMetricsOverride {
+            size_adjust: 1.0,
+            ascent: None,
+            descent: None,
+            line_gap: None,
+        }
+    }
+}
+
+impl FaceMetricsOverride {
+    /// Whether the face is used as it is.
+    pub fn is_none(&self) -> bool {
+        *self == FaceMetricsOverride::default()
+    }
+
+    /// The values bit for bit (`u32::MAX` for `normal`), to tell faces apart by.
+    pub fn bits(&self) -> [u32; 4] {
+        let opt = |v: Option<f32>| v.map_or(u32::MAX, f32::to_bits);
+        [
+            self.size_adjust.to_bits(),
+            opt(self.ascent),
+            opt(self.descent),
+            opt(self.line_gap),
+        ]
+    }
+
+    /// `metrics` (of the face at the size it is used at, `size`) with the overrides applied.
+    pub fn apply(&self, mut metrics: FontMetrics, size: f32) -> FontMetrics {
+        if let Some(a) = self.ascent {
+            metrics.ascent = a * size;
+        }
+        if let Some(d) = self.descent {
+            metrics.descent = d * size;
+        }
+        if let Some(g) = self.line_gap {
+            metrics.line_gap = g * size;
+        }
+        metrics
+    }
 }
 
 /// One axis of a variable font: its tag and range.

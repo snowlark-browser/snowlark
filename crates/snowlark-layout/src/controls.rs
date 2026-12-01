@@ -117,7 +117,9 @@ fn bold_font(text: &TextEngine, s: &impl Style) -> Option<FontInfo> {
     Some(FontInfo {
         list,
         primary,
-        metrics: crate::inline::line_metrics(text.metrics(primary, s.font_size())),
+        metrics: crate::inline::line_metrics(
+            text.metrics(primary, text.used_size(primary, s.font_size())),
+        ),
         size: s.font_size(),
         vertical: Default::default(),
         alphabetic: 0.0,
