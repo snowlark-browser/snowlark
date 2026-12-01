@@ -957,31 +957,78 @@ fn replaced_properties_and_content() {
 }
 
 /// HTML §15.4.4: an `img` whose image failed and whose `alt` is not empty represents that text,
-/// a non-replaced element showing it; one still loading, with an empty `alt`, or with
-/// dimensions of its own stays replaced.
+/// a non-replaced element showing it, whatever sizes it is given (they apply to that box); one
+/// still loading or with an empty `alt` stays replaced.
 #[test]
 fn a_broken_image_shows_its_alt_text() {
     let mut d = doc(
         "<!DOCTYPE html><img id=a alt=testing><img id=p alt=testing>\
-        <img id=e alt=''><img id=w width=20 alt=testing><img id=c style='height: 5px' alt=x>",
+        <img id=e alt=''><img id=w width=20 alt=testing><img id=c style='height: 5px' alt=x>\
+        <img id=b width=20 height=10 alt=x>",
     );
-    for id in ["a", "e", "w", "c"] {
+    for id in ["a", "e", "w", "c", "b"] {
         let n = d.id(id);
         d.images.insert(n, ImageState::Failed);
     }
     d.images.insert(d.id("p"), ImageState::Pending);
     let src = d.source();
-    assert_eq!(src.alt_text(d.id("a")).as_deref(), Some("testing"));
-    assert!(src.replaced_content(d.id("a")).is_none());
-    for id in ["p", "e", "w", "c"] {
+    for (id, alt) in [("a", "testing"), ("w", "testing"), ("c", "x"), ("b", "x")] {
+        assert_eq!(src.alt_text(d.id(id)).as_deref(), Some(alt), "#{id}");
+        assert!(src.replaced_content(d.id(id)).is_none(), "#{id}");
+    }
+    for id in ["p", "e"] {
         assert_eq!(src.alt_text(d.id(id)), None, "#{id}");
         assert!(src.replaced_content(d.id(id)).is_some(), "#{id}");
     }
 }
 
+/// A broken `img` rendered as its alt text takes no aspect ratio from its dimension attributes
+/// (`auto 1600 / 900`): as a grid item with `height: 100%` it fills its grid area, its height not
+/// derived from its width. An author `aspect-ratio` without `auto` still applies.
+#[test]
+fn a_broken_image_showing_alt_text_has_no_ratio_from_its_attributes() {
+    use snowlark_layout::style::{Style as _, StyleSource as _};
+    let mut d = doc(
+        "<!DOCTYPE html><img id=a width=1600 height=900 alt=x>\
+        <img id=b width=1600 height=900 alt=x style='aspect-ratio: 2'><img id=l width=1600 height=900>",
+    );
+    for id in ["a", "b"] {
+        let n = d.id(id);
+        d.images.insert(n, ImageState::Failed);
+    }
+    let src = d.source();
+    let ratio = |id: &str| src.element_style(d.id(id)).unwrap().aspect_ratio().ratio;
+    assert_eq!(ratio("a"), None);
+    assert_eq!(ratio("b"), Some(2.0));
+    assert_eq!(ratio("l"), Some(1600.0 / 900.0));
+}
+
+/// HTML §15.4.4: in a document in quirks mode, a broken `img` with dimensions of its own (both
+/// sizes, or one and a preferred aspect ratio, from the dimension attributes or CSS) stays a
+/// replaced box of that size; one with a single size and no ratio shows its alt text.
+#[test]
+fn a_broken_image_with_dimensions_in_quirks_mode_stays_replaced() {
+    let mut d = doc(
+        "<img id=b width=20 height=10 alt=x><img id=r style='height: 10px; aspect-ratio: 2' alt=x>\
+        <img id=h style='height: 10px' alt=x><img id=w width=20 alt=x>",
+    );
+    for id in ["b", "r", "h", "w"] {
+        let n = d.id(id);
+        d.images.insert(n, ImageState::Failed);
+    }
+    let src = d.source();
+    for id in ["b", "r"] {
+        assert_eq!(src.alt_text(d.id(id)), None, "#{id}");
+        assert!(src.replaced_content(d.id(id)).is_some(), "#{id}");
+    }
+    for id in ["h", "w"] {
+        assert_eq!(src.alt_text(d.id(id)).as_deref(), Some("x"), "#{id}");
+    }
+}
+
 /// HTML §15.5: an `input` in the Image Button state that does not represent an image shows its
-/// `alt` text as an `img` does (it was an empty box, 0×0, which pointer input could not reach);
-/// one with an empty `alt` or dimensions of its own shows none, nor does another input type.
+/// `alt` text as an `img` does (it was an empty box, 0×0, which pointer input could not reach),
+/// sized or not; one with an empty `alt` shows none, nor does another input type.
 #[test]
 fn an_image_button_without_an_image_shows_its_alt_text() {
     let d = doc(
@@ -992,7 +1039,8 @@ fn an_image_button_without_an_image_shows_its_alt_text() {
     let src = d.source();
     assert_eq!(src.alt_text(d.id("a")).as_deref(), Some("Go"));
     assert_eq!(src.alt_text(d.id("u")).as_deref(), Some("Up"));
-    for id in ["e", "w", "b"] {
+    assert_eq!(src.alt_text(d.id("w")).as_deref(), Some("x"));
+    for id in ["e", "b"] {
         assert_eq!(src.alt_text(d.id(id)), None, "#{id}");
     }
 }

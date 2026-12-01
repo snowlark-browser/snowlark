@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use servo_arc::Arc as ServoArc;
-use snowlark_dom::{local_name, ns, Dom, NodeId};
+use snowlark_dom::{local_name, ns, Dom, NodeId, QuirksMode};
 use snowlark_layout::style::{
     AnonymousBox, Color, Content, FormPart, Image, PseudoElement, ReplacedContent, Style,
     StyleSource,
@@ -568,11 +568,12 @@ impl<'a> DocumentStyles<'a> {
     }
 
     /// HTML §15.4.4: an `img` that represents its `alt` text (its image failed for good, and the
-    /// `alt` attribute is not empty) and has no dimensions of its own (`width` and `height` both
-    /// `auto`, the dimension attributes among them) is a non-replaced element showing that text.
-    /// With dimensions it stays a replaced box of that size, as other engines draw it. HTML §15.5:
-    /// an `input` in the Image Button state that does not represent an image is rendered the same
-    /// way, with its `alt` text.
+    /// `alt` attribute is not empty) is a non-replaced element showing that text, its `width`,
+    /// `height` and `aspect-ratio` applying as to any box of its display type. Only in a document
+    /// in quirks mode does one with dimensions of its own (`width` and `height` both given, or one
+    /// of them and a preferred aspect ratio, the dimension attributes among them) stay a replaced
+    /// box of that size. HTML §15.5: an `input` in the Image Button state that does not represent
+    /// an image is rendered the same way, with its `alt` text.
     fn img_alt_text(&self, el: NodeId) -> Option<String> {
         let img = self.dom.is_html_element_named(el, &local_name!("img"));
         let image_button = !img
@@ -595,7 +596,14 @@ impl<'a> DocumentStyles<'a> {
             .filter(|a| !a.is_empty())?;
         let values = self.data.styles_arc(el)?;
         let position = values.get_position();
-        if !position.width.is_auto() || !position.height.is_auto() {
+        let (width, height) = (!position.width.is_auto(), !position.height.is_auto());
+        let ratio = matches!(
+            position.aspect_ratio.ratio,
+            style::values::generics::position::PreferredRatio::Ratio(_)
+        );
+        let dimensions = (width && height) || (ratio && (width || height));
+        let quirks = self.dom.quirks_mode(self.dom.node_document(el)) == QuirksMode::Quirks;
+        if dimensions && quirks {
             return None;
         }
         Some(alt.to_owned())
@@ -818,6 +826,7 @@ impl StyleSource for DocumentStyles<'_> {
             style.filter_references = refs.clone();
         }
         style.implicit_anchor = self.implicit_anchors.and_then(|m| m.get(&element).copied());
+        style.alt_text = self.img_alt_text(element).is_some();
         // CSS Anchor Positioning 1 §6.1: an absolutely positioned box's position options.
         let p = style.values.get_position();
         if !p.position_try_fallbacks.value.is_none()
@@ -875,6 +884,7 @@ impl StyleSource for DocumentStyles<'_> {
             anchored: None,
             implicit_anchor: None,
             position_try: None,
+            alt_text: false,
         })
     }
 
