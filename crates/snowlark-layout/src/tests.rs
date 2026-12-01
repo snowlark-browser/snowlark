@@ -923,6 +923,46 @@ fn soft_hyphen_in_its_own_inline_box() {
     assert_eq!(width(shy5), 10.0, "{}", f.dump());
 }
 
+/// CSS Text 3 §2.1: a transform that changes the text's length (`ß` uppercased to `SS`, the
+/// three-byte forms of `full-width`) still maps DOM offsets to the glyphs they became.
+#[test]
+fn text_transform_keeps_dom_offsets() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let b = t.doc.block(r0, |s| s.width = SizeValue::px(300.0));
+    let up = t.doc.element(b, "span", |s| {
+        s.display = Display::INLINE;
+        s.text_transform = TextTransform::case(TextCase::Uppercase);
+    });
+    // DOM bytes: a 0..1, ß 1..3, b 3..4
+    let sharp = t.doc.text(up, "a\u{DF}b");
+    let wide = t.doc.element(b, "span", |s| {
+        s.display = Display::INLINE;
+        s.text_transform = TextTransform {
+            full_width: true,
+            ..TextTransform::NONE
+        };
+    });
+    let fw = t.doc.text(wide, "xyz");
+    let f = t.run(400.0, 600.0);
+    let rects = |node, a, b| -> (f32, f32) {
+        let r = t.layout.text_range_rects(node, a, b);
+        (r[0].x, r.iter().map(|r| r.width).sum())
+    };
+    let (a_x, a_w) = rects(sharp, 0, 1);
+    let (ss_x, ss_w) = rects(sharp, 1, 3);
+    let (b_x, b_w) = rects(sharp, 3, 4);
+    assert!(a_w > 0.0, "{}", f.dump());
+    assert_eq!(ss_x, a_x + a_w, "{}", f.dump());
+    assert_eq!(ss_w, 2.0 * a_w, "both S of the ß: {}", f.dump());
+    assert_eq!((b_x, b_w), (ss_x + ss_w, a_w), "{}", f.dump());
+    let (x0, w0) = rects(fw, 0, 1);
+    let (x1, w1) = rects(fw, 1, 2);
+    let (x2, w2) = rects(fw, 2, 3);
+    assert!(w0 > 0.0 && w1 == w0 && w2 == w0, "{}", f.dump());
+    assert_eq!((x1, x2), (x0 + w0, x0 + 2.0 * w0), "{}", f.dump());
+}
+
 /// CSS Text 3 §7.1: the first line is indented; `each-line` also indents each line after a forced
 /// break (not after a soft wrap); `hanging` inverts which lines are indented.
 #[test]

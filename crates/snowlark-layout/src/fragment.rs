@@ -393,10 +393,11 @@ pub struct TextFragment<S: Style> {
     pub decorations: smallvec::SmallVec<[Decoration; 1]>,
     /// The byte range of the clusters in the text box's DOM text (for hit testing and selection).
     pub text_range: Range<u32>,
-    /// Where the shaped item's text starts in the DOM text, and where white space collapsing removed
-    /// characters ([`TextFragment::dom_offset`] maps the shaped text's offsets back).
+    /// Where the shaped item's text starts in the DOM text, and where its offsets stop matching
+    /// the DOM's: white space collapsing removed characters, or `text-transform` changed their
+    /// lengths ([`TextFragment::dom_offset`] maps the shaped text's offsets back).
     pub dom_start: u32,
-    pub collapsed: Option<Arc<[(u32, u32)]>>,
+    pub collapsed: Option<Arc<[(u32, i32)]>>,
     /// How the text's own frame (x along the line from line-left, y down with the baseline at
     /// [`TextFragment::baseline`] and line-over up) maps to the frame this fragment is in: identity
     /// for horizontal text; after layout, a quarter turn for vertical text (CSS Writing Modes 4).
@@ -415,9 +416,10 @@ pub struct TextFragment<S: Style> {
     pub line_end: bool,
 }
 
-/// A processed (shaped) text offset → its byte offset in the DOM text.
-pub(crate) fn dom_offset(dom_start: u32, collapsed: Option<&[(u32, u32)]>, processed: u32) -> u32 {
-    let removed = collapsed.map_or(0, |c| {
+/// A processed (shaped) text offset → its byte offset in the DOM text. `collapsed` holds, from
+/// each processed offset on, how far the DOM offset is from `dom_start` plus the processed one.
+pub(crate) fn dom_offset(dom_start: u32, collapsed: Option<&[(u32, i32)]>, processed: u32) -> u32 {
+    let delta = collapsed.map_or(0, |c| {
         let i = c.partition_point(|&(at, _)| at <= processed);
         if i == 0 {
             0
@@ -425,7 +427,7 @@ pub(crate) fn dom_offset(dom_start: u32, collapsed: Option<&[(u32, u32)]>, proce
             c[i - 1].1
         }
     });
-    dom_start + processed + removed
+    (dom_start as i64 + processed as i64 + delta as i64).max(0) as u32
 }
 
 impl<S: Style> TextFragment<S> {
@@ -443,17 +445,21 @@ impl<S: Style> TextFragment<S> {
     }
 
     /// The shaped text offset (a cluster boundary of this fragment) nearest at or before a DOM text
-    /// byte offset, clamped to the fragment's clusters.
+    /// byte offset, clamped to the fragment's clusters. Where several boundaries map to one DOM
+    /// offset (`text-transform` made one character several, `ß` uppercased), the first of them:
+    /// the DOM offset is before all of them.
     pub fn processed_offset(&self, dom: u32) -> u32 {
         let clusters =
             &self.shaped.clusters[self.clusters.start as usize..self.clusters.end as usize];
         let mut best = clusters.first().map_or(0, |c| c.text.0);
+        let mut best_dom = self.dom_offset(best);
         for c in clusters {
-            if self.dom_offset(c.text.0) <= dom {
-                best = c.text.0;
-            }
-            if self.dom_offset(c.text.1) <= dom {
-                best = c.text.1;
+            for at in [c.text.0, c.text.1] {
+                let d = self.dom_offset(at);
+                if d <= dom && !(d == best_dom && at > best) {
+                    best = at;
+                    best_dom = d;
+                }
             }
         }
         best

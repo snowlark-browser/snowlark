@@ -138,6 +138,29 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(compare.norm("12.0001px"), "12px")
         self.assertEqual(compare.norm("auto", "min-width"), "0px")
 
+    def test_text_align_compares_the_used_alignment(self):
+        # `li { text-align: match-parent }` computes to `left` in one engine; the other keeps `start`.
+        def page(align, direction):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 100))
+            s.add(html, "li", (0, 0, 800, 20))
+            snap = s.snap()
+            snap["props"] = PROPS + ["text-align", "direction"]
+            for n in snap["nodes"]:
+                n["s"] = n["s"] + [align, direction]
+            return snap
+
+        def differs(a, b):
+            return [r[0] for r in compare.Diff(a, b).styles(1, 1) if r[3]]
+
+        self.assertEqual(differs(page("start", "ltr"), page("left", "ltr")), [])
+        self.assertEqual(differs(page("start", "rtl"), page("right", "rtl")), [])
+        self.assertEqual(differs(page("end", "ltr"), page("right", "ltr")), [])
+        self.assertEqual(differs(page("start", "rtl"), page("left", "rtl")), ["text-align", "parent:text-align"])
+        self.assertEqual(differs(page("center", "ltr"), page("left", "ltr")), ["text-align", "parent:text-align"])
+        # A snapshot from before `direction` was recorded reads as ltr.
+        self.assertEqual(compare.used_text_align("start", ""), "left")
+
 
 def have_engines():
     return os.path.exists(CHROME) and os.path.exists(capture.default_snowlark())

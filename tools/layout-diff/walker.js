@@ -24,7 +24,7 @@
     'border-top-width', 'border-right-width', 'border-bottom-width', 'border-left-width',
     'top', 'right', 'bottom', 'left',
     'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
-    'white-space', 'text-align', 'vertical-align',
+    'white-space', 'text-align', 'direction', 'vertical-align',
     'aspect-ratio', 'object-fit', 'object-position',
     'overflow-x', 'overflow-y',
     'flex-direction', 'flex-wrap', 'flex-grow', 'flex-shrink', 'flex-basis',

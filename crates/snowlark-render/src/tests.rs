@@ -555,7 +555,7 @@ fn text_properties() {
     assert_eq!(a.word_break(), WordBreak::BreakAll);
     assert_eq!(a.overflow_wrap(), OverflowWrap::Anywhere);
     assert_eq!(a.text_overflow(), TextOverflow::Ellipsis);
-    assert_eq!(a.text_transform(), TextTransform::Uppercase);
+    assert_eq!(a.text_transform(), TextTransform::case(TextCase::Uppercase));
     assert_eq!(a.letter_spacing(), 8.0);
     assert_eq!(a.word_spacing(), 3.0);
     assert_eq!(a.tab_size(), TabSize::Spaces(4.0));

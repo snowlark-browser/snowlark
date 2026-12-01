@@ -115,7 +115,9 @@ Each item shows these sections:
 - **Box**: both boxes, the delta (x, y, w, h) and the relative position delta.
 - **Explanations tried**: what was ruled out for each aspect.
 - **Properties involved**: computed values that differ. Resolved geometry (width, height, top and so
-  on) is left out, because it only mirrors the boxes.
+  on) is left out, because it only mirrors the boxes. `text-align` is compared by the alignment it gives
+  under the element's `direction` (`start` is `left` in ltr): the HTML sheet's `li { text-align:
+  match-parent }` computes to `left` where an engine without `match-parent` keeps `start`.
 - **Deciding properties**: the properties that decide this kind of difference, where they have
   non-initial values, including the parent's display, flex and grid values.
 - All computed values, with the differing ones highlighted.

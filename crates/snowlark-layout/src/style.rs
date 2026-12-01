@@ -1150,13 +1150,47 @@ pub enum TextOverflow {
     Ellipsis,
 }
 
+/// The case part of `text-transform` (CSS Text 3 §2.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextTransform {
+pub enum TextCase {
     #[default]
     None,
     Uppercase,
     Lowercase,
     Capitalize,
+}
+
+/// `text-transform`: `none | math-auto | [capitalize | uppercase | lowercase] || full-width ||
+/// full-size-kana` (CSS Text 3 §2.1, CSS Text 4 §2.1 for `math-auto`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextTransform {
+    pub case: TextCase,
+    pub full_width: bool,
+    pub full_size_kana: bool,
+    pub math_auto: bool,
+}
+
+impl TextTransform {
+    pub const NONE: TextTransform = TextTransform {
+        case: TextCase::None,
+        full_width: false,
+        full_size_kana: false,
+        math_auto: false,
+    };
+
+    /// Only a case transform.
+    pub const fn case(case: TextCase) -> TextTransform {
+        TextTransform {
+            case,
+            full_width: false,
+            full_size_kana: false,
+            math_auto: false,
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        *self == TextTransform::NONE
+    }
 }
 
 /// `text-decoration-line` as bits.
@@ -2682,7 +2716,7 @@ pub trait Style: Clone {
         (self.text_overflow() == TextOverflow::Ellipsis).then(|| "\u{2026}".to_string())
     }
     fn text_transform(&self) -> TextTransform {
-        TextTransform::None
+        TextTransform::NONE
     }
     /// Computed `letter-spacing` in px (`normal` is 0).
     fn letter_spacing(&self) -> f32 {

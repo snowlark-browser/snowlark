@@ -10,6 +10,11 @@ description = "Snowlark layout: box tree, block/inline/table/positioned layout, 
 unicode-bidi = "0.3"
 # Unicode general categories, for the punctuation a `::first-letter` takes (CSS Pseudo 4 §3.2).
 icu_properties = "2"
+# `text-transform` (CSS Text 3 §2.1): Unicode full case mapping with its language tailorings
+# (SpecialCasing.txt), titlecasing, and the word boundaries `capitalize` starts words at (UAX #29).
+icu_casemap = "2"
+icu_locale_core = "2"
+icu_segmenter = "2"
 snowlark-dom = { path = "../snowlark-dom" }
 snowlark-paint = { path = "../snowlark-paint" }
 kurbo = "0.13"

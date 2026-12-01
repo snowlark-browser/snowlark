@@ -2934,14 +2934,20 @@ impl ls::Style for RenderStyle {
     fn text_transform(&self) -> ls::TextTransform {
         use style::values::computed::TextTransform as T;
         let t = self.values.get_inherited_text().text_transform;
-        if t.contains(T::UPPERCASE) {
-            ls::TextTransform::Uppercase
+        let case = if t.contains(T::UPPERCASE) {
+            ls::TextCase::Uppercase
         } else if t.contains(T::LOWERCASE) {
-            ls::TextTransform::Lowercase
+            ls::TextCase::Lowercase
         } else if t.contains(T::CAPITALIZE) {
-            ls::TextTransform::Capitalize
+            ls::TextCase::Capitalize
         } else {
-            ls::TextTransform::None
+            ls::TextCase::None
+        };
+        ls::TextTransform {
+            case,
+            full_width: t.contains(T::FULL_WIDTH),
+            full_size_kana: t.contains(T::FULL_SIZE_KANA),
+            math_auto: t.contains(T::MATH_AUTO),
         }
     }
 

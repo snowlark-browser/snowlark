@@ -53,6 +53,7 @@ mod table;
 mod table_heights;
 mod table_widths;
 pub mod testing;
+pub mod text_transform;
 
 use std::collections::HashMap;
 use std::sync::Arc;

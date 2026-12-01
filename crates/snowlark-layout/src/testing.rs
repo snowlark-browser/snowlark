@@ -271,7 +271,7 @@ impl Default for TestStyle {
             locale: "en-us",
             overflow_wrap: OverflowWrap::Normal,
             text_overflow: TextOverflow::Clip,
-            text_transform: TextTransform::None,
+            text_transform: TextTransform::NONE,
             letter_spacing: 0.0,
             word_spacing: 0.0,
             tab_size: TabSize::Spaces(8.0),
@@ -994,7 +994,7 @@ impl StyleSource for TestStyles {
                 let mut m = TestStyle::inherit(style);
                 m.white_space_collapse = WhiteSpaceCollapse::Preserve;
                 m.text_wrap_mode = TextWrapMode::Nowrap;
-                m.text_transform = TextTransform::None;
+                m.text_transform = TextTransform::NONE;
                 return Some(Arc::new(m));
             }
         }

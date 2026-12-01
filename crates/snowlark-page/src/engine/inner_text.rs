@@ -8,7 +8,7 @@
 
 use snowlark_dom::{local_name, Dom, NodeData, NodeId};
 use snowlark_layout::style::{
-    Display, DisplayInternal, DisplayOutside, Style, TextTransform, Visibility, WhiteSpaceCollapse,
+    Display, DisplayInternal, DisplayOutside, Style, TextCase, Visibility, WhiteSpaceCollapse,
 };
 use snowlark_render::{RenderStyle, Renderer};
 
@@ -132,26 +132,83 @@ fn process(text: &str, collapse: WhiteSpaceCollapse) -> (String, bool) {
     }
 }
 
-fn transform(text: String, t: TextTransform) -> String {
-    match t {
-        TextTransform::None => text,
-        TextTransform::Uppercase => text.to_uppercase(),
-        TextTransform::Lowercase => text.to_lowercase(),
-        TextTransform::Capitalize => {
-            let mut out = String::with_capacity(text.len());
-            let mut start = true;
-            for c in text.chars() {
-                if start && c.is_alphanumeric() {
-                    out.extend(c.to_uppercase());
-                    start = false;
-                } else {
-                    out.push(c);
-                    if c.is_whitespace() {
-                        start = true;
+/// `text-transform` of the (white space processed) text of text node `node` as layout applies it
+/// (CSS Text 3 §2.1): `capitalize` takes the character before the text in its line as context.
+fn transform(r: &Renderer, dom: &Dom, node: NodeId, text: String, style: &RenderStyle) -> String {
+    transform_after(r, dom, node, text, style, None)
+}
+
+/// [`transform`] of text that starts after `before` in the node (a range's part of it).
+fn transform_after(
+    r: &Renderer,
+    dom: &Dom,
+    node: NodeId,
+    text: String,
+    style: &RenderStyle,
+    before: Option<char>,
+) -> String {
+    let t = style.text_transform();
+    if t.is_none() {
+        return text;
+    }
+    let before = if t.case == TextCase::Capitalize {
+        before.or_else(|| char_before(r, dom, node))
+    } else {
+        None
+    };
+    match snowlark_layout::text_transform::transform(&text, t, style.locale(), before, true).text {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(s) => s,
+    }
+}
+
+/// The last character of the text before text node `node` in the same block: the text of the
+/// preceding nodes in tree order, up to a block-level box or a `br`.
+fn char_before(r: &Renderer, dom: &Dom, node: NodeId) -> Option<char> {
+    let breaks = |n: NodeId| -> bool {
+        dom.is_element(n)
+            && (dom.is_html_element_named(n, &local_name!("br"))
+                || r.element_style(n)
+                    .is_some_and(|s| is_block_level(s.display())))
+    };
+    // (an element that is not rendered is skipped with its contents)
+    let hidden = |n: NodeId| dom.is_element(n) && is_none(&r.element_style(n));
+    let mut cur = node;
+    loop {
+        match dom.previous_sibling(cur) {
+            Some(p) => {
+                if breaks(p) {
+                    return None;
+                }
+                cur = p;
+                if hidden(cur) {
+                    continue;
+                }
+                while let Some(last) = dom.last_child(cur) {
+                    if breaks(last) {
+                        return None;
+                    }
+                    cur = last;
+                    if hidden(cur) {
+                        break;
                     }
                 }
+                if hidden(cur) {
+                    continue;
+                }
             }
-            out
+            None => {
+                cur = dom.parent(cur)?;
+                if !dom.is_element(cur) || breaks(cur) {
+                    return None;
+                }
+                continue;
+            }
+        }
+        if dom.is_text(cur) {
+            if let Some(c) = dom.character_data(cur).and_then(|d| d.chars().next_back()) {
+                return Some(c);
+            }
         }
     }
 }
@@ -187,7 +244,7 @@ fn collect(r: &Renderer, dom: &Dom, node: NodeId, out: &mut Vec<Item>) {
             }
             let data = dom.character_data(node).unwrap_or("");
             let (text, collapsible) = process(data, style.white_space_collapse());
-            let text = transform(text, style.text_transform());
+            let text = transform(r, dom, node, text, &style);
             if !text.is_empty() {
                 out.push(Item::Text { text, collapsible });
             }
@@ -401,7 +458,10 @@ fn collect_range(
         }
         let part = String::from_utf16_lossy(&units[a..b]);
         let (text, collapsible) = process(&part, style.white_space_collapse());
-        let text = transform(text, style.text_transform());
+        let before = String::from_utf16_lossy(&units[a.saturating_sub(2)..a])
+            .chars()
+            .next_back();
+        let text = transform_after(r, dom, node, text, &style, before);
         if !text.is_empty() {
             out.push(if user_select_none(r, dom, parent) {
                 Item::Unselectable { text, collapsible }
@@ -571,10 +631,6 @@ mod tests {
                 Item::Breaks(1),
             ]),
             "a b\n\nc\nd"
-        );
-        assert_eq!(
-            transform("hello big-world".into(), TextTransform::Capitalize),
-            "Hello Big-world"
         );
     }
 }

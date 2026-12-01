@@ -93,7 +93,7 @@ pub(crate) struct Item<S: Style> {
     pub dom_start: u32,
     /// Where white space collapsing removed characters: (processed offset, bytes removed up to it),
     /// so processed offsets map back to the box's text exactly.
-    pub collapsed: Option<Arc<[(u32, u32)]>>,
+    pub collapsed: Option<Arc<[(u32, i32)]>>,
     pub shaped: Option<Arc<ShapedText>>,
     pub font: Option<FontInfo>,
     pub wrap: bool,
@@ -331,28 +331,16 @@ pub(crate) fn line_height<S: Style>(style: &S, font: &FontInfo) -> f32 {
     }
 }
 
-fn apply_transform(text: &str, t: TextTransform, word_start: &mut bool) -> String {
-    match t {
-        TextTransform::None => text.to_string(),
-        TextTransform::Uppercase => text.to_uppercase(),
-        TextTransform::Lowercase => text.to_lowercase(),
-        TextTransform::Capitalize => {
-            let mut out = String::with_capacity(text.len());
-            for ch in text.chars() {
-                if ch.is_alphanumeric() {
-                    if *word_start {
-                        out.extend(ch.to_uppercase());
-                    } else {
-                        out.push(ch);
-                    }
-                    *word_start = false;
-                } else {
-                    *word_start = ch.is_whitespace() || ch == '-';
-                    out.push(ch);
-                }
-            }
-            out
-        }
+/// Records where processed offset `at` (in the text being built) maps in the DOM text, as the
+/// difference `dom - (start + at)`, in an item's offset map (see [`crate::fragment::dom_offset`]).
+fn note_offset(map: &mut Vec<(u32, i32)>, at: usize, delta: i64) {
+    let at = at as u32;
+    let delta = delta as i32;
+    match map.last_mut() {
+        Some(last) if last.0 == at => last.1 = delta,
+        Some(last) if last.1 == delta => {}
+        None if delta == 0 => {}
+        _ => map.push((at, delta)),
     }
 }
 
@@ -362,7 +350,9 @@ struct Prepare<'p, S: Style> {
     items: Vec<Item<S>>,
     /// The last character emitted was a collapsible space (collapsing continues across inline boxes).
     after_space: bool,
-    word_start: bool,
+    /// The last character of the text before, in this formatting context (`capitalize` starts
+    /// words with it as context).
+    before: Option<char>,
     _text: std::marker::PhantomData<&'p TextEngine>,
 }
 
@@ -422,17 +412,13 @@ impl<S: Style> Prepare<'_, S> {
         }
     }
 
-    fn push_text(&mut self, box_id: BoxId, style: &S, text: String, dom_start: u32) {
-        self.push_text_collapsed(box_id, style, text, dom_start, Vec::new());
-    }
-
     fn push_text_collapsed(
         &mut self,
         box_id: BoxId,
         style: &S,
         text: String,
         dom_start: u32,
-        collapsed: Vec<(u32, u32)>,
+        collapsed: Vec<(u32, i32)>,
     ) {
         if text.is_empty() {
             return;
@@ -446,60 +432,72 @@ impl<S: Style> Prepare<'_, S> {
         self.items.push(it);
     }
 
-    /// CSS Text 3 §4.1.1 phase I for one text box, whose text starts at byte `base` of its node's.
-    fn text_box(&mut self, box_id: BoxId, style: &S, raw: &str, base: u32) {
-        let raw = apply_transform(raw, style.text_transform(), &mut self.word_start);
+    /// CSS Text 3 §4.1.1 phase I for one text box, whose text starts at byte `base` of its node's,
+    /// after `text-transform` (§2.1; `full-width` turns the spaces that collapsing keeps into
+    /// U+3000 after it).
+    fn text_box(&mut self, box_id: BoxId, style: &S, src: &str, base: u32) {
         let collapse = style.white_space_collapse();
+        let transform = style.text_transform();
+        let preserved = !matches!(
+            collapse,
+            WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks
+        );
+        let tr = crate::text_transform::transform(
+            src,
+            transform,
+            style.locale(),
+            self.before,
+            preserved,
+        );
+        if let Some(c) = src.chars().next_back() {
+            self.before = Some(c);
+        }
+        let raw: &str = &tr.text;
+        // The DOM offset of byte `i` of the transformed text.
+        let dom = |i: usize| -> i64 { base as i64 + tr.source_offset(i as u32) as i64 };
+        let wide_space = transform.full_width && !preserved;
         match collapse {
             WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
                 let keep_breaks = collapse == WhiteSpaceCollapse::PreserveBreaks;
                 let mut cur = String::with_capacity(raw.len());
                 let mut start = base;
-                // Where collapsing removed characters (processed offset, bytes removed so far).
-                let mut collapsed: Vec<(u32, u32)> = Vec::new();
-                let mut removed = 0u32;
+                // Where the processed text's offsets stop matching the DOM's: collapsing removed
+                // characters, or a transform changed their lengths (processed offset, DOM offset
+                // minus `start` and the processed offset).
+                let mut collapsed: Vec<(u32, i32)> = Vec::new();
                 // Step 1: spaces and tabs around a segment break are removed, bidi formatting
                 // characters ignored. Without such characters, collapsing (step 4) gives the same.
-                let around_breaks = spaces_around_segment_breaks(&raw, !keep_breaks);
+                let around_breaks = spaces_around_segment_breaks(raw, !keep_breaks);
                 for (i, ch) in raw.char_indices() {
+                    note_offset(
+                        &mut collapsed,
+                        cur.len(),
+                        dom(i) - start as i64 - cur.len() as i64,
+                    );
                     if around_breaks
                         .as_ref()
                         .is_some_and(|r| r.contains(&(i as u32)))
                     {
-                        removed += 1;
-                        let at = cur.len() as u32;
-                        match collapsed.last_mut() {
-                            Some(last) if last.0 == at => last.1 = removed,
-                            _ => collapsed.push((at, removed)),
-                        }
                         continue;
                     }
                     match ch {
                         '\n' if keep_breaks => {
                             // Spaces before a preserved break are removed (they'd hang anyway).
-                            while cur.ends_with(' ') {
+                            while cur.ends_with(' ') || wide_space && cur.ends_with('\u{3000}') {
                                 cur.pop();
                             }
                             let t = std::mem::take(&mut cur);
                             let c = std::mem::take(&mut collapsed);
                             self.push_text_collapsed(box_id, style, t, start, c);
-                            removed = 0;
                             let br = self.item(ItemKind::Break, box_id, style.clone());
                             self.items.push(br);
                             self.after_space = true;
-                            start = base + i as u32 + 1;
+                            start = dom(i + 1) as u32;
                         }
                         ' ' | '\t' | '\n' | '\r' => {
                             if !self.after_space {
-                                cur.push(' ');
+                                cur.push(if wide_space { '\u{3000}' } else { ' ' });
                                 self.after_space = true;
-                            } else {
-                                removed += 1;
-                                let at = cur.len() as u32;
-                                match collapsed.last_mut() {
-                                    Some(last) if last.0 == at => last.1 = removed,
-                                    _ => collapsed.push((at, removed)),
-                                }
                             }
                         }
                         _ => {
@@ -508,6 +506,11 @@ impl<S: Style> Prepare<'_, S> {
                         }
                     }
                 }
+                note_offset(
+                    &mut collapsed,
+                    cur.len(),
+                    dom(raw.len()) - start as i64 - cur.len() as i64,
+                );
                 self.push_text_collapsed(box_id, style, cur, start, collapsed);
             }
             WhiteSpaceCollapse::Preserve
@@ -516,30 +519,47 @@ impl<S: Style> Prepare<'_, S> {
                 let breaks = collapse != WhiteSpaceCollapse::PreserveSpaces;
                 let mut cur = String::with_capacity(raw.len());
                 let mut start = base;
+                let mut moved: Vec<(u32, i32)> = Vec::new();
                 for (i, ch) in raw.char_indices() {
+                    if tr.map.is_some() {
+                        note_offset(
+                            &mut moved,
+                            cur.len(),
+                            dom(i) - start as i64 - cur.len() as i64,
+                        );
+                    }
                     match ch {
                         '\n' | '\r' if breaks => {
                             if ch == '\r' && raw[i + 1..].starts_with('\n') {
                                 continue;
                             }
                             let t = std::mem::take(&mut cur);
-                            self.push_text(box_id, style, t, start);
+                            let m = std::mem::take(&mut moved);
+                            self.push_text_collapsed(box_id, style, t, start, m);
                             let br = self.item(ItemKind::Break, box_id, style.clone());
                             self.items.push(br);
-                            start = base + i as u32 + 1;
+                            start = dom(i + 1) as u32;
                         }
                         '\t' if breaks => {
                             let t = std::mem::take(&mut cur);
-                            self.push_text(box_id, style, t, start);
+                            let m = std::mem::take(&mut moved);
+                            self.push_text_collapsed(box_id, style, t, start, m);
                             let tab = self.item(ItemKind::Tab, box_id, style.clone());
                             self.items.push(tab);
-                            start = base + i as u32 + 1;
+                            start = dom(i + 1) as u32;
                         }
                         '\n' | '\r' | '\t' => cur.push(' '),
                         _ => cur.push(ch),
                     }
                 }
-                self.push_text(box_id, style, cur, start);
+                if tr.map.is_some() {
+                    note_offset(
+                        &mut moved,
+                        cur.len(),
+                        dom(raw.len()) - start as i64 - cur.len() as i64,
+                    );
+                }
+                self.push_text_collapsed(box_id, style, cur, start, moved);
                 self.after_space = false;
             }
         }
@@ -586,7 +606,7 @@ fn prepare_items<S: Style>(
         view: line_view(container.style.view()),
         items: Vec::new(),
         after_space: true,
-        word_start: true,
+        before: None,
         _text: std::marker::PhantomData,
     };
     fn walk<S: Style>(tree: &BoxTree<S>, p: &mut Prepare<'_, S>, id: BoxId, first_line: bool) {

@@ -48,6 +48,7 @@ INITIAL = {
     "border-top-left-radius": "0px", "transform": "none", "visibility": "visible", "contain": "none",
     "scrollbar-gutter": "auto", "container-type": "normal",
     "letter-spacing": "normal", "white-space": "normal", "font-style": "normal", "text-align": "start",
+    "direction": "ltr",
 }
 # The properties that decide each kind of difference (the element's own; "parent:" ones its parent's).
 RELEVANT = {
@@ -168,6 +169,20 @@ def norm(v, prop=""):
     v = re.sub(r"\s+", " ", v.strip()).replace('"', "").replace("'", "")
     v = re.sub(r", ", ",", v)
     return re.sub(r"(-?\d+(?:\.\d+)?)px", lambda m: "%gpx" % (round(float(m.group(1)) * 2) / 2), v)
+
+
+def used_text_align(value, direction):
+    """The alignment a `text-align` value gives (CSS Text 3 section 7.1): `start` and `end` are `left` and `right`
+    under `direction: ltr`, the reverse under `rtl`. The HTML sheet's `li { text-align: match-parent }` computes
+    to `left` or `right` where an engine that does not parse `match-parent` keeps the inherited `start`: the
+    same alignment, so not a difference. A snapshot without `direction` reads as ltr."""
+    v = value.strip()
+    rtl = (direction or "").strip() == "rtl"
+    if v == "start":
+        return "right" if rtl else "left"
+    if v == "end":
+        return "left" if rtl else "right"
+    return v
 
 
 def is_initial(prop, value):
@@ -635,22 +650,30 @@ class Diff:
         """[(prop, chrome value, snowlark value, differs)] for the element and its parent."""
         a, b = self.a, self.b
         rows = []
+        da = a.style(ia, "direction") if ia is not None else None
+        db = b.style(ib, "direction") if ib is not None else None
         for prop in a.snap["props"] if ia is not None else b.snap["props"]:
             va = a.style(ia, prop) if ia is not None else None
             vb = b.style(ib, prop) if ib is not None else None
-            rows.append(self._row(prop, va, vb))
+            rows.append(self._row(prop, va, vb, da, db))
         pa = a.nodes[ia]["pa"] if ia is not None else -1
         if pa >= 0:
             pb = self.pairs.get(pa)
+            pda = a.style(pa, "direction")
+            pdb = b.style(pb, "direction") if pb is not None else None
             for prop in ("display", "container-type", "flex-direction", "flex-wrap", "justify-content", "align-items",
                          "grid-template-columns", "grid-template-rows", "text-align", "line-height", "font-size"):
-                rows.append(self._row("parent:" + prop, a.style(pa, prop), b.style(pb, prop) if pb is not None else None))
+                rows.append(self._row("parent:" + prop, a.style(pa, prop), b.style(pb, prop) if pb is not None else None,
+                                      pda, pdb))
         return rows
 
-    def _row(self, prop, va, vb):
+    def _row(self, prop, va, vb, da=None, db=None):
         base = prop.split(":")[-1]
+        ca, cb = va, vb
+        if base == "text-align" and va is not None and vb is not None:
+            ca, cb = used_text_align(va, da), used_text_align(vb, db)
         differs = (
-            va is not None and vb is not None and base not in self.unsupported and norm(va, base) != norm(vb, base)
+            va is not None and vb is not None and base not in self.unsupported and norm(ca, base) != norm(cb, base)
         )
         if differs and base in GEOMETRY:
             try:
