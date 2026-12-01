@@ -227,6 +227,55 @@ pub(crate) fn resolve_height(
     }
 }
 
+/// Quirks Mode §3.5, the percentage height calculation quirk: in a document in quirks mode, a
+/// percentage height whose containing block has an `auto` height resolves against that block's own
+/// containing block instead, up to the first ancestor that has a height, is not a block container,
+/// is absolutely positioned or is a table cell. So an in-flow block container (or caption) with an
+/// `auto` height passes the basis of its own percentage heights (`cb_height`) to its children,
+/// unless it is a table cell's child (whose children's percentages stay indefinite, as the cell's
+/// own measuring requires). The root and the body (§3.6, §3.7: they fill the viewport and the
+/// root) pass that basis less their own margins, borders and padding. `None` when the box passes
+/// nothing.
+pub(crate) fn quirk_percentage_basis<S: Style>(
+    tree: &crate::boxes::BoxTree<S>,
+    id: crate::boxes::BoxId,
+    cb_height: Option<f32>,
+    edges: &Edges,
+) -> Option<f32> {
+    let b = tree.b(id);
+    if !tree.percentage_height_quirk
+        || !matches!(b.style.height(), SizeValue::Auto)
+        || b.is_out_of_flow()
+        || matches!(b.style.position(), Position::Absolute | Position::Fixed)
+    {
+        return None;
+    }
+    let h = cb_height?;
+    if b.has(crate::boxes::flags::ROOT) || tree.quirky_body == Some(id) {
+        return Some((h - edges.margin_v() - edges.pb_v()).max(0.0));
+    }
+    passes_through(tree, id).then_some(h)
+}
+
+/// Whether the auto-height box `id` passes its own percentage basis to its children as it is
+/// (see [`quirk_percentage_basis`]; not the root or the body, which fill their containing block).
+pub(crate) fn passes_through<S: Style>(
+    tree: &crate::boxes::BoxTree<S>,
+    id: crate::boxes::BoxId,
+) -> bool {
+    use crate::boxes::{flags, BoxKind};
+    let b = tree.b(id);
+    tree.percentage_height_quirk
+        && matches!(b.kind, BoxKind::Block | BoxKind::TableCaption)
+        && matches!(b.style.height(), SizeValue::Auto)
+        && !b.is_out_of_flow()
+        && !b.has(flags::ROOT)
+        && tree.quirky_body != Some(id)
+        && !matches!(b.style.position(), Position::Absolute | Position::Fixed)
+        && b.parent
+            .is_none_or(|p| tree.b(p).kind != BoxKind::TableCell)
+}
+
 pub(crate) fn resolve_max_height(
     value: MaxSizeValue,
     basis: Option<f32>,

@@ -124,14 +124,16 @@ pub(crate) fn contribution<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentSi
     let pb = edges.pb_h();
     let margins = edges.margin_h();
     let sizing = style.box_sizing();
-    // Within a height context (see `Cx::pct_height_basis`): the box's own definite content height,
-    // for its children's percentage heights (a percentage of the parent's definite height, CSS 2
-    // §10.5). Outside one, heights are not looked at (as before; it keeps the cache in use).
+    // The box's own definite content height, for its children's percentage heights (a percentage
+    // of the parent's height when that is specified, not content-based: CSS 2 §10.5), so that a
+    // replaced child's percentage height transfers through its ratio into its contributions
+    // (css-sizing-3 §5.2). A percentage height of its own is definite only within a height
+    // context (see `Cx::pct_height_basis`); a fixed one always is. In quirks mode an `auto` height
+    // passes the context on (`quirk_percentage_basis`).
     let outer_basis = cx.pct_height_basis;
-    let own_basis = outer_basis.and_then(|_| {
-        resolve_height(style.height(), outer_basis, edges.pb_v(), sizing)
-            .map(|h| (h - edges.pb_v()).max(0.0))
-    });
+    let own_basis = resolve_height(style.height(), outer_basis, edges.pb_v(), sizing)
+        .map(|h| (h - edges.pb_v()).max(0.0))
+        .or_else(|| crate::sizing::quirk_percentage_basis(cx.tree, id, outer_basis, &edges));
     let mut content: Option<ContentSizes> = None;
     let mut get = || {
         if let Some(c) = content {

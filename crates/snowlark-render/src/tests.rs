@@ -982,11 +982,11 @@ fn a_broken_image_shows_its_alt_text() {
     }
 }
 
-/// A broken `img` rendered as its alt text takes no aspect ratio from its dimension attributes
-/// (`auto 1600 / 900`): as a grid item with `height: 100%` it fills its grid area, its height not
-/// derived from its width. An author `aspect-ratio` without `auto` still applies.
+/// A broken `img` rendered as its alt text keeps the aspect ratio its dimension attributes map to
+/// (`auto 1600 / 900`, HTML §15.4.4), as any box of its display type would: with one size set, the
+/// other follows through it. An author `aspect-ratio` replaces it.
 #[test]
-fn a_broken_image_showing_alt_text_has_no_ratio_from_its_attributes() {
+fn a_broken_image_showing_alt_text_keeps_the_ratio_of_its_attributes() {
     use snowlark_layout::style::{Style as _, StyleSource as _};
     let mut d = doc(
         "<!DOCTYPE html><img id=a width=1600 height=900 alt=x>\
@@ -998,7 +998,7 @@ fn a_broken_image_showing_alt_text_has_no_ratio_from_its_attributes() {
     }
     let src = d.source();
     let ratio = |id: &str| src.element_style(d.id(id)).unwrap().aspect_ratio().ratio;
-    assert_eq!(ratio("a"), None);
+    assert_eq!(ratio("a"), Some(1600.0 / 900.0));
     assert_eq!(ratio("b"), Some(2.0));
     assert_eq!(ratio("l"), Some(1600.0 / 900.0));
 }

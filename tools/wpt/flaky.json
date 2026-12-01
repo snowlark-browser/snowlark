@@ -2398,6 +2398,9 @@
   "/html/semantics/embedded-content/the-canvas-element/toDataURL.bogustype.html": [
    "toDataURL with a syntactically invalid type returns a PNG"
   ],
+  "/html/semantics/embedded-content/the-embed-element/embed-in-object-fallback-2.html": [
+   "Test <embed> nesting inside <object>"
+  ],
   "/html/semantics/embedded-content/the-iframe-element/src-repeated-in-ancestor.html": [
    "different path name",
    "same path name, no document fragement (intermediary browsing context)"
@@ -8848,7 +8851,7 @@
   "/css/CSS2/backgrounds/background-position-001.xht",
   "/css/CSS2/backgrounds/background-position-029.xht"
  ],
- "built": "2026-11-30",
+ "built": "2026-12-01",
  "from": [
   "l3-base-1.jsonl",
   "l3-base-2.jsonl",
@@ -8940,7 +8943,8 @@
   "ed1-four-r3.jsonl",
   "ed1-cw-r1.jsonl",
   "ed1-cw-r2.jsonl",
-  "ed1-cw-r3.jsonl"
+  "ed1-cw-r3.jsonl",
+  "gate re-check of gate-83152.jsonl"
  ],
  "note": "Subtests and reftests whose result differed across runs of one binary; the gate reports their losses apart."
 }

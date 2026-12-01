@@ -75,8 +75,9 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
         self.tree.first_line.clear();
         self.tree.canvas_background = None;
         self.tree.viewport_overflow = None;
-        self.tree.line_height_quirk =
-            self.dom.quirks_mode(document) != snowlark_dom::QuirksMode::NoQuirks;
+        let quirks = self.dom.quirks_mode(document);
+        self.tree.line_height_quirk = quirks != snowlark_dom::QuirksMode::NoQuirks;
+        self.tree.percentage_height_quirk = quirks == snowlark_dom::QuirksMode::Quirks;
         let Some(root_el) = self.dom.document_element(document) else {
             return;
         };
@@ -120,6 +121,7 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
             self.top_layer_boxes(r, document);
         }
         self.find_canvas_background(root_el);
+        self.find_quirky_body(root_el);
         self.find_viewport_overflow(root_el);
         self.find_principal_writing_mode(root_el);
         self.tree.renumber();
@@ -312,6 +314,27 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
             {
                 self.tree.b_mut(bb).set(flags::INDEPENDENT, false);
             }
+        }
+    }
+
+    /// Quirks Mode §3.7: the box of the `body` element that is a child of the `html` root, which
+    /// fills the root (see [`crate::sizing::quirk_percentage_basis`]).
+    pub fn find_quirky_body(&mut self, root_el: NodeId) {
+        self.tree.quirky_body = None;
+        if !self.tree.percentage_height_quirk
+            || !self
+                .dom
+                .is_html_element_named(root_el, &local_name!("html"))
+        {
+            return;
+        }
+        let Some(body) = self.dom.body(self.dom.node_document(root_el)) else {
+            return;
+        };
+        if self.dom.is_html_element_named(body, &local_name!("body"))
+            && self.dom.parent(body) == Some(root_el)
+        {
+            self.tree.quirky_body = self.tree.box_of(body);
         }
     }
 

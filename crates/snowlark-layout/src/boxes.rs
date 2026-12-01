@@ -354,6 +354,12 @@ pub struct BoxTree<S: Style> {
     /// The document is in quirks or limited-quirks mode: the line height calculation quirk and the
     /// blocks-ignore-line-height quirk apply (Quirks Mode §3.3, §3.4).
     pub(crate) line_height_quirk: bool,
+    /// The document is in quirks mode: an auto-height block container passes the basis of its
+    /// own percentage heights to its children's (Quirks Mode §3.5, the percentage height
+    /// calculation quirk; see [`crate::sizing::quirk_percentage_basis`]).
+    pub(crate) percentage_height_quirk: bool,
+    /// The box of the `body` element that is a child of the `html` root element (Quirks Mode §3.7).
+    pub(crate) quirky_body: Option<BoxId>,
     /// Block-level boxes an inline box was split around (CSS 2 §9.2.1.1), with the elements of the
     /// inline boxes split (innermost first): their client rects include the block's, as browsers
     /// report them.
@@ -398,6 +404,8 @@ impl<S: Style> BoxTree<S> {
             allocated: 0,
             split_inlines: Default::default(),
             line_height_quirk: false,
+            percentage_height_quirk: false,
+            quirky_body: None,
             split_owners: Default::default(),
             split_wrappers: Default::default(),
             first_line: Default::default(),

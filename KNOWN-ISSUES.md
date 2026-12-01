@@ -50,6 +50,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   implemented. A right-to-left word whose first letter is styled by `::first-letter` is shaped in two pieces, so
   Arabic loses its joining form there (ref 876). `alignment-baseline` and `dominant-baseline` values beyond what
   `vertical-align` offers are open. (ref 36)
+- **Quirks mode.** In their own layout the `html` and `body` elements do not stretch to fill the viewport (only
+  their children's percentage heights resolve as if they did). (ref 1083)
 - **Buttons.** `ruby-*` and `run-in` displays are not parsed. (ref 216)
 - **Geometry under transforms.** For Intersection Observer, a frame's container is placed by its untransformed content
   box. (ref 99)

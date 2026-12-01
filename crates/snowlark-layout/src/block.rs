@@ -111,10 +111,14 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
                     .filter(|_| space.edge_basis.is_some())
                     .or_else(|| {
                         resolve_height(style.height(), space.cb_height, pbv, style.box_sizing())
+                    })
+                    .map(|h| (h - pbv).max(0.0))
+                    .or_else(|| {
+                        crate::sizing::quirk_percentage_basis(cx.tree, id, space.cb_height, &edges)
                     });
                 let c = match own {
                     Some(h) => {
-                        let saved = cx.pct_height_basis.replace((h - pbv).max(0.0));
+                        let saved = cx.pct_height_basis.replace(h);
                         let c = cx.content_sizes(id);
                         cx.pct_height_basis = saved;
                         c
@@ -214,8 +218,20 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
         Some(h) => Some(h),
         None => (!space.content_height)
             .then(|| {
+                // (Quirks Mode §3.5: only a percentage, not a `calc()` with one or `stretch`,
+                // resolves against a basis an auto-height parent passed on)
+                let quirk_basis = || {
+                    cx.tree
+                        .b(id)
+                        .parent
+                        .is_some_and(|p| crate::sizing::passes_through(cx.tree, p))
+                };
                 // (`stretch` fills the containing block less the margins, css-sizing-4 §6)
                 let basis = match style.height() {
+                    SizeValue::LengthPercentage(lp) if lp.length == 0.0 && lp.is_linear() => {
+                        space.cb_height
+                    }
+                    _ if quirk_basis() => None,
                     SizeValue::Stretch => space.cb_height.map(|h| {
                         let (over, under) = uncollapsed_margins(cx, id, &edges);
                         h - over - under
@@ -595,11 +611,13 @@ pub(crate) fn layout_block_container_box<S: Style>(
     };
     let content_width = (sizes.width - edges.pb_h()).max(0.0);
     let content_height = sizes.height.map(|h| (h - edges.pb_v()).max(0.0));
-    // Percentages of children's heights resolve against a definite height only.
+    // Percentages of children's heights resolve against a definite height only (in quirks mode, an
+    // `auto` height passes its own basis on: `quirk_percentage_basis`).
     let child_cb_height = if space.fixed_height.is_some() && !space.fixed_height_definite {
         None
     } else {
         content_height
+            .or_else(|| crate::sizing::quirk_percentage_basis(cx.tree, id, space.cb_height, &edges))
     };
 
     let mut own_bfc;

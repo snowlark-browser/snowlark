@@ -31,6 +31,117 @@ fn a_definite_height_resolves_percentages_in_the_shrink_to_fit_content() {
     assert_eq!(rect(&f, float).width, 100.0);
 }
 
+/// CSS 2 §10.5, css-sizing-3 §5.2: a box with a fixed height inside shrink-to-fit content resolves
+/// its children's percentage heights while the content widths are found, whatever its own parent's
+/// height, so a replaced child's percentage height transfers through its ratio into the
+/// contributions: an inline-block or a block 24 px tall holding a 50×50 image or a ratio-only image
+/// at `height: 100%` contributes 24, not the natural width (or zero).
+#[test]
+fn a_fixed_height_resolves_percentages_in_its_contributions() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let case = |t: &mut T, display: Display, natural: NaturalSize| {
+        let float = t.doc.block(r0, |s| {
+            s.float = Float::Left;
+            s.clear = Clear::Both;
+        });
+        let wrapper = t.doc.element(float, "span", |s| {
+            s.display = display;
+            s.height = SizeValue::px(24.0);
+        });
+        let img = t.doc.element(wrapper, "img", |s| {
+            s.display = Display::INLINE;
+            s.height = SizeValue::percent(100.0);
+        });
+        t.doc.replace(
+            img,
+            ReplacedContent::with_natural(snowlark_paint::ImageId(1), natural),
+        );
+        (float, img)
+    };
+    let sized = NaturalSize {
+        width: Some(50.0),
+        height: Some(50.0),
+        ratio: None,
+    };
+    let ratio_only = NaturalSize {
+        width: None,
+        height: None,
+        ratio: Some(1.0),
+    };
+    let cases = [
+        case(&mut t, Display::INLINE_BLOCK, sized),
+        case(&mut t, Display::BLOCK, sized),
+        case(&mut t, Display::INLINE_BLOCK, ratio_only),
+    ];
+    let f = t.run(800.0, 600.0);
+    for (i, (float, img)) in cases.into_iter().enumerate() {
+        assert_eq!(rect(&f, img).height, 24.0, "case {i}");
+        assert_eq!(rect(&f, float).width, 24.0, "case {i}");
+    }
+}
+
+/// Quirks Mode §3.5: in quirks mode a percentage height whose containing block has an `auto`
+/// height resolves against the nearest ancestor with a height, in layout and in contributions
+/// (css/css-sizing/intrinsic-percent-replaced-002, -006; quirks/percentage-height-calculation). In
+/// standards mode it stays `auto`.
+#[test]
+fn quirks_mode_passes_percentage_heights_through_auto_heights() {
+    for quirks in [true, false] {
+        let mut t = T::new();
+        if quirks {
+            t.doc
+                .dom
+                .set_quirks_mode(t.doc.document, snowlark_dom::QuirksMode::Quirks);
+        }
+        let r0 = t.root();
+        let image = |t: &mut T, parent| {
+            let img = t.doc.element(parent, "canvas", |s| {
+                s.display = Display::INLINE;
+                s.height = SizeValue::percent(100.0);
+            });
+            t.doc.replace(
+                img,
+                ReplacedContent::image(snowlark_paint::ImageId(1), 10.0, 10.0),
+            );
+            img
+        };
+        // a block's percentage height through an auto-height block
+        let tall = t.doc.block(r0, |s| s.height = SizeValue::px(100.0));
+        let auto = t.doc.block(tall, |_| {});
+        let half = t.doc.block(auto, |s| s.height = SizeValue::percent(50.0));
+        // only a percentage takes the quirk, not `stretch` or a `calc()` with a percentage
+        let stretched = t.doc.block(auto, |s| s.height = SizeValue::Stretch);
+        let calc = t.doc.block(auto, |s| {
+            s.height = SizeValue::LengthPercentage(LengthPercentage::linear(1.0, Some(0.5)))
+        });
+        // a float with a height, an auto block, a replaced element (intrinsic-percent-replaced-002)
+        let float = t.doc.block(r0, |s| {
+            s.float = Float::Left;
+            s.height = SizeValue::px(100.0);
+        });
+        let inner = t.doc.block(float, |_| {});
+        let img = image(&mut t, inner);
+        // an auto-height float in a block with a height (intrinsic-percent-replaced-006)
+        let outer = t.doc.block(r0, |s| {
+            s.clear = Clear::Both;
+            s.height = SizeValue::px(100.0);
+        });
+        let auto_float = t.doc.block(outer, |s| s.float = Float::Left);
+        let inner = t.doc.block(auto_float, |_| {});
+        let img2 = image(&mut t, inner);
+        let f = t.run(800.0, 600.0);
+        let (block, side) = if quirks { (50.0, 100.0) } else { (0.0, 10.0) };
+        assert_eq!(rect(&f, half).height, block, "quirks {quirks}");
+        assert_eq!(rect(&f, calc).height, 0.0, "quirks {quirks}");
+        assert_eq!(rect(&f, stretched).height, 0.0, "quirks {quirks}");
+        assert_eq!(rect(&f, img).height, side, "quirks {quirks}");
+        assert_eq!(rect(&f, float).width, side, "quirks {quirks}");
+        assert_eq!(rect(&f, img2).height, side, "quirks {quirks}");
+        assert_eq!(rect(&f, auto_float).width, side, "quirks {quirks}");
+    }
+}
+
 /// §8.3.1: the last child's bottom margin collapses through its parent only while the parent's
 /// used height is its auto height. A `min-height` above the content or a `max-height` below it
 /// drops the margin; a `min-height` below the content leaves the collapsing as it is

@@ -826,7 +826,6 @@ impl StyleSource for DocumentStyles<'_> {
             style.filter_references = refs.clone();
         }
         style.implicit_anchor = self.implicit_anchors.and_then(|m| m.get(&element).copied());
-        style.alt_text = self.img_alt_text(element).is_some();
         // CSS Anchor Positioning 1 §6.1: an absolutely positioned box's position options.
         let p = style.values.get_position();
         if !p.position_try_fallbacks.value.is_none()
@@ -884,7 +883,6 @@ impl StyleSource for DocumentStyles<'_> {
             anchored: None,
             implicit_anchor: None,
             position_try: None,
-            alt_text: false,
         })
     }
 

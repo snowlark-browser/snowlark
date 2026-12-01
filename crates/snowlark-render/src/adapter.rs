@@ -111,10 +111,6 @@ pub struct RenderStyle {
     /// The styles of the element's position options (CSS Anchor Positioning 1 §6.1; set by the
     /// style source).
     pub(crate) position_try: Option<Arc<[ServoArc<ComputedValues>]>>,
-    /// The element is an `img` (or image button) rendered as its alt text, a non-replaced box (set
-    /// by the style source): an `auto && <ratio>` aspect ratio, the one its dimension attributes
-    /// map to, gives that box no ratio.
-    pub(crate) alt_text: bool,
 }
 
 impl std::fmt::Debug for RenderStyle {
@@ -279,7 +275,6 @@ impl RenderStyle {
             anchored: None,
             implicit_anchor: None,
             position_try: None,
-            alt_text: false,
         }
     }
 
@@ -319,7 +314,6 @@ impl RenderStyle {
             anchored: self.anchored.clone(),
             implicit_anchor: self.implicit_anchor,
             position_try: self.position_try.clone(),
-            alt_text: self.alt_text,
         }
     }
 
@@ -1994,12 +1988,6 @@ impl ls::Style for RenderStyle {
     fn phys_aspect_ratio(&self) -> ls::AspectRatio {
         use style::values::generics::position::PreferredRatio;
         let a = &self.values.get_position().aspect_ratio;
-        if self.alt_text && a.auto {
-            return ls::AspectRatio {
-                auto: true,
-                ratio: None,
-            };
-        }
         ls::AspectRatio {
             auto: a.auto,
             ratio: match &a.ratio {
@@ -3164,7 +3152,6 @@ impl ls::Style for RenderStyle {
             anchored: self.anchored.clone(),
             implicit_anchor: self.implicit_anchor,
             position_try: self.position_try.clone(),
-            alt_text: self.alt_text,
         }
     }
 

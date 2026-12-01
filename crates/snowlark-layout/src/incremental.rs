@@ -696,6 +696,16 @@ impl<S: Style> LayoutTree<S> {
             self.tree.b_mut(o).set(flags::BACKGROUND_TO_CANVAS, false);
         }
         Builder::new(&mut self.tree, dom, styles).find_canvas_background(root_el);
+        let quirky_body = self.tree.quirky_body;
+        Builder::new(&mut self.tree, dom, styles).find_quirky_body(root_el);
+        if self.tree.quirky_body != quirky_body {
+            // (its children's percentage heights resolve against another basis)
+            for b in [quirky_body, self.tree.quirky_body].into_iter().flatten() {
+                if self.tree.get(b).is_some() {
+                    self.tree.mark_dirty(b);
+                }
+            }
+        }
         let new = self.tree.canvas_background;
         if new != old {
             for b in [old, new].into_iter().flatten() {
