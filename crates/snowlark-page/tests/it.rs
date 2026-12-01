@@ -112,6 +112,7 @@ mod shadow_dom;
 mod shadow_input;
 mod shadow_render;
 mod skip_ink;
+mod starting_style;
 mod storage_manager;
 mod streams;
 mod subtle;

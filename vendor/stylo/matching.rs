@@ -539,6 +539,20 @@ trait PrivateMatchMethods: TElement {
         }
     }
 
+    /// Snowlark patch 117: CSS Transitions 2 §3.1, whether the element or pseudo-element has no
+    /// before-change style (it had no style in the previous style change event, or was
+    /// `display: none` there) while its new style specifies transitions, so that its starting
+    /// style must be resolved.
+    #[cfg(feature = "servo")]
+    fn needs_starting_style(
+        old_values: Option<&ComputedValues>,
+        new_values: &ComputedValues,
+    ) -> bool {
+        new_values.get_ui().specifies_transitions()
+            && !new_values.get_box().get_display().is_none()
+            && old_values.map_or(true, |old| old.get_box().get_display().is_none())
+    }
+
     #[cfg(feature = "servo")]
     fn process_animations(
         &self,
@@ -547,11 +561,30 @@ trait PrivateMatchMethods: TElement {
         new_resolved_styles: &mut ResolvedElementStyles,
         _important_rules_changed: bool,
     ) {
+        // Snowlark patch 117: the starting style (CSS Transitions 2 §3.1), the after-change style
+        // with the `@starting-style` rules applied, stands in for a missing before-change style.
+        let starting_style = if Self::needs_starting_style(
+            old_styles.primary.as_deref(),
+            new_resolved_styles.primary_style(),
+        ) {
+            StyleResolverForElement::new(
+                *self,
+                context,
+                RuleInclusion::All,
+                PseudoElementResolution::IfApplicable,
+            )
+            .resolve_starting_style(new_resolved_styles.primary_style())
+            .map(|s| s.0)
+            .filter(|s| !s.get_box().get_display().is_none())
+        } else {
+            None
+        };
         let mut style_changed = self.process_animations_for_style(
             context,
             &mut old_styles.primary,
             new_resolved_styles.primary_style_mut(),
             /* pseudo_element = */ None,
+            starting_style,
         );
         // Snowlark patch: script animations' keyframes computed against the new style.
         let new_primary = new_resolved_styles.primary_style().clone();
@@ -621,9 +654,14 @@ trait PrivateMatchMethods: TElement {
         pseudo_element: PseudoElement,
     ) {
         use crate::animation::AnimationSetKey;
-        use crate::dom::TDocument;
 
         let key = AnimationSetKey::new_for_pseudo(self.as_node().opaque(), pseudo_element.clone());
+        // Snowlark patch 117: the pseudo-elements of a `display: none` element generate no box
+        // (CSS Display 3 §2.5), so their transitions and animations are canceled as the element's
+        // are, and they have no before-change style when the element is displayed again.
+        // A style cascaded again from its old rules still has their transition and animation rule
+        // nodes, so they are taken out.
+        let is_none = |s: &ComputedValues| s.get_box().get_display().is_none();
         let style = match new_resolved_styles.pseudos.get(&pseudo_element) {
             Some(style) => Arc::clone(style),
             None => {
@@ -634,34 +672,24 @@ trait PrivateMatchMethods: TElement {
                 return;
             },
         };
-
-        let old_style = old_styles.pseudos.get(&pseudo_element).cloned();
-        self.process_animations_for_style(
-            context,
-            &old_style,
-            &style,
-            Some(pseudo_element.clone()),
-        );
-
-        // Snowlark patch: script animations targeting the pseudo-element composite over its CSS
-        // animations.
-        let script = self.script_animation_rule_for_pseudo(
-            context,
-            &pseudo_element,
-            &style,
-            &new_resolved_styles.primary,
-        );
-        let mut declarations = context.shared.animations.get_all_declarations(
-            &key,
-            context.shared.current_time_for_animations,
-            self.as_node().owner_doc().shared_lock(),
-        );
-        if let Some(script) = script {
-            declarations.animations = script;
-        }
-        if declarations.is_empty() {
-            return;
-        }
+        let declarations = if is_none(new_resolved_styles.primary_style()) {
+            context
+                .shared
+                .animations
+                .cancel_all_animations_for_key(&key);
+            crate::properties::AnimationDeclarations::default()
+        } else {
+            match self.pseudo_animation_declarations(
+                context,
+                old_styles,
+                new_resolved_styles,
+                &pseudo_element,
+                &style,
+            ) {
+                Some(declarations) => declarations,
+                None => return,
+            }
+        };
 
         let mut rule_node = style.rules().clone();
         Self::replace_single_rule_node(
@@ -706,6 +734,86 @@ trait PrivateMatchMethods: TElement {
             .set(&pseudo_element, new_style.0);
     }
 
+    /// The transitions and animations of a pseudo-element of a displayed element, updated for its
+    /// new style; `None` when it has none.
+    #[cfg(feature = "servo")]
+    fn pseudo_animation_declarations(
+        &self,
+        context: &mut StyleContext<Self>,
+        old_styles: &ElementStyles,
+        new_resolved_styles: &ResolvedElementStyles,
+        pseudo_element: &PseudoElement,
+        style: &Arc<ComputedValues>,
+    ) -> Option<crate::properties::AnimationDeclarations> {
+        use crate::animation::AnimationSetKey;
+        use crate::dom::TDocument;
+
+        let key = AnimationSetKey::new_for_pseudo(self.as_node().opaque(), pseudo_element.clone());
+        let is_none = |s: &ComputedValues| s.get_box().get_display().is_none();
+        let pseudo_element = pseudo_element.clone();
+        let style = Arc::clone(style);
+        let old_style = match old_styles.primary.as_deref() {
+            Some(primary) if !is_none(primary) => old_styles.pseudos.get(&pseudo_element).cloned(),
+            _ => None,
+        };
+        // Snowlark patch 117: the pseudo-element's starting style, cascaded as its style is.
+        let starting_style = if Self::needs_starting_style(old_style.as_deref(), &style)
+            && crate::rule_tree::RuleTree::has_starting_style(style.rules())
+        {
+            let inputs = CascadeInputs {
+                rules: Some(style.rules().clone()),
+                visited_rules: style.visited_rules().cloned(),
+                flags: style.flags.for_cascade_inputs(),
+                included_cascade_flags: RuleCascadeFlags::STARTING_STYLE,
+            };
+            Some(
+                StyleResolverForElement::new(
+                    *self,
+                    context,
+                    RuleInclusion::All,
+                    PseudoElementResolution::IfApplicable,
+                )
+                .cascade_style_and_visited_for_pseudo_with_default_parents(
+                    inputs,
+                    &pseudo_element,
+                    &new_resolved_styles.primary,
+                )
+                .0,
+            )
+            .filter(|s| !s.get_box().get_display().is_none())
+        } else {
+            None
+        };
+        self.process_animations_for_style(
+            context,
+            &old_style,
+            &style,
+            Some(pseudo_element.clone()),
+            starting_style,
+        );
+
+        // Snowlark patch: script animations targeting the pseudo-element composite over its CSS
+        // animations.
+        let script = self.script_animation_rule_for_pseudo(
+            context,
+            &pseudo_element,
+            &style,
+            &new_resolved_styles.primary,
+        );
+        let mut declarations = context.shared.animations.get_all_declarations(
+            &key,
+            context.shared.current_time_for_animations,
+            self.as_node().owner_doc().shared_lock(),
+        );
+        if let Some(script) = script {
+            declarations.animations = script;
+        }
+        if declarations.is_empty() {
+            return None;
+        }
+        Some(declarations)
+    }
+
     #[cfg(feature = "servo")]
     fn process_animations_for_style(
         &self,
@@ -713,6 +821,7 @@ trait PrivateMatchMethods: TElement {
         old_values: &Option<Arc<ComputedValues>>,
         new_values: &Arc<ComputedValues>,
         pseudo_element: Option<PseudoElement>,
+        starting_style: Option<Arc<ComputedValues>>,
     ) -> bool {
         use crate::animation::{AnimationSetKey, AnimationState};
 
@@ -725,9 +834,12 @@ trait PrivateMatchMethods: TElement {
             pseudo_element,
         );
 
+        // Snowlark patch 117: transitions start from the starting style when there is no
+        // before-change style.
+        let before_change_values = starting_style.as_ref().or(old_values.as_ref());
         let might_need_transitions_update = self.might_need_transitions_update(
             context,
-            old_values.as_deref(),
+            before_change_values.map(|s| &**s),
             new_values,
             pseudo_element,
         );
@@ -778,7 +890,7 @@ trait PrivateMatchMethods: TElement {
         animation_set.update_transitions_for_new_style(
             might_need_transitions_update,
             &shared_context,
-            old_values.as_ref(),
+            before_change_values,
             after_change_style.as_ref().unwrap_or(new_values),
         );
         // Snowlark patch: a property a script animation animates does not transition (its animated

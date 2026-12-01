@@ -13,8 +13,9 @@ use snowlark_bindings::generated::{
     CSSFontFeatureValuesRuleImpl, CSSFontPaletteValuesRuleImpl, CSSGroupingRuleImpl,
     CSSImportRuleImpl, CSSKeyframeRuleImpl, CSSKeyframesRuleImpl, CSSLayerBlockRuleImpl,
     CSSLayerStatementRuleImpl, CSSMediaRuleImpl, CSSNamespaceRuleImpl, CSSPositionTryRuleImpl,
-    CSSPropertyRuleImpl, CSSRuleImpl, CSSRuleListImpl, CSSStyleRuleImpl, CSSStyleSheetImpl,
-    CSSSupportsRuleImpl, LinkStyleImpl, MediaListImpl, StyleSheetImpl, StyleSheetListImpl,
+    CSSPropertyRuleImpl, CSSRuleImpl, CSSRuleListImpl, CSSStartingStyleRuleImpl, CSSStyleRuleImpl,
+    CSSStyleSheetImpl, CSSSupportsRuleImpl, LinkStyleImpl, MediaListImpl, StyleSheetImpl,
+    StyleSheetListImpl,
 };
 use snowlark_bindings::rt::{self, Cx, DomStr, ExceptionName, Handle, JsPromise};
 use snowlark_bindings::InterfaceId;
@@ -259,6 +260,7 @@ impl Engine {
             RuleKind::FontPaletteValues => InterfaceId::CSSFontPaletteValuesRule,
             RuleKind::Property => InterfaceId::CSSPropertyRule,
             RuleKind::PositionTry => InterfaceId::CSSPositionTryRule,
+            RuleKind::StartingStyle => InterfaceId::CSSStartingStyleRule,
             _ => InterfaceId::CSSRule,
         }
     }
@@ -1061,6 +1063,9 @@ impl CSSLayerBlockRuleImpl for Engine {
         DomStr::Owned(name.to_owned())
     }
 }
+
+/// CSS Transitions 2 §3.1.1: `@starting-style` is a grouping rule with no members of its own.
+impl CSSStartingStyleRuleImpl for Engine {}
 
 impl CSSLayerStatementRuleImpl for Engine {
     fn name_list(&self, this: Handle) -> Vec<String> {

@@ -372,6 +372,7 @@ pub const SCOPE: &[&str] = &[
     "CSSPropertyRule",
     "CSSPositionTryRule",
     "CSSPositionTryDescriptors",
+    "CSSStartingStyleRule",
     "MediaQueryList",
     "MediaQueryListEvent",
     // Session history.

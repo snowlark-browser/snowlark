@@ -87,6 +87,8 @@ pub enum RuleKind {
     FontPaletteValues,
     /// `@position-try` (CSS Anchor Positioning 1).
     PositionTry,
+    /// `@starting-style` (CSS Transitions 2 §3.1).
+    StartingStyle,
     /// A rule CSSOM has an interface for that this engine does not expose yet.
     Other,
 }
@@ -337,6 +339,7 @@ impl Rule {
             CssRule::FontFeatureValues(_) => RuleKind::FontFeatureValues,
             CssRule::FontPaletteValues(_) => RuleKind::FontPaletteValues,
             CssRule::PositionTry(_) => RuleKind::PositionTry,
+            CssRule::StartingStyle(_) => RuleKind::StartingStyle,
             _ => RuleKind::Other,
         }
     }
@@ -540,6 +543,7 @@ impl Rule {
             CssRule::Supports(r) => (r.rules.clone(), CssRuleType::Supports),
             CssRule::LayerBlock(r) => (r.rules.clone(), CssRuleType::LayerBlock),
             CssRule::Container(r) => (r.rules.clone(), CssRuleType::Container),
+            CssRule::StartingStyle(r) => (r.rules.clone(), CssRuleType::StartingStyle),
             CssRule::Style(r) => {
                 let r = r.read_with(&guard);
                 let rules = r.rules.clone()?;

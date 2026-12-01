@@ -112,6 +112,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Animations.** Once script replaces a CSS animation's effect or drives it (`effect`, `cancel()`, seeking), its
   events and finished state still follow the CSS timing, and a later `animation-play-state` no longer reaches it.
   Script animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
+- **Transitions under a transitioning parent.** An element that inherits a value its parent is transitioning
+  transitions toward the parent's current, intermediate value instead of its new one, and so does an entry
+  transition (`@starting-style`) inside a transitioning parent. (ref 1077)
 - **Highlight pseudo-elements.** A `text-decoration` declared on `::selection` is not painted, and a selected
   image or other replaced element that is positioned gets no highlight.
   `::highlight()` and `::search-text` are not parsed. (ref 502)

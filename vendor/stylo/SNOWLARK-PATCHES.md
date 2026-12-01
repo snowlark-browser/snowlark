@@ -727,6 +727,13 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    `scroll-timeline`, `view-timeline` and `animation-range` shorthands lose their gecko-only lines and
    take the servo build's `layout.css.scroll-driven-animations.enabled` preference, as
    `animation-timeline` and `animation-range-start`/`-end` already did.
+117. **The starting style in the servo build** (CSS Transitions 2 §3.1, `matching.rs`): an element or `::before`/
+   `::after` with no before-change style (no style in the previous style change event, or `display: none` there)
+   whose new style specifies transitions has its starting style resolved (its rules with the `@starting-style`
+   ones included, `resolve_starting_style`, as the gecko build already did), and its transitions start from it
+   unless it is `display: none`. The `::before`/`::after` of a `display: none` element generate no box: their
+   transitions and animations are canceled, the transition and animation rule nodes a recascade from their old
+   rules carries are taken out, and they have no before-change style when the element is displayed again.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.
