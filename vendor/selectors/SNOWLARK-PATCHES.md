@@ -12,3 +12,8 @@ Every change is marked `Snowlark patch` in the source; `git log -p vendor/select
    compound with `:host` (or what stands for it: `:is()`, `:where()`, `:not()` with one) may also have
    `:has()`, which alone does not match a featureless element; the elements `:has()` looks at are not
    featureless (Selectors 4 §3.6, CSS Scoping 1 §3.2).
+3. **A pseudo-element that takes a selector argument** (`parser.rs`, `Parser::pseudo_element_with_selector_argument`,
+   `PseudoElement::takes_selector_argument`; WebVTT §8.2.1 `::cue(<compound-selector-list>)`): the argument is
+   parsed as a list of compound selectors and kept as an `:is()` right after the pseudo-element in its compound,
+   so it is matched against the element that stands for the pseudo-element; it serializes back as the
+   function's argument.

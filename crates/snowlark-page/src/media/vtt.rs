@@ -5,8 +5,9 @@
 //! WebVTT parsing: the file parser (WebVTT §6.1 "WebVTT parser algorithm", with "collect a
 //! WebVTT block", "collect WebVTT cue timings and settings" and "collect a WebVTT timestamp"),
 //! and the cue text parser (§6.4 "WebVTT cue text parsing rules", with its tokenizer) whose tree
-//! `getCueAsHTML()` turns into DOM nodes (§6.5). Regions and style sheets are recognised and
-//! dropped; cue text is kept as written.
+//! `getCueAsHTML()` turns into DOM nodes (§6.5). Regions are collected with their settings (§6.2)
+//! and named by cues' `region` setting; style sheets are recognised and dropped; cue text is kept
+//! as written.
 
 /// A parsed cue.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -25,6 +26,75 @@ pub struct Cue {
     pub position_align: String,
     pub size: f64,
     pub align: String,
+    /// The `region` setting: the index of the file's region it names (a file's cues only).
+    pub region: Option<usize>,
+}
+
+/// A WebVTT region (§3.3) as a file defines it (§6.2).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    pub id: String,
+    /// A percentage of the video's width.
+    pub width: f64,
+    pub lines: u32,
+    /// Percentages.
+    pub region_anchor: (f64, f64),
+    pub viewport_anchor: (f64, f64),
+    pub scroll_up: bool,
+}
+
+impl Default for Region {
+    /// §3.3: the defaults of a new region.
+    fn default() -> Region {
+        Region {
+            id: String::new(),
+            width: 100.0,
+            lines: 3,
+            region_anchor: (0.0, 100.0),
+            viewport_anchor: (0.0, 100.0),
+            scroll_up: false,
+        }
+    }
+}
+
+/// §6.2 "collect WebVTT region settings" from a region block's text.
+fn region_settings(region: &mut Region, s: &str) {
+    let anchor = |v: &str| {
+        let (x, y) = v.split_once(',')?;
+        Some((percentage(x)?, percentage(y)?))
+    };
+    for setting in s.split_ascii_whitespace() {
+        let Some((name, value)) = setting.split_once(':') else {
+            continue;
+        };
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        match name {
+            "id" if !value.contains("-->") => region.id = value.into(),
+            "width" => {
+                if let Some(w) = percentage(value) {
+                    region.width = w;
+                }
+            }
+            // (digits only; a number too large for the attribute is clamped)
+            "lines" if value.bytes().all(|b| b.is_ascii_digit()) => {
+                region.lines = value.parse().unwrap_or(u32::MAX);
+            }
+            "regionanchor" => {
+                if let Some(a) = anchor(value) {
+                    region.region_anchor = a;
+                }
+            }
+            "viewportanchor" => {
+                if let Some(a) = anchor(value) {
+                    region.viewport_anchor = a;
+                }
+            }
+            "scroll" if value == "up" => region.scroll_up = true,
+            _ => {}
+        }
+    }
 }
 
 impl Cue {
@@ -147,8 +217,8 @@ fn line_number(v: &str) -> Option<f64> {
     v.parse().ok()
 }
 
-/// §6.3 "parse the WebVTT cue settings".
-fn settings(cue: &mut Cue, s: &str) {
+/// §6.3 "parse the WebVTT cue settings", with the file's `regions`.
+fn settings(cue: &mut Cue, s: &str, regions: &[Region]) {
     for setting in s.split_ascii_whitespace() {
         let Some((name, value)) = setting.split_once(':') else {
             continue;
@@ -201,13 +271,15 @@ fn settings(cue: &mut Cue, s: &str) {
             "align" if ["start", "center", "end", "left", "right"].contains(&value) => {
                 cue.align = value.into()
             }
+            // The last region with that identifier, or none.
+            "region" => cue.region = regions.iter().rposition(|r| r.id == value),
             _ => {}
         }
     }
 }
 
 /// §6.1 "collect WebVTT cue timings and settings" from a line into `cue`.
-fn timings_and_settings(cue: &mut Cue, line: &str) -> Option<()> {
+fn timings_and_settings(cue: &mut Cue, line: &str, regions: &[Region]) -> Option<()> {
     let s = line.as_bytes();
     let ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\x0c' | b'\r');
     let mut at = 0;
@@ -225,13 +297,13 @@ fn timings_and_settings(cue: &mut Cue, line: &str) -> Option<()> {
     at += 3;
     skip(&mut at);
     cue.end = collect_timestamp(s, &mut at)?;
-    settings(cue, &line[at..]);
+    settings(cue, &line[at..], regions);
     Some(())
 }
 
-/// Parses a WebVTT file. `None` when it does not start with the `WEBVTT` signature (the track
-/// fails to load).
-pub fn parse(input: &str) -> Option<Vec<Cue>> {
+/// Parses a WebVTT file into its cues and regions. `None` when it does not start with the
+/// `WEBVTT` signature (the track fails to load).
+pub fn parse(input: &str) -> Option<(Vec<Cue>, Vec<Region>)> {
     let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let text = input
         .replace('\0', "\u{FFFD}")
@@ -246,15 +318,16 @@ pub fn parse(input: &str) -> Option<Vec<Cue>> {
         text: &text,
         at: 0,
         seen_cue: false,
+        regions: Vec::new(),
     };
     p.line();
     let mut cues = Vec::new();
     if p.at >= text.len() {
-        return Some(cues);
+        return Some((cues, p.regions));
     }
     p.at += 1;
     if p.at >= text.len() {
-        return Some(cues);
+        return Some((cues, p.regions));
     }
     // The header.
     if b[p.at] != b'\n' {
@@ -269,13 +342,16 @@ pub fn parse(input: &str) -> Option<Vec<Cue>> {
         }
         p.newlines();
     }
-    Some(cues)
+    Some((cues, p.regions))
 }
 
 struct Parser<'a> {
     text: &'a str,
     at: usize,
     seen_cue: bool,
+    /// The regions defined so far, all before the first cue: a later one with the same
+    /// identifier replaces an earlier one, and one without an identifier cannot be named.
+    regions: Vec<Region>,
 }
 
 impl<'a> Parser<'a> {
@@ -293,13 +369,14 @@ impl<'a> Parser<'a> {
     }
 
     /// §6.1 "collect a WebVTT block": a cue, or `None` for anything else (a comment, a style
-    /// sheet, a region, the header, or a cue whose timings do not parse).
+    /// sheet, the header, or a cue whose timings do not parse). A region joins the regions.
     fn block(&mut self, in_header: bool) -> Option<Cue> {
         let mut line_count = 0;
         let mut previous = self.at;
         let mut buffer = String::new();
         let mut seen_arrow = false;
         let mut cue: Option<Cue> = None;
+        let mut region: Option<Region> = None;
         loop {
             let line = self.line();
             line_count += 1;
@@ -313,7 +390,7 @@ impl<'a> Parser<'a> {
                     previous = self.at;
                     let mut c = Cue::new();
                     c.id = std::mem::take(&mut buffer);
-                    if timings_and_settings(&mut c, line).is_some() {
+                    if timings_and_settings(&mut c, line, &self.regions).is_some() {
                         self.seen_cue = true;
                         cue = Some(c);
                     } else {
@@ -334,7 +411,10 @@ impl<'a> Parser<'a> {
                             .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '\n']))
                             && !buffer.contains("-->")
                     };
-                    if starts("STYLE") || starts("REGION") {
+                    if starts("REGION") {
+                        region = Some(Region::default());
+                        buffer.clear();
+                    } else if starts("STYLE") {
                         buffer.clear();
                     }
                 }
@@ -348,9 +428,18 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let mut cue = cue?;
-        cue.text = buffer;
-        Some(cue)
+        if let Some(mut c) = cue {
+            c.text = buffer;
+            return Some(c);
+        }
+        if let Some(mut r) = region {
+            region_settings(&mut r, &buffer);
+            if !r.id.is_empty() {
+                self.regions.retain(|old| old.id != r.id);
+                self.regions.push(r);
+            }
+        }
+        None
     }
 }
 
@@ -739,7 +828,7 @@ mod tests {
     #[test]
     fn cues() {
         let f = "WEBVTT - a file\n\nNOTE a comment\n\n1\n00:00.000 --> 00:01.000 align:start line:10%\nHello\nworld\n\n00:02.000 --> 00:03.250\n<b>Bold</b>\n";
-        let c = parse(f).unwrap();
+        let c = parse(f).unwrap().0;
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].id, "1");
         assert_eq!((c[0].start, c[0].end), (0.0, 1.0));
@@ -751,9 +840,12 @@ mod tests {
         assert_eq!(c[1].end, 3.25);
         assert!(parse("not a vtt").is_none());
         assert!(parse("WEBVTTX").is_none());
-        assert_eq!(parse("WEBVTT").unwrap().len(), 0);
+        assert_eq!(parse("WEBVTT").unwrap().0.len(), 0);
         assert_eq!(
-            parse("WEBVTT\r\n\r\n00:00.000 --> 00:01.000\r\nx").unwrap()[0].text,
+            parse("WEBVTT\r\n\r\n00:00.000 --> 00:01.000\r\nx")
+                .unwrap()
+                .0[0]
+                .text,
             "x"
         );
     }
@@ -762,13 +854,14 @@ mod tests {
     /// first cue; a cue with bad timings is dropped with its text.
     #[test]
     fn recovery() {
-        let c = parse("WEBVTT\nheader\n00:00.000 --> 00:01.000\na\n00:01.000 --> 00:02.000\nb\n\nbad --> 00:03.000\nlost\n\nid\n00:03.000 --> 00:04.000\nc").unwrap();
+        let c = parse("WEBVTT\nheader\n00:00.000 --> 00:01.000\na\n00:01.000 --> 00:02.000\nb\n\nbad --> 00:03.000\nlost\n\nid\n00:03.000 --> 00:04.000\nc").unwrap().0;
         let t: Vec<(&str, &str)> = c.iter().map(|c| (c.id.as_str(), c.text.as_str())).collect();
         assert_eq!(t, [("", "a"), ("", "b"), ("id", "c")]);
         // An id line, then a second id-looking line: not a cue.
         assert_eq!(
             parse("WEBVTT\n\na\nb\n00:00.000 --> 00:01.000\nx")
                 .unwrap()
+                .0
                 .len(),
             1
         );
@@ -779,6 +872,7 @@ mod tests {
         let c = |s: &str| {
             parse(&format!("WEBVTT\n\n00:00.000 --> 00:01.000 {s}\nx"))
                 .unwrap()
+                .0
                 .remove(0)
         };
         assert_eq!(c("line:-1").line, Some(-1.0));
@@ -792,6 +886,46 @@ mod tests {
         assert_eq!(c("position:101%").position, None);
         assert_eq!(c("size:1.%").size, 100.0);
         assert_eq!(c("align:left").align, "left");
+    }
+
+    /// §6.2: region blocks before the first cue, their settings (the last of a name wins, bad
+    /// values are skipped), a later region replacing an earlier one of the same identifier, one
+    /// without an identifier dropped; §6.3: a cue's `region` names the last region of that
+    /// identifier, or none.
+    #[test]
+    fn regions() {
+        let (cues, regions) = parse(
+            "WEBVTT\n\nREGION\nid:a id:b lines:1 width:40%\n\n\
+             REGION\nid:c lines:x viewportanchor:5%,95% width:101%\n\nREGION\nid:b lines:7\n\n\
+             REGION\nwidth:10%\n\n00:00.000 --> 00:01.000 region:b\nx\n\n\
+             00:00.000 --> 00:01.000 region:c region:zz\ny\n\n\
+             00:00.000 --> 00:01.000 region:c\nz\n\nREGION\nid:late\n",
+        )
+        .unwrap();
+        let ids: Vec<&str> = regions.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b"]);
+        assert_eq!(regions[1].lines, 7);
+        assert_eq!(regions[1].width, 100.0);
+        assert_eq!(regions[0].lines, 3);
+        assert_eq!(regions[0].viewport_anchor, (5.0, 95.0));
+        assert_eq!(regions[0].width, 100.0);
+        let r: Vec<Option<usize>> = cues.iter().map(|c| c.region).collect();
+        assert_eq!(r, [Some(1), None, Some(0)]);
+        let one =
+            parse("WEBVTT\n\nREGION\nid:a lines:1 width:40% regionanchor:10%,20% scroll:up\n")
+                .unwrap()
+                .1;
+        assert_eq!(
+            one[0],
+            Region {
+                id: "a".into(),
+                width: 40.0,
+                lines: 1,
+                region_anchor: (10.0, 20.0),
+                viewport_anchor: (0.0, 100.0),
+                scroll_up: true,
+            }
+        );
     }
 
     #[test]

@@ -5367,6 +5367,42 @@ impl ToJs for ScrollRestoration {
     }
 }
 
+/// `enum ScrollSetting` (webvtt.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollSetting {
+    /// `""`
+    Empty,
+    /// `"up"`
+    Up,
+}
+
+impl ScrollSetting {
+    pub const VALUES: &'static [&'static str] = &["", "up"];
+    const ALL: &'static [ScrollSetting] = &[ScrollSetting::Empty, ScrollSetting::Up];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "ScrollSetting").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for ScrollSetting {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
 /// `enum SecurityPolicyViolationEventDisposition` (CSP.idl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SecurityPolicyViolationEventDisposition {

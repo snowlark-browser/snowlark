@@ -73,6 +73,14 @@ pub trait PseudoElement: Sized + ToCss {
     fn is_in_pseudo_element_tree(&self) -> bool {
         false
     }
+
+    /// Snowlark patch: whether this is the form of a pseudo-element that takes a compound
+    /// selector list matched against the element that stands for it (WebVTT §8.2.1, `::cue()`).
+    /// The argument is kept as an `:is()` right after the pseudo-element, in its compound, and
+    /// serialized back as the function's argument.
+    fn takes_selector_argument(&self) -> bool {
+        false
+    }
 }
 
 /// A trait that represents a pseudo-class.
@@ -358,6 +366,15 @@ pub trait Parser<'i> {
         Err(ParseError::custom(
             SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
         ))
+    }
+
+    /// Snowlark patch: the pseudo-element whose function form `name` takes a compound selector
+    /// list (see `PseudoElement::takes_selector_argument`), if any.
+    fn pseudo_element_with_selector_argument(
+        &self,
+        _name: &str,
+    ) -> Option<<Self::Impl as SelectorImpl>::PseudoElement> {
+        None
     }
 
     fn default_namespace(&self) -> Option<<Self::Impl as SelectorImpl>::NamespaceUrl> {
@@ -2533,7 +2550,20 @@ impl<Impl: SelectorImpl> ToCss for Selector<Impl> {
             // in cssom/serialize-namespaced-type-selectors.html, which the
             // following code tries to match.
             if perform_step_2 {
+                let mut argument_of_pseudo = false;
                 for simple in compound.iter() {
+                    // Snowlark patch: the `:is()` after `::cue` is its argument, `::cue(...)`.
+                    if std::mem::take(&mut argument_of_pseudo) {
+                        if let Component::Is(ref list) = *simple {
+                            dest.write_char('(')?;
+                            serialize_selector_list(list.slice().iter(), dest)?;
+                            dest.write_char(')')?;
+                            continue;
+                        }
+                    }
+                    if let Component::PseudoElement(ref p) = *simple {
+                        argument_of_pseudo = p.takes_selector_argument();
+                    }
                     if let Component::ExplicitUniversalType = *simple {
                         // Can't have a namespace followed by a pseudo-element
                         // selector followed by a universal selector in the same
@@ -2985,6 +3015,8 @@ where
 enum SimpleSelectorParseResult<Impl: SelectorImpl> {
     SimpleSelector(Component<Impl>),
     PseudoElement(Impl::PseudoElement),
+    /// Snowlark patch: `::cue(<compound-selector-list>)`.
+    PseudoElementWithSelector(Impl::PseudoElement, SelectorList<Impl>),
     SlottedPseudo(Selector<Impl>),
     PartPseudo(Box<[Impl::Identifier]>),
 }
@@ -3438,6 +3470,15 @@ where
                 builder.push_combinator(Combinator::SlotAssignment);
                 builder.push_simple_selector(Component::Slotted(selector));
             },
+            SimpleSelectorParseResult::PseudoElementWithSelector(p, list) => {
+                state.insert(SelectorParsingState::AFTER_NON_ELEMENT_BACKED_PSEUDO);
+                if !p.accepts_state_pseudo_classes() {
+                    state.insert(SelectorParsingState::AFTER_NON_STATEFUL_PSEUDO_ELEMENT);
+                }
+                builder.push_combinator(Combinator::PseudoElement);
+                builder.push_simple_selector(Component::PseudoElement(p));
+                builder.push_simple_selector(Component::Is(list));
+            },
             SimpleSelectorParseResult::PseudoElement(p) => {
                 if p.parses_as_element_backed() {
                     state.insert(SelectorParsingState::AFTER_PART_LIKE);
@@ -3734,6 +3775,30 @@ where
                             parse_inner_compound_selector(parser, input, state)
                         })?;
                         return Ok(Some(SimpleSelectorParseResult::SlottedPseudo(selector)));
+                    }
+                    if let Some(p) = P::pseudo_element_with_selector_argument(parser, name.as_ref())
+                    {
+                        if state.intersects(
+                            SelectorParsingState::AFTER_BEFORE_OR_AFTER_PSEUDO
+                                | SelectorParsingState::AFTER_SLOTTED,
+                        ) {
+                            return Err(ParseError::custom(SelectorParseErrorKind::InvalidState));
+                        }
+                        let list = input.parse_nested_block(|input| {
+                            SelectorList::parse_with_state(
+                                parser,
+                                input,
+                                state
+                                    | SelectorParsingState::SKIP_DEFAULT_NAMESPACE
+                                    | SelectorParsingState::DISALLOW_PSEUDOS
+                                    | SelectorParsingState::DISALLOW_COMBINATORS,
+                                ForgivingParsing::No,
+                                ParseRelative::No,
+                            )
+                        })?;
+                        return Ok(Some(SimpleSelectorParseResult::PseudoElementWithSelector(
+                            p, list,
+                        )));
                     }
                     let name = name.clone();
                     input.parse_nested_block(|input| {

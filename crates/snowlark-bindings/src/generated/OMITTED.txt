@@ -123,7 +123,6 @@ ServiceWorkerRegistration.periodicSync: interface PeriodicSyncManager is not gen
 ServiceWorkerRegistration.pushManager: interface PushManager is not generated
 ServiceWorkerRegistration.sync: interface SyncManager is not generated
 StorageManager.getDirectory(): interface FileSystemDirectoryHandle is not generated
-VTTCue.region: interface VTTRegion is not generated
 WebGL2RenderingContext.drawingBufferStorage: sized drawing buffer formats are not implemented
 WebGL2RenderingContext.makeXRCompatible: WebXR is not implemented
 WebGLRenderingContext.drawingBufferStorage: sized drawing buffer formats are not implemented

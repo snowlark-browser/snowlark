@@ -3,16 +3,17 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! The objects around media elements: `MediaError` (§4.8.11.1), `TimeRanges` (§4.8.11.7), the
-//! audio, video and text track lists and tracks (§4.8.11.11), cues and `VTTCue` (WebVTT §8),
+//! audio, video and text track lists and tracks (§4.8.11.11), cues, `VTTCue` and `VTTRegion` (WebVTT §8),
 //! `TrackEvent`, `VideoPlaybackQuality` (Media Playback Quality), and `<track>` elements' text
 //! tracks with their WebVTT loading.
 
 use snowlark_bindings::generated::{
     self as g, AlignSetting, AudioTrackImpl, AudioTrackListImpl, AutoKeyword, DirectionSetting,
-    DoubleOrAutoKeyword, LineAlignSetting, MediaErrorImpl, PositionAlignSetting, TextTrackCueImpl,
-    TextTrackCueListImpl, TextTrackImpl, TextTrackKind, TextTrackListImpl, TextTrackMode,
-    TimeRangesImpl, TrackEventImpl, VTTCueImpl, VideoPlaybackQualityImpl, VideoTrackImpl,
-    VideoTrackListImpl, VideoTrackOrAudioTrackOrTextTrack,
+    DoubleOrAutoKeyword, LineAlignSetting, MediaErrorImpl, PositionAlignSetting, ScrollSetting,
+    TextTrackCueImpl, TextTrackCueListImpl, TextTrackImpl, TextTrackKind, TextTrackListImpl,
+    TextTrackMode, TimeRangesImpl, TrackEventImpl, VTTCueImpl, VTTRegionImpl,
+    VideoPlaybackQualityImpl, VideoTrackImpl, VideoTrackListImpl,
+    VideoTrackOrAudioTrackOrTextTrack,
 };
 use snowlark_bindings::rt::{self, Cx, DomStr, ExceptionName, Handle};
 use snowlark_bindings::InterfaceId;
@@ -78,6 +79,8 @@ pub struct CueData {
     /// When it was last added to a track: the third key of the list of cues' order.
     pub order: u64,
     pub vtt: crate::media::vtt::Cue,
+    /// Its region (a `VTTRegion`).
+    pub region: Option<Handle>,
 }
 
 /// A media object that is not a node.
@@ -95,6 +98,7 @@ pub enum MediaObject {
     TextTrack(Box<TextTrackData>),
     CueList(Vec<Handle>),
     Cue(Box<CueData>),
+    Region(Box<crate::media::vtt::Region>),
     PlaybackQuality {
         creation: f64,
         total: u32,
@@ -141,6 +145,7 @@ impl MediaObject {
             MediaObject::TextTrack(_) => InterfaceId::TextTrack,
             MediaObject::CueList(_) => InterfaceId::TextTrackCueList,
             MediaObject::Cue(_) => InterfaceId::VTTCue,
+            MediaObject::Region(_) => InterfaceId::VTTRegion,
             MediaObject::PlaybackQuality { .. } => InterfaceId::VideoPlaybackQuality,
             MediaObject::MediaSource(_) => InterfaceId::MediaSource,
             MediaObject::SourceBuffer(_) => InterfaceId::SourceBuffer,
@@ -171,7 +176,7 @@ impl MediaObject {
                 out.extend(t.list);
             }
             MediaObject::CueList(c) => out.extend(c),
-            MediaObject::Cue(c) => out.extend(c.track),
+            MediaObject::Cue(c) => out.extend(c.track.iter().chain(&c.region)),
             MediaObject::MediaSource(s) => s.refs(out),
             MediaObject::SourceBuffer(b) => b.refs(out),
             MediaObject::SourceBufferList { source, .. } => out.push(*source),
@@ -699,9 +704,15 @@ impl Engine {
         if self.text_track(track).load_gen != gen {
             return;
         }
-        let cues = body.as_deref().and_then(crate::media::vtt::parse);
-        let ok = cues.is_some();
-        for c in cues.unwrap_or_default() {
+        let parsed = body.as_deref().and_then(crate::media::vtt::parse);
+        let ok = parsed.is_some();
+        let (cues, regions) = parsed.unwrap_or_default();
+        let regions: Vec<Handle> = regions
+            .into_iter()
+            .map(|r| self.alloc(Object::Media(Box::new(MediaObject::Region(Box::new(r))))))
+            .collect();
+        for c in cues {
+            let region = c.region.map(|i| regions[i]);
             let cue = self.alloc(Object::Media(Box::new(MediaObject::Cue(Box::new(
                 CueData {
                     id: c.id.clone(),
@@ -711,6 +722,7 @@ impl Engine {
                     track: None,
                     order: 0,
                     vtt: c,
+                    region,
                 },
             )))));
             self.add_cue(track, cue);
@@ -1331,6 +1343,94 @@ fn line_value(v: Option<f64>) -> DoubleOrAutoKeyword {
     }
 }
 
+impl Engine {
+    fn vtt_region<R>(&self, h: Handle, f: impl FnOnce(&mut crate::media::vtt::Region) -> R) -> R {
+        self.mo_mut(h, |o| match o {
+            MediaObject::Region(r) => f(r),
+            _ => panic!("not a region"),
+        })
+    }
+
+    /// WebVTT §8.3: a percentage attribute of a region set outside 0..=100 throws IndexSizeError.
+    fn set_region_percentage(
+        &self,
+        this: Handle,
+        value: f64,
+        f: impl FnOnce(&mut crate::media::vtt::Region, f64),
+    ) -> rt::Result<()> {
+        if !(0.0..=100.0).contains(&value) {
+            return Err(exception(
+                ExceptionName::IndexSizeError,
+                "The value is outside 0..100",
+            ));
+        }
+        self.vtt_region(this, |r| f(r, value));
+        Ok(())
+    }
+}
+
+/// WebVTT §8.3 `VTTRegion`: a region's settings, with the defaults of §3.3.
+impl VTTRegionImpl for Engine {
+    fn constructor(&self, _cx: &mut Cx) -> rt::Result<Handle> {
+        Ok(self.alloc(Object::Media(Box::new(MediaObject::Region(Box::default())))))
+    }
+    fn id(&self, this: Handle) -> DomStr<'_> {
+        DomStr::Owned(self.vtt_region(this, |r| r.id.clone()))
+    }
+    fn set_id(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
+        self.vtt_region(this, |r| r.id = value.to_owned());
+        Ok(())
+    }
+    fn width(&self, this: Handle) -> f64 {
+        self.vtt_region(this, |r| r.width)
+    }
+    fn set_width(&self, _cx: &mut Cx, this: Handle, value: f64) -> rt::Result<()> {
+        self.set_region_percentage(this, value, |r, v| r.width = v)
+    }
+    fn lines(&self, this: Handle) -> u32 {
+        self.vtt_region(this, |r| r.lines)
+    }
+    fn set_lines(&self, _cx: &mut Cx, this: Handle, value: u32) -> rt::Result<()> {
+        self.vtt_region(this, |r| r.lines = value);
+        Ok(())
+    }
+    fn region_anchor_x(&self, this: Handle) -> f64 {
+        self.vtt_region(this, |r| r.region_anchor.0)
+    }
+    fn set_region_anchor_x(&self, _cx: &mut Cx, this: Handle, value: f64) -> rt::Result<()> {
+        self.set_region_percentage(this, value, |r, v| r.region_anchor.0 = v)
+    }
+    fn region_anchor_y(&self, this: Handle) -> f64 {
+        self.vtt_region(this, |r| r.region_anchor.1)
+    }
+    fn set_region_anchor_y(&self, _cx: &mut Cx, this: Handle, value: f64) -> rt::Result<()> {
+        self.set_region_percentage(this, value, |r, v| r.region_anchor.1 = v)
+    }
+    fn viewport_anchor_x(&self, this: Handle) -> f64 {
+        self.vtt_region(this, |r| r.viewport_anchor.0)
+    }
+    fn set_viewport_anchor_x(&self, _cx: &mut Cx, this: Handle, value: f64) -> rt::Result<()> {
+        self.set_region_percentage(this, value, |r, v| r.viewport_anchor.0 = v)
+    }
+    fn viewport_anchor_y(&self, this: Handle) -> f64 {
+        self.vtt_region(this, |r| r.viewport_anchor.1)
+    }
+    fn set_viewport_anchor_y(&self, _cx: &mut Cx, this: Handle, value: f64) -> rt::Result<()> {
+        self.set_region_percentage(this, value, |r, v| r.viewport_anchor.1 = v)
+    }
+    fn scroll(&self, this: Handle) -> ScrollSetting {
+        if self.vtt_region(this, |r| r.scroll_up) {
+            ScrollSetting::Up
+        } else {
+            ScrollSetting::Empty
+        }
+    }
+    fn set_scroll(&self, _cx: &mut Cx, this: Handle, value: ScrollSetting) -> rt::Result<()> {
+        self.vtt_region(this, |r| r.scroll_up = matches!(value, ScrollSetting::Up));
+        Ok(())
+    }
+}
+
 impl VTTCueImpl for Engine {
     fn constructor(
         &self,
@@ -1352,8 +1452,16 @@ impl VTTCueImpl for Engine {
                 track: None,
                 order: 0,
                 vtt,
+                region: None,
             },
         ))))))
+    }
+    fn region(&self, this: Handle) -> Option<Handle> {
+        self.cue(this).region
+    }
+    fn set_region(&self, _cx: &mut Cx, this: Handle, value: Option<Handle>) -> rt::Result<()> {
+        self.cue_mut(this, |c| c.region = value);
+        Ok(())
     }
     fn vertical(&self, this: Handle) -> DirectionSetting {
         match self.cue(this).vtt.vertical.as_str() {

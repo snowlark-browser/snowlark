@@ -625,6 +625,7 @@ pub const SCOPE: &[&str] = &[
     "TextTrackCueList",
     "TextTrackCue",
     "VTTCue",
+    "VTTRegion",
     "TrackEvent",
     // Media Playback Quality.
     "VideoPlaybackQuality",

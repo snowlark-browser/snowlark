@@ -950,6 +950,7 @@ fn find_bucket<'a>(
     let mut current_bucket = Bucket::Universal;
 
     loop {
+        let disjoint_before = disjoint_buckets.len();
         for ss in &mut iter {
             let new_bucket =
                 specific_bucket_for(ss, quirks_mode, disjoint_buckets, bucket_matches, nested);
@@ -968,7 +969,19 @@ fn find_bucket<'a>(
         // pseudo-classes may appear before them.
         match iter.next_sequence() {
             None => break,
-            Some(Combinator::PseudoElement) => continue,
+            Some(Combinator::PseudoElement) => {
+                // Snowlark patch: the compound of a pseudo-element is matched against the
+                // element that stands for it (`::cue(b)`), while rules are looked up by the
+                // originating element: buckets come from the originating compound only.
+                if current_bucket != Bucket::Universal
+                    || disjoint_buckets.len() != disjoint_before
+                {
+                    current_bucket = Bucket::Universal;
+                    disjoint_buckets.truncate(disjoint_before);
+                    *bucket_matches = BucketMatches::Unknown;
+                }
+                continue;
+            },
             Some(..) => {
                 // We need to match the combinator.
                 if *bucket_matches != BucketMatches::Unknown {

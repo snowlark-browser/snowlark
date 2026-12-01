@@ -742,6 +742,13 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    timeline's units); a new style updates its keyframes, timing and range in place, and a change between a
    time-based and a progress-based timeline starts it again. `animations_equals` compares the timelines and ranges
    too, so a change of them alone updates the animations.
+119. **`::cue`, `::cue()`, `:past` and `:future` in the servo build** (`servo/selector_parser.rs`,
+   `selector_map.rs`; WebVTT §8.2): `PseudoElement::Cue` (`::cue`) and `CueFunction` (`::cue(...)`, whose
+   argument the selectors crate keeps as an `:is()` in the pseudo-element's compound) are implemented,
+   element-backed pseudo-elements with the `APPLIES_TO_CUE` property restriction. `:past` and `:future` parse
+   and match no element yet. A selector's buckets in the rule hash come from its originating compound only
+   (`find_bucket`): a pseudo-element's compound is matched against the element that stands for it, while rules
+   are looked up by the originating element.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

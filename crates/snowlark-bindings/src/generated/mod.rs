@@ -1235,6 +1235,8 @@ pub mod user_activation;
 pub use user_activation::UserActivationImpl;
 pub mod vtt_cue;
 pub use vtt_cue::VTTCueImpl;
+pub mod vtt_region;
+pub use vtt_region::VTTRegionImpl;
 pub mod validity_state;
 pub use validity_state::ValidityStateImpl;
 pub mod video_playback_quality;
@@ -2497,106 +2499,108 @@ pub mod ids {
     pub const URL_SEARCH_PARAMS_END: u16 = 555;
     pub const USER_ACTIVATION: u16 = 555;
     pub const USER_ACTIVATION_END: u16 = 556;
-    pub const VALIDITY_STATE: u16 = 556;
-    pub const VALIDITY_STATE_END: u16 = 557;
-    pub const VIDEO_PLAYBACK_QUALITY: u16 = 557;
-    pub const VIDEO_PLAYBACK_QUALITY_END: u16 = 558;
-    pub const VIDEO_TRACK: u16 = 558;
-    pub const VIDEO_TRACK_END: u16 = 559;
-    pub const VIEW_TRANSITION: u16 = 559;
-    pub const VIEW_TRANSITION_END: u16 = 560;
-    pub const VIEW_TRANSITION_TYPE_SET: u16 = 560;
-    pub const VIEW_TRANSITION_TYPE_SET_END: u16 = 561;
-    pub const WEBGL_BLEND_FUNC_EXTENDED: u16 = 561;
-    pub const WEBGL_BLEND_FUNC_EXTENDED_END: u16 = 562;
-    pub const WEBGL_CLIP_CULL_DISTANCE: u16 = 562;
-    pub const WEBGL_CLIP_CULL_DISTANCE_END: u16 = 563;
-    pub const WEBGL_COLOR_BUFFER_FLOAT: u16 = 563;
-    pub const WEBGL_COLOR_BUFFER_FLOAT_END: u16 = 564;
-    pub const WEBGL_COMPRESSED_TEXTURE_ASTC: u16 = 564;
-    pub const WEBGL_COMPRESSED_TEXTURE_ASTC_END: u16 = 565;
-    pub const WEBGL_COMPRESSED_TEXTURE_ETC: u16 = 565;
-    pub const WEBGL_COMPRESSED_TEXTURE_ETC_END: u16 = 566;
-    pub const WEBGL_COMPRESSED_TEXTURE_ETC1: u16 = 566;
-    pub const WEBGL_COMPRESSED_TEXTURE_ETC1_END: u16 = 567;
-    pub const WEBGL_COMPRESSED_TEXTURE_S3TC: u16 = 567;
-    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_END: u16 = 568;
-    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_SRGB: u16 = 568;
-    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_SRGB_END: u16 = 569;
-    pub const WEBGL_DEBUG_RENDERER_INFO: u16 = 569;
-    pub const WEBGL_DEBUG_RENDERER_INFO_END: u16 = 570;
-    pub const WEBGL_DEPTH_TEXTURE: u16 = 570;
-    pub const WEBGL_DEPTH_TEXTURE_END: u16 = 571;
-    pub const WEBGL_DRAW_BUFFERS: u16 = 571;
-    pub const WEBGL_DRAW_BUFFERS_END: u16 = 572;
-    pub const WEBGL_LOSE_CONTEXT: u16 = 572;
-    pub const WEBGL_LOSE_CONTEXT_END: u16 = 573;
-    pub const WEBGL_MULTI_DRAW: u16 = 573;
-    pub const WEBGL_MULTI_DRAW_END: u16 = 574;
-    pub const WEBGL_POLYGON_MODE: u16 = 574;
-    pub const WEBGL_POLYGON_MODE_END: u16 = 575;
-    pub const WEBGL_PROVOKING_VERTEX: u16 = 575;
-    pub const WEBGL_PROVOKING_VERTEX_END: u16 = 576;
-    pub const WEBGL_RENDER_SHARED_EXPONENT: u16 = 576;
-    pub const WEBGL_RENDER_SHARED_EXPONENT_END: u16 = 577;
-    pub const WEBGL_STENCIL_TEXTURING: u16 = 577;
-    pub const WEBGL_STENCIL_TEXTURING_END: u16 = 578;
-    pub const WEB_GL2_RENDERING_CONTEXT: u16 = 578;
-    pub const WEB_GL2_RENDERING_CONTEXT_END: u16 = 579;
-    pub const WEB_GL_ACTIVE_INFO: u16 = 579;
-    pub const WEB_GL_ACTIVE_INFO_END: u16 = 580;
-    pub const WEB_GL_OBJECT: u16 = 580;
-    pub const WEB_GL_OBJECT_END: u16 = 593;
-    pub const WEB_GL_BUFFER: u16 = 581;
-    pub const WEB_GL_BUFFER_END: u16 = 582;
-    pub const WEB_GL_FRAMEBUFFER: u16 = 582;
-    pub const WEB_GL_FRAMEBUFFER_END: u16 = 583;
-    pub const WEB_GL_PROGRAM: u16 = 583;
-    pub const WEB_GL_PROGRAM_END: u16 = 584;
-    pub const WEB_GL_QUERY: u16 = 584;
-    pub const WEB_GL_QUERY_END: u16 = 585;
-    pub const WEB_GL_RENDERBUFFER: u16 = 585;
-    pub const WEB_GL_RENDERBUFFER_END: u16 = 586;
-    pub const WEB_GL_SAMPLER: u16 = 586;
-    pub const WEB_GL_SAMPLER_END: u16 = 587;
-    pub const WEB_GL_SHADER: u16 = 587;
-    pub const WEB_GL_SHADER_END: u16 = 588;
-    pub const WEB_GL_SYNC: u16 = 588;
-    pub const WEB_GL_SYNC_END: u16 = 589;
-    pub const WEB_GL_TEXTURE: u16 = 589;
-    pub const WEB_GL_TEXTURE_END: u16 = 590;
-    pub const WEB_GL_TRANSFORM_FEEDBACK: u16 = 590;
-    pub const WEB_GL_TRANSFORM_FEEDBACK_END: u16 = 591;
-    pub const WEB_GL_VERTEX_ARRAY_OBJECT: u16 = 591;
-    pub const WEB_GL_VERTEX_ARRAY_OBJECT_END: u16 = 592;
-    pub const WEB_GL_VERTEX_ARRAY_OBJECT_OES: u16 = 592;
-    pub const WEB_GL_VERTEX_ARRAY_OBJECT_OES_END: u16 = 593;
-    pub const WEB_GL_RENDERING_CONTEXT: u16 = 593;
-    pub const WEB_GL_RENDERING_CONTEXT_END: u16 = 594;
-    pub const WEB_GL_SHADER_PRECISION_FORMAT: u16 = 594;
-    pub const WEB_GL_SHADER_PRECISION_FORMAT_END: u16 = 595;
-    pub const WEB_GL_UNIFORM_LOCATION: u16 = 595;
-    pub const WEB_GL_UNIFORM_LOCATION_END: u16 = 596;
-    pub const WORKER_LOCATION: u16 = 596;
-    pub const WORKER_LOCATION_END: u16 = 597;
-    pub const WORKER_NAVIGATOR: u16 = 597;
-    pub const WORKER_NAVIGATOR_END: u16 = 598;
-    pub const WRITABLE_STREAM: u16 = 598;
-    pub const WRITABLE_STREAM_END: u16 = 599;
-    pub const WRITABLE_STREAM_DEFAULT_CONTROLLER: u16 = 599;
-    pub const WRITABLE_STREAM_DEFAULT_CONTROLLER_END: u16 = 600;
-    pub const WRITABLE_STREAM_DEFAULT_WRITER: u16 = 600;
-    pub const WRITABLE_STREAM_DEFAULT_WRITER_END: u16 = 601;
-    pub const XML_SERIALIZER: u16 = 601;
-    pub const XML_SERIALIZER_END: u16 = 602;
-    pub const X_PATH_EVALUATOR: u16 = 602;
-    pub const X_PATH_EVALUATOR_END: u16 = 603;
-    pub const X_PATH_EXPRESSION: u16 = 603;
-    pub const X_PATH_EXPRESSION_END: u16 = 604;
-    pub const X_PATH_RESULT: u16 = 604;
-    pub const X_PATH_RESULT_END: u16 = 605;
+    pub const VTT_REGION: u16 = 556;
+    pub const VTT_REGION_END: u16 = 557;
+    pub const VALIDITY_STATE: u16 = 557;
+    pub const VALIDITY_STATE_END: u16 = 558;
+    pub const VIDEO_PLAYBACK_QUALITY: u16 = 558;
+    pub const VIDEO_PLAYBACK_QUALITY_END: u16 = 559;
+    pub const VIDEO_TRACK: u16 = 559;
+    pub const VIDEO_TRACK_END: u16 = 560;
+    pub const VIEW_TRANSITION: u16 = 560;
+    pub const VIEW_TRANSITION_END: u16 = 561;
+    pub const VIEW_TRANSITION_TYPE_SET: u16 = 561;
+    pub const VIEW_TRANSITION_TYPE_SET_END: u16 = 562;
+    pub const WEBGL_BLEND_FUNC_EXTENDED: u16 = 562;
+    pub const WEBGL_BLEND_FUNC_EXTENDED_END: u16 = 563;
+    pub const WEBGL_CLIP_CULL_DISTANCE: u16 = 563;
+    pub const WEBGL_CLIP_CULL_DISTANCE_END: u16 = 564;
+    pub const WEBGL_COLOR_BUFFER_FLOAT: u16 = 564;
+    pub const WEBGL_COLOR_BUFFER_FLOAT_END: u16 = 565;
+    pub const WEBGL_COMPRESSED_TEXTURE_ASTC: u16 = 565;
+    pub const WEBGL_COMPRESSED_TEXTURE_ASTC_END: u16 = 566;
+    pub const WEBGL_COMPRESSED_TEXTURE_ETC: u16 = 566;
+    pub const WEBGL_COMPRESSED_TEXTURE_ETC_END: u16 = 567;
+    pub const WEBGL_COMPRESSED_TEXTURE_ETC1: u16 = 567;
+    pub const WEBGL_COMPRESSED_TEXTURE_ETC1_END: u16 = 568;
+    pub const WEBGL_COMPRESSED_TEXTURE_S3TC: u16 = 568;
+    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_END: u16 = 569;
+    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_SRGB: u16 = 569;
+    pub const WEBGL_COMPRESSED_TEXTURE_S3TC_SRGB_END: u16 = 570;
+    pub const WEBGL_DEBUG_RENDERER_INFO: u16 = 570;
+    pub const WEBGL_DEBUG_RENDERER_INFO_END: u16 = 571;
+    pub const WEBGL_DEPTH_TEXTURE: u16 = 571;
+    pub const WEBGL_DEPTH_TEXTURE_END: u16 = 572;
+    pub const WEBGL_DRAW_BUFFERS: u16 = 572;
+    pub const WEBGL_DRAW_BUFFERS_END: u16 = 573;
+    pub const WEBGL_LOSE_CONTEXT: u16 = 573;
+    pub const WEBGL_LOSE_CONTEXT_END: u16 = 574;
+    pub const WEBGL_MULTI_DRAW: u16 = 574;
+    pub const WEBGL_MULTI_DRAW_END: u16 = 575;
+    pub const WEBGL_POLYGON_MODE: u16 = 575;
+    pub const WEBGL_POLYGON_MODE_END: u16 = 576;
+    pub const WEBGL_PROVOKING_VERTEX: u16 = 576;
+    pub const WEBGL_PROVOKING_VERTEX_END: u16 = 577;
+    pub const WEBGL_RENDER_SHARED_EXPONENT: u16 = 577;
+    pub const WEBGL_RENDER_SHARED_EXPONENT_END: u16 = 578;
+    pub const WEBGL_STENCIL_TEXTURING: u16 = 578;
+    pub const WEBGL_STENCIL_TEXTURING_END: u16 = 579;
+    pub const WEB_GL2_RENDERING_CONTEXT: u16 = 579;
+    pub const WEB_GL2_RENDERING_CONTEXT_END: u16 = 580;
+    pub const WEB_GL_ACTIVE_INFO: u16 = 580;
+    pub const WEB_GL_ACTIVE_INFO_END: u16 = 581;
+    pub const WEB_GL_OBJECT: u16 = 581;
+    pub const WEB_GL_OBJECT_END: u16 = 594;
+    pub const WEB_GL_BUFFER: u16 = 582;
+    pub const WEB_GL_BUFFER_END: u16 = 583;
+    pub const WEB_GL_FRAMEBUFFER: u16 = 583;
+    pub const WEB_GL_FRAMEBUFFER_END: u16 = 584;
+    pub const WEB_GL_PROGRAM: u16 = 584;
+    pub const WEB_GL_PROGRAM_END: u16 = 585;
+    pub const WEB_GL_QUERY: u16 = 585;
+    pub const WEB_GL_QUERY_END: u16 = 586;
+    pub const WEB_GL_RENDERBUFFER: u16 = 586;
+    pub const WEB_GL_RENDERBUFFER_END: u16 = 587;
+    pub const WEB_GL_SAMPLER: u16 = 587;
+    pub const WEB_GL_SAMPLER_END: u16 = 588;
+    pub const WEB_GL_SHADER: u16 = 588;
+    pub const WEB_GL_SHADER_END: u16 = 589;
+    pub const WEB_GL_SYNC: u16 = 589;
+    pub const WEB_GL_SYNC_END: u16 = 590;
+    pub const WEB_GL_TEXTURE: u16 = 590;
+    pub const WEB_GL_TEXTURE_END: u16 = 591;
+    pub const WEB_GL_TRANSFORM_FEEDBACK: u16 = 591;
+    pub const WEB_GL_TRANSFORM_FEEDBACK_END: u16 = 592;
+    pub const WEB_GL_VERTEX_ARRAY_OBJECT: u16 = 592;
+    pub const WEB_GL_VERTEX_ARRAY_OBJECT_END: u16 = 593;
+    pub const WEB_GL_VERTEX_ARRAY_OBJECT_OES: u16 = 593;
+    pub const WEB_GL_VERTEX_ARRAY_OBJECT_OES_END: u16 = 594;
+    pub const WEB_GL_RENDERING_CONTEXT: u16 = 594;
+    pub const WEB_GL_RENDERING_CONTEXT_END: u16 = 595;
+    pub const WEB_GL_SHADER_PRECISION_FORMAT: u16 = 595;
+    pub const WEB_GL_SHADER_PRECISION_FORMAT_END: u16 = 596;
+    pub const WEB_GL_UNIFORM_LOCATION: u16 = 596;
+    pub const WEB_GL_UNIFORM_LOCATION_END: u16 = 597;
+    pub const WORKER_LOCATION: u16 = 597;
+    pub const WORKER_LOCATION_END: u16 = 598;
+    pub const WORKER_NAVIGATOR: u16 = 598;
+    pub const WORKER_NAVIGATOR_END: u16 = 599;
+    pub const WRITABLE_STREAM: u16 = 599;
+    pub const WRITABLE_STREAM_END: u16 = 600;
+    pub const WRITABLE_STREAM_DEFAULT_CONTROLLER: u16 = 600;
+    pub const WRITABLE_STREAM_DEFAULT_CONTROLLER_END: u16 = 601;
+    pub const WRITABLE_STREAM_DEFAULT_WRITER: u16 = 601;
+    pub const WRITABLE_STREAM_DEFAULT_WRITER_END: u16 = 602;
+    pub const XML_SERIALIZER: u16 = 602;
+    pub const XML_SERIALIZER_END: u16 = 603;
+    pub const X_PATH_EVALUATOR: u16 = 603;
+    pub const X_PATH_EVALUATOR_END: u16 = 604;
+    pub const X_PATH_EXPRESSION: u16 = 604;
+    pub const X_PATH_EXPRESSION_END: u16 = 605;
+    pub const X_PATH_RESULT: u16 = 605;
+    pub const X_PATH_RESULT_END: u16 = 606;
     /// The number of generated interfaces.
-    pub const COUNT: usize = 604;
+    pub const COUNT: usize = 605;
 }
 
 /// The generated interfaces; the engine names an object's most derived one in `Host::interface_of`.
@@ -3159,55 +3163,56 @@ pub enum InterfaceId {
     URLPattern = 553,
     URLSearchParams = 554,
     UserActivation = 555,
-    ValidityState = 556,
-    VideoPlaybackQuality = 557,
-    VideoTrack = 558,
-    ViewTransition = 559,
-    ViewTransitionTypeSet = 560,
-    WEBGL_blend_func_extended = 561,
-    WEBGL_clip_cull_distance = 562,
-    WEBGL_color_buffer_float = 563,
-    WEBGL_compressed_texture_astc = 564,
-    WEBGL_compressed_texture_etc = 565,
-    WEBGL_compressed_texture_etc1 = 566,
-    WEBGL_compressed_texture_s3tc = 567,
-    WEBGL_compressed_texture_s3tc_srgb = 568,
-    WEBGL_debug_renderer_info = 569,
-    WEBGL_depth_texture = 570,
-    WEBGL_draw_buffers = 571,
-    WEBGL_lose_context = 572,
-    WEBGL_multi_draw = 573,
-    WEBGL_polygon_mode = 574,
-    WEBGL_provoking_vertex = 575,
-    WEBGL_render_shared_exponent = 576,
-    WEBGL_stencil_texturing = 577,
-    WebGL2RenderingContext = 578,
-    WebGLActiveInfo = 579,
-    WebGLObject = 580,
-    WebGLBuffer = 581,
-    WebGLFramebuffer = 582,
-    WebGLProgram = 583,
-    WebGLQuery = 584,
-    WebGLRenderbuffer = 585,
-    WebGLSampler = 586,
-    WebGLShader = 587,
-    WebGLSync = 588,
-    WebGLTexture = 589,
-    WebGLTransformFeedback = 590,
-    WebGLVertexArrayObject = 591,
-    WebGLVertexArrayObjectOES = 592,
-    WebGLRenderingContext = 593,
-    WebGLShaderPrecisionFormat = 594,
-    WebGLUniformLocation = 595,
-    WorkerLocation = 596,
-    WorkerNavigator = 597,
-    WritableStream = 598,
-    WritableStreamDefaultController = 599,
-    WritableStreamDefaultWriter = 600,
-    XMLSerializer = 601,
-    XPathEvaluator = 602,
-    XPathExpression = 603,
-    XPathResult = 604,
+    VTTRegion = 556,
+    ValidityState = 557,
+    VideoPlaybackQuality = 558,
+    VideoTrack = 559,
+    ViewTransition = 560,
+    ViewTransitionTypeSet = 561,
+    WEBGL_blend_func_extended = 562,
+    WEBGL_clip_cull_distance = 563,
+    WEBGL_color_buffer_float = 564,
+    WEBGL_compressed_texture_astc = 565,
+    WEBGL_compressed_texture_etc = 566,
+    WEBGL_compressed_texture_etc1 = 567,
+    WEBGL_compressed_texture_s3tc = 568,
+    WEBGL_compressed_texture_s3tc_srgb = 569,
+    WEBGL_debug_renderer_info = 570,
+    WEBGL_depth_texture = 571,
+    WEBGL_draw_buffers = 572,
+    WEBGL_lose_context = 573,
+    WEBGL_multi_draw = 574,
+    WEBGL_polygon_mode = 575,
+    WEBGL_provoking_vertex = 576,
+    WEBGL_render_shared_exponent = 577,
+    WEBGL_stencil_texturing = 578,
+    WebGL2RenderingContext = 579,
+    WebGLActiveInfo = 580,
+    WebGLObject = 581,
+    WebGLBuffer = 582,
+    WebGLFramebuffer = 583,
+    WebGLProgram = 584,
+    WebGLQuery = 585,
+    WebGLRenderbuffer = 586,
+    WebGLSampler = 587,
+    WebGLShader = 588,
+    WebGLSync = 589,
+    WebGLTexture = 590,
+    WebGLTransformFeedback = 591,
+    WebGLVertexArrayObject = 592,
+    WebGLVertexArrayObjectOES = 593,
+    WebGLRenderingContext = 594,
+    WebGLShaderPrecisionFormat = 595,
+    WebGLUniformLocation = 596,
+    WorkerLocation = 597,
+    WorkerNavigator = 598,
+    WritableStream = 599,
+    WritableStreamDefaultController = 600,
+    WritableStreamDefaultWriter = 601,
+    XMLSerializer = 602,
+    XPathEvaluator = 603,
+    XPathExpression = 604,
+    XPathResult = 605,
 }
 
 impl InterfaceId {
@@ -3772,6 +3777,7 @@ impl InterfaceId {
             InterfaceId::URLPattern => "URLPattern",
             InterfaceId::URLSearchParams => "URLSearchParams",
             InterfaceId::UserActivation => "UserActivation",
+            InterfaceId::VTTRegion => "VTTRegion",
             InterfaceId::ValidityState => "ValidityState",
             InterfaceId::VideoPlaybackQuality => "VideoPlaybackQuality",
             InterfaceId::VideoTrack => "VideoTrack",
@@ -4443,6 +4449,7 @@ pub trait Dom:
     + URLSearchParamsImpl
     + UserActivationImpl
     + VTTCueImpl
+    + VTTRegionImpl
     + ValidityStateImpl
     + VideoPlaybackQualityImpl
     + VideoTrackImpl
@@ -5136,6 +5143,7 @@ impl<T> Dom for T where
         + URLSearchParamsImpl
         + UserActivationImpl
         + VTTCueImpl
+        + VTTRegionImpl
         + ValidityStateImpl
         + VideoPlaybackQualityImpl
         + VideoTrackImpl
@@ -5828,6 +5836,7 @@ macro_rules! for_each_trait {
         $m!(URLSearchParamsImpl);
         $m!(UserActivationImpl);
         $m!(VTTCueImpl);
+        $m!(VTTRegionImpl);
         $m!(ValidityStateImpl);
         $m!(VideoPlaybackQualityImpl);
         $m!(VideoTrackImpl);
@@ -7760,6 +7769,8 @@ pub fn init_isolate<D: Dom>(
     st.set_template(ids::URL_SEARCH_PARAMS, scope, t_url_search_params);
     let t_user_activation = user_activation::template::<D>(scope, None, &options);
     st.set_template(ids::USER_ACTIVATION, scope, t_user_activation);
+    let t_vtt_region = vtt_region::template::<D>(scope, None, &options);
+    st.set_template(ids::VTT_REGION, scope, t_vtt_region);
     let t_validity_state = validity_state::template::<D>(scope, None, &options);
     st.set_template(ids::VALIDITY_STATE, scope, t_validity_state);
     let t_video_playback_quality = video_playback_quality::template::<D>(scope, None, &options);
@@ -12313,6 +12324,10 @@ pub fn install_context_for<D: Dom>(
         .get_function(scope)?;
     if kind.exposes(&["Window"]) {
         rt::expose(scope, global, "UserActivation", f_user_activation)?;
+    }
+    let f_vtt_region = st.template(scope, ids::VTT_REGION)?.get_function(scope)?;
+    if kind.exposes(&["Window"]) {
+        rt::expose(scope, global, "VTTRegion", f_vtt_region)?;
     }
     let f_validity_state = st
         .template(scope, ids::VALIDITY_STATE)?

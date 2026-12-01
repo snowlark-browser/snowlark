@@ -34,6 +34,7 @@ mod content_filter;
 mod content_visibility;
 mod cross_origin;
 mod csp;
+mod cue;
 mod details;
 mod devtools_node;
 mod dialog;

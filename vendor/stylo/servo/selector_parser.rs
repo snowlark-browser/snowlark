@@ -65,6 +65,10 @@ pub enum PseudoElement {
     SliderThumb,
     SliderTrack,
     MozProgressBar,
+    // Snowlark patch: WebVTT §8.2.1, the root of a cue's text (`::cue`) and the WebVTT node
+    // objects in it (`::cue(<selector>)`), in a media element's internal tree.
+    Cue,
+    CueFunction,
     // Snowlark patch: the parts of a `progress` and a `meter` element's internal tree.
     WebkitProgressInnerElement,
     WebkitProgressBar,
@@ -204,6 +208,7 @@ impl ToCss for PseudoElement {
             SliderTrack => "::slider-track",
             SliderThumb => "::slider-thumb",
             MozProgressBar => "::-moz-progress-bar",
+            Cue | CueFunction => "::cue",
             WebkitProgressInnerElement => "::-webkit-progress-inner-element",
             WebkitProgressBar => "::-webkit-progress-bar",
             WebkitProgressValue => "::-webkit-progress-value",
@@ -261,6 +266,11 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 
     fn is_before_or_after(&self) -> bool {
         matches!(self, Self::Before | Self::After)
+    }
+
+    /// Snowlark patch: `::cue(<compound-selector-list>)` (WebVTT §8.2.1).
+    fn takes_selector_argument(&self) -> bool {
+        matches!(self, Self::CueFunction)
     }
 
     /// Snowlark patch: user action pseudo-classes may follow a `::-webkit-` pseudo-element
@@ -427,6 +437,8 @@ impl PseudoElement {
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
             | PseudoElement::MozProgressBar
+            | PseudoElement::Cue
+            | PseudoElement::CueFunction
             | PseudoElement::WebkitProgressInnerElement
             | PseudoElement::WebkitProgressBar
             | PseudoElement::WebkitProgressValue
@@ -469,6 +481,8 @@ impl PseudoElement {
                 PropertyFlags::APPLIES_TO_MARKER
             },
             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
+            // Snowlark patch: WebVTT §8.2.1, the properties that apply to `::cue`.
+            PseudoElement::Cue | PseudoElement::CueFunction => PropertyFlags::APPLIES_TO_CUE,
             // Snowlark patch: CSS Pseudo 4 §3.2, the properties that apply to highlights.
             PseudoElement::Selection
             | PseudoElement::TargetText
@@ -541,6 +555,8 @@ impl PseudoElement {
                     | Self::SliderThumb
                     | Self::SliderTrack
                     | Self::MozProgressBar
+                    | Self::Cue
+                    | Self::CueFunction
                     | Self::WebkitProgressInnerElement
                     | Self::WebkitProgressBar
                     | Self::WebkitProgressValue
@@ -600,6 +616,10 @@ pub enum NonTSPseudoClass {
     Open,
     Optional,
     OutOfRange,
+    /// Snowlark patch: WebVTT §8.2.2, `:past` and `:future`: the WebVTT node objects of a cue
+    /// before and after the current playback position (no element is one yet: they match nothing).
+    Past,
+    Future,
     PlaceholderShown,
     PopoverOpen,
     ReadOnly,
@@ -865,6 +885,8 @@ impl ToCss for NonTSPseudoClass {
             Self::Open => ":open",
             Self::Optional => ":optional",
             Self::OutOfRange => ":out-of-range",
+            Self::Past => ":past",
+            Self::Future => ":future",
             Self::PlaceholderShown => ":placeholder-shown",
             Self::PopoverOpen => ":popover-open",
             Self::ReadOnly => ":read-only",
@@ -927,6 +949,8 @@ impl NonTSPseudoClass {
             | Self::Lang(_)
             | Self::Dir(_)
             | Self::ServoNonZeroBorder
+            | Self::Past
+            | Self::Future
             | Self::Scrollbar(_) => ElementState::empty(),
         }
     }
@@ -1049,6 +1073,8 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "out-of-range" => NonTSPseudoClass::OutOfRange,
             "placeholder-shown" => NonTSPseudoClass::PlaceholderShown,
             "popover-open" => NonTSPseudoClass::PopoverOpen,
+            "past" => NonTSPseudoClass::Past,
+            "future" => NonTSPseudoClass::Future,
             "read-only" => NonTSPseudoClass::ReadOnly,
             "read-write" => NonTSPseudoClass::ReadWrite,
             "required" => NonTSPseudoClass::Required,
@@ -1123,6 +1149,12 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         Ok(pseudo_class)
     }
 
+    /// Snowlark patch: `::cue(<compound-selector-list>)` (WebVTT §8.2.1).
+    fn pseudo_element_with_selector_argument(&self, name: &str) -> Option<PseudoElement> {
+        name.eq_ignore_ascii_case("cue")
+            .then_some(PseudoElement::CueFunction)
+    }
+
     fn parse_pseudo_element(&self, name: &str) -> Result<PseudoElement, ParseError> {
         use self::PseudoElement::*;
         let pseudo_element = match_ignore_ascii_case! { &name,
@@ -1156,6 +1188,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-thumb" => SliderThumb,
             "slider-track" => SliderTrack,
             "-moz-progress-bar" => MozProgressBar,
+            "cue" => Cue,
             "-webkit-progress-inner-element" => WebkitProgressInnerElement,
             "-webkit-progress-bar" => WebkitProgressBar,
             "-webkit-progress-value" => WebkitProgressValue,

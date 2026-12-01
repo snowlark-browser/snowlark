@@ -22,6 +22,20 @@ use crate::rt::{self, Cx, DomStr, Handle, JsObject, JsPromise, JsValue, Record, 
 /// operation overload, in IDL order. Reflected attributes are not here: they go through `rt::Reflect`.
 #[allow(clippy::too_many_arguments)]
 pub trait VTTCueImpl {
+    /// attribute VTTRegion? region;
+    #[cfg(not(feature = "stubs"))]
+    fn region(&self, this: Handle) -> Option<Handle>;
+    #[cfg(feature = "stubs")]
+    fn region(&self, this: Handle) -> Option<Handle> {
+        rt::stub("VTTCue.region")
+    }
+    /// attribute VTTRegion? region;
+    #[cfg(not(feature = "stubs"))]
+    fn set_region(&self, cx: &mut Cx, this: Handle, value: Option<Handle>) -> Result<()>;
+    #[cfg(feature = "stubs")]
+    fn set_region(&self, cx: &mut Cx, this: Handle, value: Option<Handle>) -> Result<()> {
+        rt::stub("VTTCue.set_region")
+    }
     /// attribute DirectionSetting vertical;
     #[cfg(not(feature = "stubs"))]
     fn vertical(&self, this: Handle) -> DirectionSetting;
@@ -184,6 +198,54 @@ pub trait VTTCueImpl {
     ) -> Result<Handle> {
         rt::stub("VTTCue.constructor")
     }
+}
+
+/// Getter of `attribute VTTRegion? region;`.
+pub(crate) fn attr_region_get<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
+    let _prof = call.prof("get VTTCue.region");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { call.receiver() };
+    let dom = call.state().engine::<D>();
+    let v = <D as VTTCueImpl>::region(dom, this);
+    call.return_handle(v);
+}
+
+/// Setter of `attribute VTTRegion? region;`.
+pub(crate) fn attr_region_set<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "set VTTCue.region");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { rt::receiver(&args.this()) };
+    let Some(value) = ({
+        let v = args.get(0);
+        if v.is_null_or_undefined() {
+            Some(None)
+        } else {
+            (rt::to_interface(
+                scope,
+                v,
+                ids::VTT_REGION,
+                ids::VTT_REGION_END,
+                "The value",
+                "VTTRegion",
+            ))
+            .map(Some)
+        }
+    }) else {
+        return;
+    };
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+
+    let r = {
+        let mut cx = Cx::new(scope);
+        <D as VTTCueImpl>::set_region(dom, &mut cx, this, value)
+    };
+
+    rt::check(scope, r);
 }
 
 /// Getter of `attribute DirectionSetting vertical;`.
@@ -642,6 +704,23 @@ pub(crate) fn template<'s, D: Dom>(
     let proto = t.prototype_template(scope);
     let sig = v8::Signature::new(scope, t);
     rt::to_string_tag(scope, proto, "VTTCue");
+    {
+        let g = rt::getter(
+            scope,
+            rt::light_builder(super::vtt_cue::attr_region_get::<D, LO, HI>),
+            "region",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = Some(rt::setter(
+            scope,
+            rt::builder(super::vtt_cue::attr_region_set::<D, LO, HI>),
+            "region",
+            Some(sig),
+        ));
+        rt::accessor(scope, proto, "region", g, s, false);
+    }
     {
         let g = rt::getter(
             scope,

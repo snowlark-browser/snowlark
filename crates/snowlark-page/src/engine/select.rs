@@ -156,6 +156,9 @@ pub enum PseudoClass {
     Modal,
     Fullscreen,
     HasSlotted,
+    /// WebVTT 8.2.2: they match only nodes of a cue's text, never an element of a document.
+    Past,
+    Future,
     /// A scroll bar pseudo-class (:horizontal, :decrement...), named without its colon: it only
     /// matches a ::-webkit-scrollbar part, never an element.
     Scrollbar(&'static str),
@@ -201,6 +204,8 @@ impl ToCss for PseudoClass {
             PseudoClass::Modal => ":modal",
             PseudoClass::Fullscreen => ":fullscreen",
             PseudoClass::HasSlotted => ":has-slotted",
+            PseudoClass::Past => ":past",
+            PseudoClass::Future => ":future",
             PseudoClass::Scrollbar(name) => {
                 dest.write_char(':')?;
                 *name
@@ -296,6 +301,11 @@ impl selectors::parser::PseudoElement for PseudoElement {
     fn accepts_state_pseudo_classes(&self) -> bool {
         self.0.starts_with("-webkit-")
     }
+
+    /// WebVTT 8.2.1: `::cue(<compound-selector-list>)`.
+    fn takes_selector_argument(&self) -> bool {
+        self.0 == "cue"
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,6 +392,8 @@ impl<'i> selectors::Parser<'i> for SelectorParser {
                 ("modal", PseudoClass::Modal),
                 ("fullscreen", PseudoClass::Fullscreen),
                 ("has-slotted", PseudoClass::HasSlotted),
+                ("past", PseudoClass::Past),
+                ("future", PseudoClass::Future),
             ],
         );
         pc.or_else(|| {
@@ -416,6 +428,11 @@ impl<'i> selectors::Parser<'i> for SelectorParser {
         }
         let _ = name;
         Err(unsupported())
+    }
+
+    fn pseudo_element_with_selector_argument(&self, name: &str) -> Option<PseudoElement> {
+        name.eq_ignore_ascii_case("cue")
+            .then(|| PseudoElement("cue".into()))
     }
 
     fn parse_pseudo_element(&self, name: &str) -> Result<PseudoElement, ParseError<Self::Error>> {
@@ -691,7 +708,7 @@ impl selectors::Element for El<'_> {
             }
             PseudoClass::PopoverOpen => e.popover_showing(id),
             PseudoClass::HasSlotted => e.has_slotted(id),
-            PseudoClass::Scrollbar(_) => false,
+            PseudoClass::Scrollbar(_) | PseudoClass::Past | PseudoClass::Future => false,
         }
     }
 

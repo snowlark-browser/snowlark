@@ -284,6 +284,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   and 12-bit VP9 are reported as unsupported. (ref 98)
 - **Slow main script on return visits.** From the third visit on, YouTube's main script runs slowly because cached code
   still takes a path that recollects source positions. (ref 220)
+- **Captions are not drawn.** A text track in `showing` mode loads and its cues fire their events, but the cues are
+  not drawn over the video; `::cue` rules parse but have nothing to style yet. (ref 1084)
+- **Media pseudo-classes.** `:playing`, `:paused`, `:muted` and the other media state pseudo-classes do not parse, so
+  a rule that names one is dropped; page rules for the `::-webkit-media-controls` parts do nothing. (ref 1085)
 - **Long lines in some text areas.** Text typed into some text areas (GitHub's comment box) runs off the
   right edge instead of wrapping. (ref 723)
 
