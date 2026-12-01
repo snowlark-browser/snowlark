@@ -16,7 +16,13 @@ pub struct Env {
     pub timeline_time: Option<f64>,
     /// The associated effect end (§4.5.12): the effect's end time, 0 without an effect.
     pub effect_end: f64,
+    /// The timeline is progress-based (Web Animations 2 §4.3: a scroll-driven timeline, whose times
+    /// are percentages of its duration, [`PROGRESS_DURATION`]).
+    pub progress_based: bool,
 }
+
+/// A progress-based timeline's duration: its times are percentages.
+pub const PROGRESS_DURATION: f64 = 100.0;
 
 /// The promise and event work a procedure asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,6 +76,10 @@ pub struct Model {
     pub previous_current_time: Option<f64>,
     /// The current finished promise is resolved.
     pub finished_resolved: bool,
+    /// Web Animations 2 "auto-align start time": on a progress-based timeline the start time is
+    /// placed at the start of the animation's range (its end when playing backwards) once the
+    /// animation is ready, until script sets its start or current time.
+    pub auto_align: bool,
 }
 
 impl Default for Model {
@@ -83,6 +93,7 @@ impl Default for Model {
             pending_pause: false,
             previous_current_time: None,
             finished_resolved: false,
+            auto_align: false,
         }
     }
 }
@@ -166,6 +177,7 @@ impl Model {
         notes: &mut Vec<Note>,
     ) -> Result<(), Throw> {
         self.silently_set_current_time(env, seek)?;
+        self.auto_align = false;
         if self.pending_pause {
             self.hold_time = seek;
             self.apply_pending_rate();
@@ -184,6 +196,7 @@ impl Model {
         }
         let previous = self.current_time(env);
         self.apply_pending_rate();
+        self.auto_align = false;
         self.start_time = new;
         if new.is_some() {
             if self.playback_rate != 0.0 {
@@ -226,9 +239,16 @@ impl Model {
         if seek.is_none() && self.start_time.is_none() && current.is_none() {
             seek = Some(0.0);
         }
-        // (document timelines are monotonically increasing: no finite timeline here)
         if let Some(s) = seek {
             self.hold_time = Some(s);
+        }
+        // Web Animations 2: on a progress-based timeline (a finite one) playing re-aligns the start
+        // time with the animation's range once it is ready; the hold time keeps the current time
+        // until then.
+        let finite = env.progress_based && auto_rewind;
+        if finite {
+            self.auto_align = true;
+            self.hold_time = current;
         }
         if self.hold_time.is_some() {
             self.start_time = None;
@@ -240,6 +260,7 @@ impl Model {
         }
         if self.hold_time.is_none()
             && seek.is_none()
+            && !finite
             && !aborted_pause
             && self.pending_playback_rate.is_none()
         {
@@ -259,7 +280,7 @@ impl Model {
             return Ok(());
         }
         let mut seek = None;
-        if self.current_time(env).is_none() {
+        if self.current_time(env).is_none() && !env.progress_based {
             if self.playback_rate >= 0.0 {
                 seek = Some(0.0);
             } else {
@@ -271,6 +292,11 @@ impl Model {
         }
         if seek.is_some() {
             self.hold_time = seek;
+        }
+        // (on a progress-based timeline an animation without a time pauses where its range
+        // starts once the timeline is active: Web Animations 2)
+        if self.hold_time.is_none() && self.start_time.is_none() {
+            self.auto_align = true;
         }
         let mut has_pending_ready = false;
         if self.pending_play {
@@ -288,6 +314,27 @@ impl Model {
     /// The pending play task and pending pause task, run once the animation is ready (§4.5.8, §4.5.9)
     /// at `ready_time` (the timeline's time).
     pub fn run_pending_tasks(&mut self, env: &Env, ready_time: f64, notes: &mut Vec<Note>) {
+        if self.auto_align && env.progress_based {
+            // Web Animations 2 "auto-aligned start time": the range's start, or its end when
+            // playing backwards (the animation range is the whole timeline for now).
+            let start = if self.effective_rate() >= 0.0 {
+                0.0
+            } else {
+                PROGRESS_DURATION
+            };
+            if self.pending_play {
+                self.pending_play = false;
+                self.apply_pending_rate();
+                self.start_time = Some(start);
+                self.hold_time = None;
+                notes.push(Note::ResolveReady);
+                self.update_finished_state(env, false, false, notes);
+                return;
+            }
+            if self.pending_pause && self.start_time.is_none() && self.hold_time.is_none() {
+                self.start_time = Some(start);
+            }
+        }
         if self.pending_play {
             self.pending_play = false;
             if let Some(hold) = self.hold_time {
@@ -521,6 +568,7 @@ mod tests {
             has_timeline: true,
             timeline_time: Some(t),
             effect_end: end,
+            progress_based: false,
         }
     }
 
@@ -638,6 +686,7 @@ mod tests {
             has_timeline: false,
             timeline_time: None,
             effect_end: 1000.0,
+            progress_based: false,
         };
         let mut n = Model::default();
         n.set_start_time(&none, Some(5.0), &mut notes);

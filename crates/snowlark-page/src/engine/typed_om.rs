@@ -390,6 +390,14 @@ impl Engine {
         }
     }
 
+    /// A `CSSNumericValue` converted to a percentage, `None` when it is not one.
+    pub(crate) fn numeric_percent(&self, h: Handle) -> Option<f64> {
+        match self.num(h).to("percent") {
+            Ok(Num::Unit(v, _)) => Some(v),
+            _ => None,
+        }
+    }
+
     /// Whether a `CSSNumericValue` is a `<length-percentage>`.
     pub(crate) fn is_length_percentage(&self, h: Handle) -> bool {
         self.expect_length_percentage(h).is_ok()

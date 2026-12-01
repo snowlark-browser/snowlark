@@ -88,6 +88,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (ref 622)
 - **Wheel scrolling.** A high-resolution or free-spinning wheel, and a touchpad, scroll by each step they send,
   without the smooth animation a standard wheel's notches have. (ref 686)
+- **Scroll-driven animations.** `ScrollTimeline` and `ViewTimeline` work and script animations follow them, but
+  CSS animations ignore `animation-timeline` (`scroll()`, `view()`, named timelines), so content that a page reveals
+  as it scrolls stays at its first frame; animation ranges (`animation-range`, `rangeStart`/`rangeEnd`) are not
+  applied yet. (ref 1074)
 - **Scroll snap.** Script scrolls, mouse wheel notches and the arrow and page keys come to rest on snap positions.
   Not done: a touchpad's scrolls and autoscroll do not snap when they end, Home, End and the scroll bar do not
   snap, a container does not snap again after its layout changes, and the Level 2 snap events are missing.

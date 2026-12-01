@@ -314,6 +314,10 @@ impl Engine {
     pub(crate) fn timeline_time(&self, timeline: Handle) -> Option<f64> {
         let (doc, origin) = match &*self.obj(timeline) {
             Object::DocumentTimeline(t) => (t.document, t.origin_time),
+            // (a scroll-driven timeline's time is its progress, a percentage)
+            Object::ScrollTimeline(_) => {
+                return self.scroll_progress(timeline).map(|p| p.percent());
+            }
             _ => return None,
         };
         self.document_time(doc).map(|t| t - origin)
@@ -334,7 +338,26 @@ impl Engine {
 
     /// The associated effect end of an animation (§4.5.12).
     fn effect_end(&self, effect: Option<Handle>) -> f64 {
-        effect.map_or(0.0, |e| self.effect(e, |e| e.timing.end_time()))
+        effect.map_or(0.0, |e| self.effective_timing(e).end_time())
+    }
+
+    /// Whether `timeline` is progress-based (a scroll-driven timeline, Web Animations 2 §4.3).
+    pub(crate) fn is_progress_based(&self, timeline: Option<Handle>) -> bool {
+        timeline.is_some_and(|t| matches!(&*self.obj(t), Object::ScrollTimeline(_)))
+    }
+
+    /// An effect's timing as its animation runs it: on a progress-based timeline, converted to
+    /// percentages of the timeline (Web Animations 2 "converting a time-based animation to a
+    /// proportional animation").
+    pub(crate) fn effective_timing(&self, effect: Handle) -> Timing {
+        let (timing, animation) = self.effect(effect, |e| (e.timing.clone(), e.animation));
+        let progress =
+            animation.is_some_and(|a| self.is_progress_based(self.anim(a, |a| a.timeline)));
+        if progress {
+            scroll::proportional_timing(&timing)
+        } else {
+            timing
+        }
     }
 
     /// What the model of `anim` needs to know about its surroundings now.
@@ -344,6 +367,7 @@ impl Engine {
             has_timeline: timeline.is_some(),
             timeline_time: timeline.and_then(|t| self.timeline_time(t)),
             effect_end: self.effect_end(effect),
+            progress_based: self.is_progress_based(timeline),
         }
     }
 
@@ -367,9 +391,8 @@ impl Engine {
             ),
             None => (None, false),
         };
-        self.effect(effect, |e| {
-            e.timing.compute_with(local, backwards, inclusive)
-        })
+        self.effective_timing(effect)
+            .compute_with(local, backwards, inclusive)
     }
 
     // ----- procedures ----------------------------------------------------------------------------------
@@ -604,7 +627,7 @@ impl Engine {
                 if let (Some(current), Some(effect)) =
                     (self.anim_current_time(a), self.anim(a, |a| a.effect))
                 {
-                    let timing = self.effect(effect, |e| e.timing.clone());
+                    let timing = self.effective_timing(effect);
                     elapsed =
                         (current - timing.delay).clamp(0.0, timing.active_duration()) / 1000.0;
                 }
@@ -752,7 +775,7 @@ impl Engine {
             return false;
         }
         let env = self.env(anim);
-        let timing = self.effect(effect, |e| e.timing.clone());
+        let timing = self.effective_timing(effect);
         self.anim(anim, |a| relevant(&a.model, &env, &timing))
     }
 
@@ -1502,11 +1525,24 @@ impl Engine {
                 has_timeline: d.timeline.is_some(),
                 timeline_time,
                 effect_end: e.timing.end_time(),
+                progress_based: false,
             };
             let connected = e
                 .target
                 .is_none_or(|n| dom.is_alive(n) && dom.is_connected(n));
-            if connected && relevant(&d.model, &env, &e.timing) {
+            // (an animation on a scroll-driven timeline can become relevant whenever its scroller
+            // scrolls: it stays while it is not idle)
+            let scroll_driven = d.timeline.is_some_and(|t| {
+                matches!(
+                    objects.get(t.get() as usize - 1),
+                    Some(Object::ScrollTimeline(_))
+                )
+            });
+            let live = scroll_driven
+                && (d.model.start_time.is_some()
+                    || d.model.hold_time.is_some()
+                    || d.model.pending());
+            if connected && (live || relevant(&d.model, &env, &e.timing)) {
                 pins.push(a);
             }
         }

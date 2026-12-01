@@ -13,6 +13,7 @@ use snowlark_bindings::generated::{
 };
 use snowlark_bindings::rt::{self, Cx, Error, Handle};
 use snowlark_dom::NodeId;
+use snowlark_style::web_animations::Timing;
 
 use super::super::view::{TimelineAxis, TimelineMetrics};
 use super::super::{node_handle, Engine, Object};
@@ -70,6 +71,49 @@ impl Progress {
     pub fn percent(&self) -> f64 {
         (self.offset - self.start) / (self.end - self.start) * 100.0
     }
+}
+
+/// Web Animations 2 "converting a time-based animation to a proportional animation": an effect's
+/// timing on a progress-based timeline, in percentages of the timeline. An `auto` duration fills
+/// the timeline (the intrinsic iteration duration: 100% over the iterations, time-based delays
+/// ignored); a duration in time is scaled with the delays so that the end time is 100%.
+pub(crate) fn proportional_timing(t: &Timing) -> Timing {
+    let mut out = t.clone();
+    let full = super::model::PROGRESS_DURATION;
+    let range = if t.iterations > 0.0 { full } else { 0.0 };
+    match t.duration {
+        None => {
+            out.delay = 0.0;
+            out.end_delay = 0.0;
+            out.duration = Some(if t.iterations > 0.0 {
+                range / t.iterations
+            } else {
+                0.0
+            });
+        }
+        Some(d) => {
+            let active = if d == 0.0 || t.iterations == 0.0 {
+                0.0
+            } else {
+                d * t.iterations
+            };
+            let end = (t.delay + active + t.end_delay).max(0.0);
+            if end == 0.0 {
+                out.delay = 0.0;
+                out.end_delay = 0.0;
+                out.duration = Some(0.0);
+            } else if end.is_infinite() {
+                out.delay = 0.0;
+                out.end_delay = 0.0;
+                out.duration = Some(full / t.iterations);
+            } else {
+                out.delay = t.delay / end * range;
+                out.end_delay = t.end_delay / end * range;
+                out.duration = Some(d / end * range);
+            }
+        }
+    }
+    out
 }
 
 fn axis_of(a: g::ScrollAxis) -> TimelineAxis {

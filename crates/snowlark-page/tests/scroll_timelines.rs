@@ -85,6 +85,43 @@ fn a_scroll_timeline_reads_its_source_scroll_progress() {
 }
 
 #[test]
+fn a_script_animation_on_a_scroll_timeline_follows_the_scroll_position() {
+    // Web Animations 2: on a progress-based timeline the effect's auto duration fills the timeline,
+    // the start time is aligned with its start once the animation is ready, and times are
+    // percentages.
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(&net, SCROLLER);
+    let r = eval(
+        &mut page,
+        "const s = document.getElementById('s');
+         const n = document.getElementById('n');
+         window.A = n.animate([{opacity: 0}, {opacity: 1}],
+                              {timeline: new ScrollTimeline({source: s}), fill: 'both'});
+         [A.playState, A.pending, String(A.startTime)].join('|')",
+    );
+    assert_eq!(r, "running|true|null");
+    page.update_the_rendering();
+    eval(&mut page, "document.getElementById('s').scrollTop = 100");
+    page.update_the_rendering();
+    let r = eval(
+        &mut page,
+        "let threw = false;
+         try { A.currentTime = 10; } catch (e) { threw = e instanceof TypeError; }
+         [A.pending, String(A.startTime), String(A.currentTime),
+          getComputedStyle(document.getElementById('n')).opacity,
+          String(A.effect.getComputedTiming().duration), threw].join('|')",
+    );
+    assert_eq!(r, "false|0%|25%|0.25|100%|true");
+    let r = eval(
+        &mut page,
+        "A.currentTime = CSS.percent(50);
+         A.pause();
+         [A.playState, String(A.currentTime)].join('|')",
+    );
+    assert_eq!(r, "paused|50%");
+}
+
+#[test]
 fn a_view_timeline_reads_its_subject_cover_range() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = rendered(&net, SCROLLER);

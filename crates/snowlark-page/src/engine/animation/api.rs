@@ -47,6 +47,39 @@ impl Engine {
     fn time_input(&self, v: Option<DoubleOrCSSNumericValue>) -> rt::Result<Option<f64>> {
         v.map(|v| self.numberish_ms(v)).transpose()
     }
+
+    /// An animation's time as `CSSNumberish` gives it: milliseconds, or on a progress-based
+    /// timeline a percentage `CSSUnitValue` (Web Animations 2, Scroll-driven Animations 1).
+    fn time_output(&self, anim: Handle, t: f64) -> DoubleOrCSSNumericValue {
+        if self.is_progress_based(self.anim(anim, |a| a.timeline)) {
+            DoubleOrCSSNumericValue::CSSNumericValue(self.new_unit_value(t, "percent"))
+        } else {
+            numberish(t)
+        }
+    }
+
+    /// A time script sets on an animation: on a progress-based timeline only a percentage
+    /// `CSSNumericValue` is one (a TypeError for a double or another unit).
+    fn anim_time_input(
+        &self,
+        anim: Handle,
+        v: Option<DoubleOrCSSNumericValue>,
+    ) -> rt::Result<Option<f64>> {
+        if !self.is_progress_based(self.anim(anim, |a| a.timeline)) {
+            return self.time_input(v);
+        }
+        match v {
+            None => Ok(None),
+            Some(DoubleOrCSSNumericValue::CSSNumericValue(h)) => {
+                self.numeric_percent(h).map(Some).ok_or_else(|| {
+                    Error::Type("A progress-based animation's time must be a percentage".into())
+                })
+            }
+            Some(DoubleOrCSSNumericValue::Double(_)) => Err(Error::Type(
+                "A progress-based animation's time cannot be set in milliseconds".into(),
+            )),
+        }
+    }
 }
 use snowlark_bindings::rt::{self, Cx, DomStr, Error, ExceptionName, Handle, JsObject, JsPromise};
 use snowlark_bindings::InterfaceId;
@@ -354,7 +387,8 @@ impl AnimationImpl for Engine {
         self.lazy_promise(cx, this, false)
     }
     fn start_time(&self, this: Handle) -> Option<DoubleOrCSSNumericValue> {
-        self.anim(this, |a| a.model.start_time).map(numberish)
+        let t = self.anim(this, |a| a.model.start_time)?;
+        Some(self.time_output(this, t))
     }
     fn set_start_time(
         &self,
@@ -362,14 +396,15 @@ impl AnimationImpl for Engine {
         this: Handle,
         value: Option<DoubleOrCSSNumericValue>,
     ) -> rt::Result<()> {
-        let value = self.time_input(value)?;
+        let value = self.anim_time_input(this, value)?;
         self.with_model(cx, this, |m, env, notes| {
             m.set_start_time(env, value, notes);
             Ok(())
         })
     }
     fn current_time(&self, this: Handle) -> Option<DoubleOrCSSNumericValue> {
-        self.anim_current_time(this).map(numberish)
+        let t = self.anim_current_time(this)?;
+        Some(self.time_output(this, t))
     }
     fn set_current_time(
         &self,
@@ -377,7 +412,7 @@ impl AnimationImpl for Engine {
         this: Handle,
         value: Option<DoubleOrCSSNumericValue>,
     ) -> rt::Result<()> {
-        let value = self.time_input(value)?;
+        let value = self.anim_time_input(this, value)?;
         self.with_model(cx, this, |m, env, notes| {
             m.set_current_time(env, value, notes)
         })
@@ -386,7 +421,7 @@ impl AnimationImpl for Engine {
     fn overall_progress(&self, this: Handle) -> Option<f64> {
         let effect = self.anim(this, |a| a.effect)?;
         let current = self.anim_current_time(this)?;
-        let end = self.effect(effect, |e| e.timing.end_time());
+        let end = self.effective_timing(effect).end_time();
         Some(if end == 0.0 {
             if current < 0.0 {
                 0.0
@@ -478,27 +513,41 @@ impl AnimationEffectImpl for Engine {
         this: Handle,
     ) -> rt::Result<g::ComputedEffectTiming> {
         let c = self.computed_timing(this, false);
-        Ok(self.effect(this, |e| {
-            let t = &e.timing;
-            g::ComputedEffectTiming {
-                delay: Some(t.delay),
-                direction: g_direction(t.direction),
-                duration: UnrestrictedDoubleOrCSSNumericValueOrString::UnrestrictedDouble(
-                    t.iteration_duration(),
-                ),
-                easing: t.easing.css().to_owned(),
-                end_delay: Some(t.end_delay),
-                fill: g_fill(t.computed_fill()),
-                iteration_start: t.iteration_start,
-                iterations: t.iterations,
-                active_duration: Some(numberish(t.active_duration())),
-                current_iteration: c.current_iteration,
-                end_time: Some(numberish(t.end_time())),
-                local_time: c.local_time.map(numberish),
-                progress: c.progress,
-                start_time: Some(numberish(0.0)),
+        let t = self.effective_timing(this);
+        // (on a progress-based timeline the times are percentages: Web Animations 2 §6.5.3)
+        let progress = self
+            .effect(this, |e| e.animation)
+            .is_some_and(|a| self.is_progress_based(self.anim(a, |a| a.timeline)));
+        let time = |v: f64| {
+            if progress {
+                DoubleOrCSSNumericValue::CSSNumericValue(self.new_unit_value(v, "percent"))
+            } else {
+                numberish(v)
             }
-        }))
+        };
+        let duration = if progress {
+            UnrestrictedDoubleOrCSSNumericValueOrString::CSSNumericValue(
+                self.new_unit_value(t.iteration_duration(), "percent"),
+            )
+        } else {
+            UnrestrictedDoubleOrCSSNumericValueOrString::UnrestrictedDouble(t.iteration_duration())
+        };
+        Ok(g::ComputedEffectTiming {
+            delay: Some(t.delay),
+            direction: g_direction(t.direction),
+            duration,
+            easing: t.easing.css().to_owned(),
+            end_delay: Some(t.end_delay),
+            fill: g_fill(t.computed_fill()),
+            iteration_start: t.iteration_start,
+            iterations: t.iterations,
+            active_duration: Some(time(t.active_duration())),
+            current_iteration: c.current_iteration,
+            end_time: Some(time(t.end_time())),
+            local_time: c.local_time.map(time),
+            progress: c.progress,
+            start_time: Some(time(0.0)),
+        })
     }
     fn update_timing(
         &self,
