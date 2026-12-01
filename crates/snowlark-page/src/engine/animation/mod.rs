@@ -25,7 +25,8 @@ use snowlark_bindings::rt::{self, Cx, Error, ExceptionName, Handle, JsPromise};
 use snowlark_bindings::InterfaceId;
 use snowlark_dom::NodeId;
 use snowlark_style::web_animations::{
-    CompositeOperation, CompositorTiming, ComputedTiming, EffectSample, Keyframe, Phase, Timing,
+    CompositeOperation, CompositorTiming, ComputedTiming, EffectSample, Keyframe, Phase,
+    RangeOffset, Timing,
 };
 
 use super::events::EventExt;
@@ -100,6 +101,15 @@ pub struct AnimationData {
     /// While script has set another effect, stylo's animation applies nothing and the page samples
     /// the effect it set ([`Engine::css_replaced_effect_samples`]).
     pub css_effect: Option<Handle>,
+    /// A `CSSAnimation` on a progress-based timeline (its `animation-timeline` is not `auto`): the
+    /// timeline its style declares. The page drives it from the start ([`Engine::sync_css_driven`]).
+    pub css_timeline: Option<snowlark_style::web_animations::CssTimeline>,
+    /// The `animation-play-state` and timing its style gave when last looked at (to follow their
+    /// changes).
+    pub css_seen: Option<(bool, Timing)>,
+    /// Its range on a progress-based timeline (Scroll-driven Animations 1 §4.2): `normal` to
+    /// `normal`, or a CSS animation's `animation-range`.
+    pub range: (RangeOffset, RangeOffset),
     pub id: String,
     pub timeline: Option<Handle>,
     pub effect: Option<Handle>,
@@ -351,23 +361,46 @@ impl Engine {
     /// proportional animation").
     pub(crate) fn effective_timing(&self, effect: Handle) -> Timing {
         let (timing, animation) = self.effect(effect, |e| (e.timing.clone(), e.animation));
-        let progress =
-            animation.is_some_and(|a| self.is_progress_based(self.anim(a, |a| a.timeline)));
-        if progress {
-            scroll::proportional_timing(&timing)
-        } else {
-            timing
+        let progress = animation.filter(|&a| self.is_progress_based(self.anim(a, |a| a.timeline)));
+        match progress {
+            Some(a) => {
+                let (start, end) = self.anim_range(a);
+                scroll::proportional_timing(&timing, end - start)
+            }
+            None => timing,
         }
+    }
+
+    /// An animation's range on its progress-based timeline (Scroll-driven Animations 1 §4.2), as
+    /// percentages of the timeline: the whole timeline for `normal` and while the timeline is
+    /// inactive.
+    pub(crate) fn anim_range(&self, anim: Handle) -> (f64, f64) {
+        let (timeline, range) = self.anim(anim, |a| (a.timeline, a.range));
+        let Some(t) = timeline.filter(|&t| self.is_progress_based(Some(t))) else {
+            return model::FULL_RANGE;
+        };
+        if range == (RangeOffset::normal(false), RangeOffset::normal(true)) {
+            return model::FULL_RANGE;
+        }
+        self.scroll_progress(t).map_or(model::FULL_RANGE, |p| {
+            (p.range_percent(&range.0), p.range_percent(&range.1))
+        })
     }
 
     /// What the model of `anim` needs to know about its surroundings now.
     pub(crate) fn env(&self, anim: Handle) -> Env {
         let (timeline, effect) = self.anim(anim, |a| (a.timeline, a.effect));
+        let progress_based = self.is_progress_based(timeline);
         Env {
             has_timeline: timeline.is_some(),
             timeline_time: timeline.and_then(|t| self.timeline_time(t)),
             effect_end: self.effect_end(effect),
-            progress_based: self.is_progress_based(timeline),
+            progress_based,
+            range: if progress_based {
+                self.anim_range(anim)
+            } else {
+                model::FULL_RANGE
+            },
         }
     }
 
@@ -678,6 +711,9 @@ impl Engine {
             css_key: None,
             css_controlled: false,
             css_effect: None,
+            css_timeline: None,
+            css_seen: None,
+            range: (RangeOffset::normal(false), RangeOffset::normal(true)),
             id: String::new(),
             timeline: None,
             effect: None,
@@ -838,11 +874,15 @@ impl Engine {
         };
         let mut at: Option<f64> = smil;
         for a in list {
-            // (changed since a compositor got it: the next update's frame carries the change, S3)
-            if self.anim(a, |a| a.model.pending()) || self.compositor_pending(a) {
+            let env = self.env(a);
+            // (changed since a compositor got it: the next update's frame carries the change, S3;
+            // a pending task waits for its timeline to have a time: an inactive timeline, or none,
+            // asks for no update)
+            if (self.anim(a, |a| a.model.pending()) && env.timeline_time.is_some())
+                || self.compositor_pending(a)
+            {
                 return Some(f64::NEG_INFINITY);
             }
-            let env = self.env(a);
             let (state, current, rate, effect, resolved) = self.anim(a, |a| {
                 (
                     a.model.play_state(&env),
@@ -911,7 +951,8 @@ impl Engine {
             }
             let env = self.env(a);
             self.anim(a, |a| {
-                a.model.pending()
+                // (a pending task runs once its timeline has a time)
+                (a.model.pending() && env.timeline_time.is_some())
                     || (!a.model.finished_resolved
                         && a.model.play_state(&env) == PlayState::Finished)
             })
@@ -1179,6 +1220,10 @@ impl Engine {
             let task = st.task;
             st.doc_time_tasks.insert(doc, task);
         }
+        // CSS animations on progress-based timelines (CSS Animations 2 §3 `animation-timeline`).
+        for &doc in &rendered {
+            self.sync_css_driven(cx, doc);
+        }
         // CSS animations' and transitions' events (CSS Animations 2 §4.1, CSS Transitions 2 §5.2).
         for doc in rendered {
             let Some(now) = self.animations.borrow().doc_times.get(&doc).copied() else {
@@ -1212,6 +1257,8 @@ impl Engine {
                         a.model.run_pending_tasks(&env, t, &mut notes);
                     }
                 }
+                // (an auto-aligned start time follows its range: Web Animations 2)
+                a.model.realign_start_time(&env);
                 a.model
                     .update_finished_state(&env, false, false, &mut notes);
             });
@@ -1526,6 +1573,7 @@ impl Engine {
                 timeline_time,
                 effect_end: e.timing.end_time(),
                 progress_based: false,
+                range: model::FULL_RANGE,
             };
             let connected = e
                 .target
@@ -1604,6 +1652,11 @@ fn relevant(model: &Model, env: &Env, timing: &Timing) -> bool {
     let rate = model.playback_rate;
     let t = timing.compute(model.current_time(env), rate < 0.0);
     if t.in_effect() {
+        return true;
+    }
+    // (Web Animations 2 "current": on a progress-based timeline, active or not, any animation
+    // that is not idle)
+    if env.progress_based && model.play_state(env) != PlayState::Idle {
         return true;
     }
     (t.phase == Phase::Active && model.play_state(env) != PlayState::Finished)

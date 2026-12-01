@@ -121,6 +121,166 @@ fn a_script_animation_on_a_scroll_timeline_follows_the_scroll_position() {
     assert_eq!(r, "paused|50%");
 }
 
+/// The scroller of [`SCROLLER`] with a keyframes rule and the style each test gives its subject.
+fn css_scroller(style: &str) -> String {
+    format!(
+        "<!doctype html><style>@keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 1 }} }}
+         {style}</style>
+         <body style='margin:0'>
+         <div id=s style='width:100px;height:100px;overflow:auto'>
+           <div style='height:300px'></div><div id=t style='height:50px'></div>
+           <div style='height:150px'></div>
+         </div>"
+    )
+}
+
+#[test]
+fn a_css_animation_on_scroll_follows_its_scroller() {
+    // CSS Animations 2 §3, Scroll-driven Animations 1 §2.2: `animation-timeline: scroll()` runs
+    // the animation on its nearest scroller's scroll progress timeline (an auto duration fills it).
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &css_scroller("#t { animation: fade linear both; animation-timeline: scroll(); }"),
+    );
+    page.update_the_rendering();
+    eval(&mut page, "document.getElementById('s').scrollTop = 200");
+    page.update_the_rendering();
+    let r = eval(
+        &mut page,
+        "const t = document.getElementById('t');
+         const [a] = t.getAnimations();
+         [getComputedStyle(t).opacity, a.timeline instanceof ScrollTimeline,
+          a.timeline.source === document.getElementById('s'), String(a.currentTime),
+          a.playState].join('|')",
+    );
+    assert_eq!(r, "0.5|true|true|50%|running");
+}
+
+#[test]
+fn a_css_animation_on_a_named_timeline_follows_its_declaring_element() {
+    // Scroll-driven Animations 1 §4.1: a name resolves to the timeline its element or an ancestor
+    // declares (`scroll-timeline`, `view-timeline`), else to the one the document declares by
+    // that name; a `timeline-scope` naming it keeps its subtree's declaration to its subtree.
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &css_scroller(
+            "#s { scroll-timeline: --s; }
+             #s:not(.open) { timeline-scope: --v; }
+             #t { view-timeline: --v; }
+             #t > i { display: block; animation: fade linear both; animation-timeline: --s; }
+             #u { animation: fade linear both; animation-timeline: --s; }
+             #w { animation: fade linear both; animation-timeline: --v; }",
+        ),
+    );
+    eval(
+        &mut page,
+        "document.getElementById('t').append(document.createElement('i'));
+         document.body.insertAdjacentHTML('beforeend', '<div id=u></div><div id=w></div>');",
+    );
+    page.update_the_rendering();
+    eval(&mut page, "document.getElementById('s').scrollTop = 200");
+    page.update_the_rendering();
+    let q = "[document.querySelector('#t > i'), document.getElementById('u'),
+              document.getElementById('w')].map(e => getComputedStyle(e).opacity).join('|')";
+    // (#u finds --s in the document; --v is #s's, out of #w's reach: inactive, no effect)
+    assert_eq!(eval(&mut page, q), "0.5|0.5|1");
+    eval(&mut page, "document.getElementById('s').className = 'open'");
+    page.update_the_rendering();
+    eval(&mut page, "document.getElementById('s').scrollTop = 275");
+    page.update_the_rendering();
+    // (--v now reaches #w: #t's cover range is 200 to 350)
+    assert_eq!(eval(&mut page, q), "0.6875|0.6875|0.5");
+}
+
+#[test]
+fn a_css_animation_on_view_follows_its_subject() {
+    // Scroll-driven Animations 1 §3.3: `view()` runs it on its element's view progress timeline
+    // (cover: from 200 to 350 here).
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &css_scroller("#t { animation: fade linear both; animation-timeline: view(); }"),
+    );
+    page.update_the_rendering();
+    eval(&mut page, "document.getElementById('s').scrollTop = 275");
+    page.update_the_rendering();
+    let r = eval(
+        &mut page,
+        "const t = document.getElementById('t');
+         const [a] = t.getAnimations();
+         [getComputedStyle(t).opacity, a.timeline instanceof ViewTimeline,
+          a.timeline.subject === t].join('|')",
+    );
+    assert_eq!(r, "0.5|true|true");
+}
+
+#[test]
+fn a_css_animation_on_no_timeline_holds_at_zero_and_on_an_unknown_one_has_no_effect() {
+    // CSS Animations 2 §3: `animation-timeline: none` gives it no timeline: played, its current
+    // time is held at zero. A name no timeline answers to is an inactive timeline: no effect.
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &css_scroller(
+            "#t { animation: fade 1s linear; animation-timeline: none; }
+             #s { animation: fade 1s linear; animation-timeline: --unknown; }",
+        ),
+    );
+    page.update_the_rendering();
+    std::thread::sleep(Duration::from_millis(50));
+    page.update_the_rendering();
+    let r = eval(
+        &mut page,
+        "[getComputedStyle(document.getElementById('t')).opacity,
+          getComputedStyle(document.getElementById('s')).opacity].join('|')",
+    );
+    assert_eq!(r, "0|1");
+}
+
+#[test]
+fn a_css_animation_runs_over_its_animation_range() {
+    // Scroll-driven Animations 1 §4.2 `animation-range`, §3.3.1 named ranges: the subject (50 px
+    // at 300) covers 200 to 350; entry is 200 to 250, exit 300 to 350. On a scroll timeline a
+    // percentage is of the whole scroll range (400 px).
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &css_scroller(
+            "#t { animation: fade linear both; animation-timeline: view(); }
+             #t > i { display: block; animation: fade linear both; animation-timeline: scroll(nearest);
+                      animation-range: 25% 75%; }
+             #t.entry { animation-range: entry; }
+             #t.exit { animation-range: exit; }",
+        ),
+    );
+    eval(
+        &mut page,
+        "document.getElementById('t').append(document.createElement('i'))",
+    );
+    let at = |page: &mut Page, class: &str, top: u32| {
+        eval(
+            page,
+            &format!(
+                "document.getElementById('t').className = '{class}';
+                 document.getElementById('s').scrollTop = {top}"
+            ),
+        );
+        page.update_the_rendering();
+        page.update_the_rendering();
+        eval(
+            page,
+            "[getComputedStyle(document.getElementById('t')).opacity,
+              getComputedStyle(document.querySelector('#t > i')).opacity].join('|')",
+        )
+    };
+    // (the scroll animation's range is 100 to 300)
+    assert_eq!(at(&mut page, "entry", 225), "0.5|0.625");
+    assert_eq!(at(&mut page, "exit", 325), "0.5|1");
+    assert_eq!(at(&mut page, "exit", 200), "0|0.5");
+}
+
 #[test]
 fn a_view_timeline_reads_its_subject_cover_range() {
     let net = NetThread::start(NetConfig::default()).unwrap();

@@ -734,6 +734,14 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    unless it is `display: none`. The `::before`/`::after` of a `display: none` element generate no box: their
    transitions and animations are canceled, the transition and animation rule nodes a recascade from their old
    rules carries are taken out, and they have no before-change style when the element is displayed again.
+118. **CSS animations on progress-based timelines in the servo build** (CSS Animations 2 §3, Scroll-driven
+   Animations 1 §4; `servo/animation.rs`, `properties/properties.mako.rs`): an `Animation` keeps its computed
+   `animation-timeline`, `animation-range-start`/`-end`, whether its duration is `auto` and its
+   `animation-play-state`. One whose timeline is not `auto` starts held with no current time (`Paused(NaN)`, which
+   applies nothing) and is moved only by its embedder (`progress_timing`: its delay and iteration duration in the
+   timeline's units); a new style updates its keyframes, timing and range in place, and a change between a
+   time-based and a progress-based timeline starts it again. `animations_equals` compares the timelines and ranges
+   too, so a change of them alone updates the animations.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

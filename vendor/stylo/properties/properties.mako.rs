@@ -1550,7 +1550,11 @@ pub mod style_structs {
                 self.animation_fill_mode_iter().eq(other.animation_fill_mode_iter()) &&
                 self.animation_iteration_count_iter().eq(other.animation_iteration_count_iter()) &&
                 self.animation_play_state_iter().eq(other.animation_play_state_iter()) &&
-                self.animation_timing_function_iter().eq(other.animation_timing_function_iter())
+                self.animation_timing_function_iter().eq(other.animation_timing_function_iter()) &&
+                // (Snowlark patch 118: a change of timeline or range updates the animations too)
+                self.animation_timeline_iter().eq(other.animation_timeline_iter()) &&
+                self.animation_range_start_iter().eq(other.animation_range_start_iter()) &&
+                self.animation_range_end_iter().eq(other.animation_range_end_iter())
             }
 
         % elif style_struct.name == "Column":

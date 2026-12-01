@@ -13,7 +13,10 @@ pub mod effects;
 pub mod keyframes;
 pub mod timing;
 
-pub use css::{CssAnimationEvent, CssEventKind, CssKey, CssTiming};
+pub use css::{
+    CssAnimationEvent, CssAxis, CssDriven, CssEventKind, CssInset, CssKey, CssScroller,
+    CssTimeline, CssTiming, RangeName, RangeOffset,
+};
 pub use easing::Easing;
 pub use effects::{CompositorTiming, EffectSample, ScriptAnimations, ScriptCandidate};
 pub use keyframes::{process_sequence, CompositeOperation, Keyframe, PropertyIndexed, RawKeyframe};

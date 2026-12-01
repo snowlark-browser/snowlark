@@ -13,7 +13,7 @@ use snowlark_bindings::generated::{
 };
 use snowlark_bindings::rt::{self, Cx, Error, Handle};
 use snowlark_dom::NodeId;
-use snowlark_style::web_animations::Timing;
+use snowlark_style::web_animations::{RangeName, RangeOffset, Timing};
 
 use super::super::view::{TimelineAxis, TimelineMetrics};
 use super::super::{node_handle, Engine, Object};
@@ -64,6 +64,11 @@ pub(crate) struct Progress {
     pub start: f64,
     pub end: f64,
     pub offset: f64,
+    /// A view progress timeline's subject's size along the axis (0 for a scroll progress
+    /// timeline): its named ranges.
+    pub subject_size: f64,
+    /// The scroller's whole scroll range (the `scroll` range).
+    pub scroll_range: (f64, f64),
 }
 
 impl Progress {
@@ -71,16 +76,56 @@ impl Progress {
     pub fn percent(&self) -> f64 {
         (self.offset - self.start) / (self.end - self.start) * 100.0
     }
+
+    /// A named range's scroll offsets (Scroll-driven Animations 1 §3.3.1, as Blink's
+    /// `TimelineRange::ConvertNamedRange` maps them): on a scroll progress timeline (no
+    /// subject) every name is the whole timeline.
+    fn named_range(&self, name: RangeName) -> (f64, f64) {
+        let (a, b) = (self.start, self.end);
+        if self.subject_size <= 0.0 {
+            return (a, b);
+        }
+        // (the subject's start edge at the view's start; its end edge at the view's end)
+        let start_start = b - self.subject_size;
+        let end_end = a + self.subject_size;
+        let (lo, hi) = (start_start.min(end_end), start_start.max(end_end));
+        match name {
+            RangeName::Normal | RangeName::Cover => (a, b),
+            RangeName::Contain => (lo, hi),
+            RangeName::Entry => (a, lo),
+            RangeName::EntryCrossing => (a, end_end),
+            RangeName::Exit => (hi, b),
+            RangeName::ExitCrossing => (start_start, b),
+            RangeName::Scroll => self.scroll_range,
+        }
+    }
+
+    /// Where a range offset falls on the timeline, a percentage (Blink's
+    /// `TimelineRange::ToFractionalOffset`): its named range's start plus its length-percentage of
+    /// that range.
+    pub fn range_percent(&self, o: &RangeOffset) -> f64 {
+        let full = self.end - self.start;
+        if full <= 0.0 {
+            return 0.0;
+        }
+        let (s, e) = self.named_range(o.name);
+        let offset = s + o.px + o.percent / 100.0 * (e - s);
+        (offset - self.start) / full * 100.0
+    }
 }
 
 /// Web Animations 2 "converting a time-based animation to a proportional animation": an effect's
-/// timing on a progress-based timeline, in percentages of the timeline. An `auto` duration fills
-/// the timeline (the intrinsic iteration duration: 100% over the iterations, time-based delays
-/// ignored); a duration in time is scaled with the delays so that the end time is 100%.
-pub(crate) fn proportional_timing(t: &Timing) -> Timing {
+/// timing on a progress-based timeline, in percentages of the timeline, `range` (percent) the
+/// length of the animation's range on it. An `auto` duration fills the range (the intrinsic
+/// iteration duration: the range over the iterations, time-based delays ignored); a duration in
+/// time is scaled with the delays so that the end time is the range's length.
+pub(crate) fn proportional_timing(t: &Timing, range: f64) -> Timing {
     let mut out = t.clone();
-    let full = super::model::PROGRESS_DURATION;
-    let range = if t.iterations > 0.0 { full } else { 0.0 };
+    let range = if t.iterations > 0.0 {
+        range.max(0.0)
+    } else {
+        0.0
+    };
     match t.duration {
         None => {
             out.delay = 0.0;
@@ -105,7 +150,7 @@ pub(crate) fn proportional_timing(t: &Timing) -> Timing {
             } else if end.is_infinite() {
                 out.delay = 0.0;
                 out.end_delay = 0.0;
-                out.duration = Some(full / t.iterations);
+                out.duration = Some(range / t.iterations);
             } else {
                 out.delay = t.delay / end * range;
                 out.end_delay = t.end_delay / end * range;
@@ -226,6 +271,8 @@ impl Engine {
                 start: 0.0,
                 end: m.range,
                 offset: m.offset,
+                subject_size: 0.0,
+                scroll_range: (0.0, m.range),
             }),
             Some(v) => {
                 let (pos, size) = m.subject?;
@@ -238,6 +285,8 @@ impl Engine {
                     start: pos - m.scrollport + end_inset,
                     end: pos + size - start_inset,
                     offset: m.offset,
+                    subject_size: size,
+                    scroll_range: (0.0, m.range),
                 })
             }
         }

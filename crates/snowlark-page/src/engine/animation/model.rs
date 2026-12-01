@@ -19,7 +19,14 @@ pub struct Env {
     /// The timeline is progress-based (Web Animations 2 §4.3: a scroll-driven timeline, whose times
     /// are percentages of its duration, [`PROGRESS_DURATION`]).
     pub progress_based: bool,
+    /// On a progress-based timeline, the animation's range (Scroll-driven Animations 1 §4.2,
+    /// Web Animations 2 "animation attachment range"): its start and end, percentages of the
+    /// timeline.
+    pub range: (f64, f64),
 }
+
+/// The whole of a progress-based timeline as an animation's range.
+pub const FULL_RANGE: (f64, f64) = (0.0, PROGRESS_DURATION);
 
 /// A progress-based timeline's duration: its times are percentages.
 pub const PROGRESS_DURATION: f64 = 100.0;
@@ -311,17 +318,41 @@ impl Model {
         Ok(())
     }
 
+    /// Web Animations 2 "auto-aligned start time": its range's start, or its end when playing
+    /// backwards.
+    pub fn auto_aligned_start(&self, env: &Env) -> f64 {
+        if self.effective_rate() >= 0.0 {
+            env.range.0
+        } else {
+            env.range.1
+        }
+    }
+
+    /// Web Animations 2 (Blink's `Animation::UpdateAutoAlignedStartTime`): an auto-aligned
+    /// animation that has started keeps its start time at its range's start as the range moves
+    /// (its subject resized, its scroller's range changed). Returns whether it moved.
+    pub fn realign_start_time(&mut self, env: &Env) -> bool {
+        if !self.auto_align || !env.progress_based || self.pending() {
+            return false;
+        }
+        let Some(start) = self.start_time else {
+            return false;
+        };
+        let aligned = self.auto_aligned_start(env);
+        if start == aligned {
+            return false;
+        }
+        self.start_time = Some(aligned);
+        true
+    }
+
     /// The pending play task and pending pause task, run once the animation is ready (§4.5.8, §4.5.9)
     /// at `ready_time` (the timeline's time).
     pub fn run_pending_tasks(&mut self, env: &Env, ready_time: f64, notes: &mut Vec<Note>) {
         if self.auto_align && env.progress_based {
             // Web Animations 2 "auto-aligned start time": the range's start, or its end when
-            // playing backwards (the animation range is the whole timeline for now).
-            let start = if self.effective_rate() >= 0.0 {
-                0.0
-            } else {
-                PROGRESS_DURATION
-            };
+            // playing backwards.
+            let start = self.auto_aligned_start(env);
             if self.pending_play {
                 self.pending_play = false;
                 self.apply_pending_rate();
@@ -455,6 +486,8 @@ impl Model {
         } else {
             0.0
         };
+        // (Web Animations 2: the start time it gives is explicit, no longer auto-aligned)
+        self.auto_align = false;
         let _ = self.silently_set_current_time(env, Some(limit));
         if self.start_time.is_none() {
             if let Some(t) = env.timeline_time {
@@ -569,6 +602,7 @@ mod tests {
             timeline_time: Some(t),
             effect_end: end,
             progress_based: false,
+            range: FULL_RANGE,
         }
     }
 
@@ -687,6 +721,7 @@ mod tests {
             timeline_time: None,
             effect_end: 1000.0,
             progress_based: false,
+            range: FULL_RANGE,
         };
         let mut n = Model::default();
         n.set_start_time(&none, Some(5.0), &mut notes);

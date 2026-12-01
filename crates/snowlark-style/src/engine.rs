@@ -3559,6 +3559,81 @@ impl StyleEngine {
         out
     }
 
+    /// The CSS animations whose `animation-timeline` is not `auto` (CSS Animations 2 §3): the page
+    /// runs them on their progress-based timelines ([`StyleEngine::css_drive`]).
+    pub fn css_driven(&self, dom: &Dom, data: &StyleData) -> Vec<crate::web_animations::CssDriven> {
+        let mut out = Vec::new();
+        let mut global = rustc_hash::FxHashMap::default();
+        for (key, set) in self.animations.sets.read().iter() {
+            let Some(id) = node_from_opaque(key.node) else {
+                continue;
+            };
+            if !dom.is_alive(id) {
+                continue;
+            }
+            crate::web_animations::css::driven(
+                dom,
+                data,
+                id,
+                &key.pseudo_element,
+                &set.animations,
+                &mut global,
+                &mut out,
+            );
+        }
+        out
+    }
+
+    /// Puts the CSS animation `key` names, on a progress-based timeline, where the page's model of
+    /// it is (see `css::drive_animation`): `timing` its delay and iteration duration in the
+    /// timeline's units, `local` its local time (`None`: no current time). Returns whether that
+    /// changed it; its element then restyles.
+    pub fn css_drive(
+        &mut self,
+        dom: &Dom,
+        data: &mut StyleData,
+        key: &crate::web_animations::CssKey,
+        timing: (f64, f64),
+        local: Option<f64>,
+    ) -> bool {
+        let set_key = AnimationSetKey::new(opaque_node(key.element), key.pseudo);
+        let changed = {
+            let mut sets = self.animations.sets.write();
+            let Some(set) = sets.get_mut(&set_key) else {
+                return false;
+            };
+            let mut n = 0;
+            let mut changed = false;
+            for a in set.animations.iter_mut() {
+                if *a.name != *key.name {
+                    continue;
+                }
+                let index = n;
+                n += 1;
+                if index != key.index
+                    || matches!(a.state, style::animation::AnimationState::Canceled)
+                    || !crate::web_animations::css::progress_driven(a)
+                {
+                    continue;
+                }
+                changed |= crate::web_animations::css::drive_animation(a, timing, local);
+            }
+            if changed {
+                set.dirty = true;
+            }
+            changed
+        };
+        if changed {
+            // (its phase may have changed: its events come at the next scan)
+            self.css_events_due = true;
+            if dom.is_alive(key.element) && data.slot(key.element).is_some() {
+                add_hint(data, key.element, RestyleHint::RESTYLE_SELF);
+                mark_ancestors_dirty(dom, data, key.element);
+            }
+        }
+        changed
+    }
+
     /// CSS Animations 2 §4.3: the keyframes of `element`'s CSS animation `name` as its `CSSAnimation`'s
     /// effect shows them (`getKeyframes()`): each `@keyframes` step with its declared values (the
     /// synthesized 0% and 100% steps with the element's computed values), its

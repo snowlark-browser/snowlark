@@ -11,10 +11,14 @@ use std::sync::Arc;
 
 use snowlark_bindings::rt::{Cx, Handle};
 use snowlark_dom::NodeId;
-use snowlark_style::web_animations::{CssKey, CssTiming, Timing};
+use snowlark_style::web_animations::{
+    CssAxis, CssInset, CssKey, CssScroller, CssTimeline, CssTiming, RangeOffset, Timing,
+};
 
 use super::model::{Model, PlayState};
+use super::scroll::{InsetSide, ScrollTimelineData, ViewData};
 use super::{AnimationData, CssOwner, EffectData, LazyPromise, ReplaceState};
+use crate::engine::view::TimelineAxis;
 use crate::engine::{Engine, Object};
 
 impl Engine {
@@ -51,6 +55,9 @@ impl Engine {
             css_key: Some(key.clone()),
             css_controlled: false,
             css_effect: Some(effect),
+            css_timeline: None,
+            css_seen: None,
+            range: (RangeOffset::normal(false), RangeOffset::normal(true)),
             id: String::new(),
             timeline: Some(timeline),
             effect: Some(effect),
@@ -99,6 +106,7 @@ impl Engine {
         let Some(now) = self.document_time(doc) else {
             return Vec::new();
         };
+        self.sync_css_driven(cx, doc);
         let mut timings = self
             .with_doc_renderer(doc, |r, _| r.css_timings(now / 1000.0))
             .unwrap_or_default();
@@ -201,6 +209,180 @@ impl Engine {
         Some(self.css_object(doc, key))
     }
 
+    /// The timeline a CSS animation of `element` with `animation-timeline: spec` runs on now
+    /// (Scroll-driven Animations 1 §2.2 `scroll()`, §3.3 `view()`): `None` for `none` and for a
+    /// name no timeline answers to (an inactive timeline, CSS Animations 2 §3). `current` is the
+    /// one it has: kept when it is still the same timeline.
+    fn css_timeline_object(
+        &self,
+        element: NodeId,
+        spec: &CssTimeline,
+        current: Option<Handle>,
+    ) -> Option<Handle> {
+        let axis = |a: CssAxis| match a {
+            CssAxis::Block => TimelineAxis::Block,
+            CssAxis::Inline => TimelineAxis::Inline,
+            CssAxis::X => TimelineAxis::X,
+            CssAxis::Y => TimelineAxis::Y,
+        };
+        let inset = |i: CssInset| match i {
+            CssInset::Auto => InsetSide::Auto,
+            CssInset::Length { px, percent } => InsetSide::Length {
+                px,
+                percent,
+                em: 0.0,
+            },
+        };
+        let data = match spec {
+            CssTimeline::None => return None,
+            // (a name no timeline answers to: an inactive timeline, CSS Animations 2 §3, so that
+            // the animation has no effect; `none` holds it at zero instead)
+            CssTimeline::Named(_) => ScrollTimelineData {
+                source: None,
+                axis: TimelineAxis::Block,
+                view: None,
+            },
+            CssTimeline::Scroll { scroller, axis: a } => {
+                let a = axis(*a);
+                let source = match scroller {
+                    CssScroller::Nearest => self.nearest_timeline_scroller(element, a),
+                    // (the viewport: the scrolling element, the body in quirks mode)
+                    CssScroller::Root => {
+                        let doc = self.dom().node_document(element);
+                        self.scrolling_element_of(doc)
+                            .or_else(|| self.dom().document_element(doc))
+                    }
+                    CssScroller::SelfElement => Some(element),
+                };
+                ScrollTimelineData {
+                    source,
+                    axis: a,
+                    view: None,
+                }
+            }
+            CssTimeline::View { axis: a, inset: i } => ScrollTimelineData {
+                source: None,
+                axis: axis(*a),
+                view: Some(ViewData {
+                    subject: element,
+                    inset: (inset(i.0), inset(i.1)),
+                }),
+            },
+            CssTimeline::NamedScroll { source, axis: a } => ScrollTimelineData {
+                source: Some(*source),
+                axis: axis(*a),
+                view: None,
+            },
+            CssTimeline::NamedView {
+                subject,
+                axis: a,
+                inset: i,
+            } => ScrollTimelineData {
+                source: None,
+                axis: axis(*a),
+                view: Some(ViewData {
+                    subject: *subject,
+                    inset: (inset(i.0), inset(i.1)),
+                }),
+            },
+        };
+        if let Some(c) = current {
+            if self.scroll_timeline(c, |t| *t == data) == Some(true) {
+                return Some(c);
+            }
+        }
+        Some(self.alloc(Object::ScrollTimeline(Box::new(data))))
+    }
+
+    /// CSS Animations 2 §3 `animation-timeline`: the CSS animations of `doc` whose timeline is not
+    /// `auto` run on their progress-based timelines, which the page drives (as Blink's
+    /// `CSSAnimations::CalculateTimelineUpdate` gives each its timeline). Each gets its object at
+    /// once, on its timeline, played (or paused, by `animation-play-state`); its timeline, timing
+    /// and play state follow its style. One whose timeline became `auto` goes back to stylo.
+    pub(crate) fn sync_css_driven(&self, cx: &mut Cx, doc: NodeId) {
+        if !self.is_rendered_document(doc) {
+            return;
+        }
+        let driven = self
+            .with_doc_renderer(doc, |r, _| r.css_driven())
+            .unwrap_or_default();
+        // Objects that were driven and no longer are: stylo leads them again.
+        let undriven: Vec<Handle> = {
+            let st = self.animations.borrow();
+            st.css
+                .iter()
+                .filter(|(k, _)| !driven.iter().any(|d| d.key == **k))
+                .map(|(_, h)| *h)
+                .collect()
+        };
+        for h in undriven {
+            if !matches!(&*self.obj(h), Object::Animation(_)) {
+                continue;
+            }
+            if self.anim(h, |a| a.css_timeline.is_some()) {
+                let timeline = self.default_timeline(doc);
+                self.anim_mut(h, |a| {
+                    a.css_timeline = None;
+                    a.css_seen = None;
+                    a.css_controlled = false;
+                    a.timeline = Some(timeline);
+                });
+            }
+        }
+        for d in driven {
+            let h = self.css_object(doc, &d.key);
+            let (was, current, seen) = self.anim(h, |a| {
+                (a.css_timeline.clone(), a.timeline, a.css_seen.clone())
+            });
+            let timeline = self.css_timeline_object(d.key.element, &d.timeline, current);
+            let new = was.is_none();
+            if new {
+                // (set up before it plays: the model of an idle object would cancel its animation)
+                let effect = self.anim_mut(h, |a| {
+                    a.css_controlled = true;
+                    a.css_timeline = Some(d.timeline.clone());
+                    a.timeline = timeline;
+                    a.range = d.range;
+                    a.model = Model::default();
+                    a.css_effect
+                });
+                if let Some(e) = effect {
+                    self.effect_mut(e, |e| e.timing = d.timing.clone());
+                }
+                let _ = self.with_model(cx, h, |m, env, notes| {
+                    if d.paused {
+                        m.pause(env, notes)
+                    } else {
+                        m.play(env, true, notes)
+                    }
+                });
+                self.anim_mut(h, |a| a.css_seen = Some((d.paused, d.timing)));
+                continue;
+            }
+            // (its range and its own effect's timing follow its style)
+            self.anim_mut(h, |a| a.range = d.range);
+            if seen.as_ref().map(|s| &s.1) != Some(&d.timing) {
+                if let Some(e) = self.anim(h, |a| a.css_effect) {
+                    self.effect_mut(e, |e| e.timing = d.timing.clone());
+                    self.effect_timing_changed(cx, e);
+                }
+            }
+            if timeline != current {
+                let _ = self.set_animation_timeline(cx, h, timeline);
+            }
+            if seen.as_ref().is_some_and(|s| s.0 != d.paused) {
+                let _ = self.with_model(cx, h, |m, env, notes| {
+                    if d.paused {
+                        m.pause(env, notes)
+                    } else {
+                        m.play(env, true, notes)
+                    }
+                });
+            }
+            self.anim_mut(h, |a| a.css_seen = Some((d.paused, d.timing)));
+        }
+    }
+
     /// After script drove a CSS animation's object, stylo's animation follows its model: it is put at
     /// the object's current time, paused when the object is, canceled when it is idle.
     pub(crate) fn css_follow_model(&self, h: Handle) {
@@ -209,6 +391,40 @@ impl Engine {
         };
         self.anim_mut(h, |a| a.css_controlled = true);
         let env = self.env(h);
+        // On a progress-based timeline (one whose `animation-timeline` is not `auto`): it is held
+        // where the model is, its timing converted to the timeline's percentages.
+        if self.anim(h, |a| a.css_timeline.is_some()) {
+            let (local, state, effect) = self.anim(h, |a| {
+                (
+                    a.model.current_time(&env),
+                    a.model.play_state(&env),
+                    a.css_effect.or(a.effect),
+                )
+            });
+            let doc = {
+                let dom = self.dom();
+                if !dom.is_alive(key.element) {
+                    return;
+                }
+                dom.node_document(key.element)
+            };
+            if state == PlayState::Idle {
+                let now = self.document_time(doc).unwrap_or(0.0);
+                self.with_doc_renderer(doc, |r, st| {
+                    r.css_control(&key, now / 1000.0, None, false);
+                    st.dirty = true;
+                });
+                return;
+            }
+            let timing = effect.map_or_else(Timing::default, |e| self.effective_timing(e));
+            let delay_duration = (timing.delay, timing.duration.unwrap_or(0.0));
+            self.with_doc_renderer(doc, |r, st| {
+                if r.css_drive(&key, delay_duration, local) {
+                    st.dirty = true;
+                }
+            });
+            return;
+        }
         let (local, state, rate) = self.anim(h, |a| {
             (
                 a.model.current_time(&env),

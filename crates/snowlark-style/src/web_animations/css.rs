@@ -100,6 +100,293 @@ pub struct CssAnimationEvent {
     pub scheduled: f64,
 }
 
+/// `scroll()`'s `<scroller>` (Scroll-driven Animations 1 §2.2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssScroller {
+    Nearest,
+    Root,
+    SelfElement,
+}
+
+/// A scroll-driven timeline's `<axis>` (§2.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CssAxis {
+    Block,
+    Inline,
+    X,
+    Y,
+}
+
+/// One side of a `view()` inset (§3.3.1): `auto`, or a length plus a percentage of the scrollport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssInset {
+    Auto,
+    Length { px: f64, percent: f64 },
+}
+
+/// A CSS animation's `animation-timeline` when it is not `auto` (CSS Animations 2 §3,
+/// Scroll-driven Animations 1 §2.2, §3.3, §4).
+#[derive(Clone, Debug, PartialEq)]
+pub enum CssTimeline {
+    /// `none`: no timeline (the animation is inactive).
+    None,
+    /// A `<dashed-ident>` naming a scroll or view progress timeline.
+    Named(String),
+    /// `scroll()`: an anonymous scroll progress timeline.
+    Scroll {
+        scroller: CssScroller,
+        axis: CssAxis,
+    },
+    /// `view()`: an anonymous view progress timeline whose subject is the animated element.
+    View {
+        axis: CssAxis,
+        inset: (CssInset, CssInset),
+    },
+    /// A named scroll progress timeline (§2.3 `scroll-timeline`) that `source` declares.
+    NamedScroll { source: NodeId, axis: CssAxis },
+    /// A named view progress timeline (§3.4 `view-timeline`) that `subject` declares.
+    NamedView {
+        subject: NodeId,
+        axis: CssAxis,
+        inset: (CssInset, CssInset),
+    },
+}
+
+/// The timeline `element` declares by the name `name` (§2.3, §3.4): a scroll progress timeline
+/// before a view progress timeline (as Blink's `CSSAnimations::FindTimelineForNode` looks).
+fn declared_timeline(
+    data: &crate::table::StyleData,
+    element: NodeId,
+    name: &str,
+) -> Option<CssTimeline> {
+    let style = data.styles(element)?;
+    let ui = style.get_ui();
+    for (i, n) in ui.scroll_timeline_name_iter().enumerate() {
+        if n.to_css_string() == name {
+            return Some(CssTimeline::NamedScroll {
+                source: element,
+                axis: css_axis(ui.scroll_timeline_axis_mod(i)),
+            });
+        }
+    }
+    for (i, n) in ui.view_timeline_name_iter().enumerate() {
+        if n.to_css_string() == name {
+            let inset = ui.view_timeline_inset_mod(i);
+            return Some(CssTimeline::NamedView {
+                subject: element,
+                axis: css_axis(ui.view_timeline_axis_mod(i)),
+                inset: (css_inset(&inset.start), css_inset(&inset.end)),
+            });
+        }
+    }
+    None
+}
+
+/// Whether `element`'s `timeline-scope` (§4.1) names `name` (or is `all`).
+fn scopes(data: &crate::table::StyleData, element: NodeId, name: &str) -> bool {
+    let Some(style) = data.styles(element) else {
+        return false;
+    };
+    let scope = style.get_ui().timeline_scope.to_css_string();
+    scope == "all" || scope.split(',').any(|s| s.trim() == name)
+}
+
+/// The one timeline by the name `name` that the descendants of `root` declare, leaving out the
+/// subtrees of descendants whose own `timeline-scope` names it (their declarations are theirs):
+/// none, or more than one, is an inactive timeline (§4.1).
+fn scoped_timeline(
+    dom: &snowlark_dom::Dom,
+    data: &crate::table::StyleData,
+    root: NodeId,
+    name: &str,
+) -> CssTimeline {
+    let mut found = None;
+    let mut stack: Vec<NodeId> = dom.children_rev(root).collect();
+    while let Some(id) = stack.pop() {
+        if !dom.is_element(id) || scopes(data, id, name) {
+            continue;
+        }
+        if let Some(t) = declared_timeline(data, id, name) {
+            if found.is_some() {
+                return CssTimeline::Named(name.to_owned());
+            }
+            found = Some(t);
+        }
+        stack.extend(dom.children_rev(id));
+    }
+    found.unwrap_or_else(|| CssTimeline::Named(name.to_owned()))
+}
+
+/// §4.1 named timeline lookup for `element`'s `animation-timeline: <name>`: the timeline declared
+/// by the nearest inclusive flat-tree ancestor that declares one by that name; an ancestor whose
+/// `timeline-scope` names it first takes the one timeline its descendants declare by that name.
+/// With neither, the name is looked up in the whole document, as if its root scoped every name
+/// (as Blink's global deferred timelines do). [`CssTimeline::Named`] (inactive) when that finds
+/// none, or more than one. `global` keeps the document-wide answers of one pass.
+pub(crate) fn resolve_named(
+    dom: &snowlark_dom::Dom,
+    data: &crate::table::StyleData,
+    element: NodeId,
+    name: &str,
+    global: &mut FxHashMap<String, CssTimeline>,
+) -> CssTimeline {
+    let mut n = Some(element);
+    let mut top = element;
+    while let Some(id) = n {
+        if let Some(t) = declared_timeline(data, id, name) {
+            return t;
+        }
+        if scopes(data, id, name) {
+            return scoped_timeline(dom, data, id, name);
+        }
+        top = id;
+        n = crate::handle::flat_parent(dom, data, id);
+    }
+    if let Some(t) = global.get(name) {
+        return t.clone();
+    }
+    let t = match dom.parent(top) {
+        // (the document: its element children are where the whole tree starts)
+        Some(doc) => scoped_timeline(dom, data, doc, name),
+        None => CssTimeline::Named(name.to_owned()),
+    };
+    global.insert(name.to_owned(), t.clone());
+    t
+}
+
+/// A CSS animation on a progress-based timeline, as the page drives it: its key, timeline, its
+/// timing from its style (ms; `duration` `None` for `auto`) and `animation-play-state`.
+#[derive(Clone, Debug)]
+pub struct CssDriven {
+    pub key: CssKey,
+    pub timeline: CssTimeline,
+    pub timing: Timing,
+    pub paused: bool,
+    /// `animation-range-start` and `animation-range-end`.
+    pub range: (RangeOffset, RangeOffset),
+}
+
+/// A named timeline range (Scroll-driven Animations 1 §3.3.1), or `normal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeName {
+    /// `normal`, or no name (an offset into the whole timeline).
+    Normal,
+    Cover,
+    Contain,
+    Entry,
+    Exit,
+    EntryCrossing,
+    ExitCrossing,
+    /// The scroller's whole scroll range.
+    Scroll,
+}
+
+/// An animation range's start or end (§4.2 `animation-range-start`, Web Animations 2
+/// `TimelineRangeOffset`): an offset (a length plus a percentage of the range) into a named range.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeOffset {
+    pub name: RangeName,
+    pub px: f64,
+    pub percent: f64,
+}
+
+impl RangeOffset {
+    /// `normal` at the start (0%) or the end (100%) of the timeline.
+    pub fn normal(end: bool) -> RangeOffset {
+        RangeOffset {
+            name: RangeName::Normal,
+            px: 0.0,
+            percent: if end { 100.0 } else { 0.0 },
+        }
+    }
+}
+
+fn range_offset(
+    v: &style::values::generics::animation::AnimationRangeValue<
+        style::values::computed::LengthPercentage,
+    >,
+) -> RangeOffset {
+    use style::values::specified::animation::TimelineRangeName as N;
+    let side = css_inset(
+        &style::values::generics::length::LengthPercentageOrAuto::LengthPercentage(v.lp.clone()),
+    );
+    let (px, percent) = match side {
+        CssInset::Length { px, percent } => (px, percent),
+        CssInset::Auto => (0.0, 0.0),
+    };
+    let name = match v.name {
+        N::Normal | N::None => RangeName::Normal,
+        N::Cover => RangeName::Cover,
+        N::Contain => RangeName::Contain,
+        N::Entry => RangeName::Entry,
+        N::Exit => RangeName::Exit,
+        N::EntryCrossing => RangeName::EntryCrossing,
+        N::ExitCrossing => RangeName::ExitCrossing,
+        N::Scroll => RangeName::Scroll,
+    };
+    RangeOffset { name, px, percent }
+}
+
+fn css_axis(a: style::values::specified::animation::ScrollAxis) -> CssAxis {
+    use style::values::specified::animation::ScrollAxis;
+    match a {
+        ScrollAxis::Block => CssAxis::Block,
+        ScrollAxis::Inline => CssAxis::Inline,
+        ScrollAxis::X => CssAxis::X,
+        ScrollAxis::Y => CssAxis::Y,
+    }
+}
+
+fn css_inset(
+    side: &style::values::generics::length::LengthPercentageOrAuto<
+        style::values::computed::LengthPercentage,
+    >,
+) -> CssInset {
+    use style::values::computed::Length;
+    use style::values::generics::length::LengthPercentageOrAuto;
+    match side {
+        LengthPercentageOrAuto::Auto => CssInset::Auto,
+        LengthPercentageOrAuto::LengthPercentage(lp) => {
+            let px = lp.resolve_unclamped(Length::new(0.0)).px() as f64;
+            let at_100 = lp.resolve_unclamped(Length::new(100.0)).px() as f64;
+            CssInset::Length {
+                px,
+                percent: at_100 - px,
+            }
+        }
+    }
+}
+
+/// The page's form of an animation's computed `animation-timeline` (`None` for `auto`).
+pub(crate) fn css_timeline(
+    t: &style::values::computed::animation::AnimationTimeline,
+) -> Option<CssTimeline> {
+    use style::values::generics::animation::AnimationTimeline;
+    use style::values::specified::animation::Scroller;
+    Some(match t {
+        AnimationTimeline::Auto => return None,
+        AnimationTimeline::Timeline(name) => {
+            if name.value.is_none() {
+                CssTimeline::None
+            } else {
+                CssTimeline::Named(name.to_css_string())
+            }
+        }
+        AnimationTimeline::Scroll(f) => CssTimeline::Scroll {
+            scroller: match f.scroller {
+                Scroller::Nearest => CssScroller::Nearest,
+                Scroller::Root => CssScroller::Root,
+                Scroller::SelfElement => CssScroller::SelfElement,
+            },
+            axis: css_axis(f.axis),
+        },
+        AnimationTimeline::View(f) => CssTimeline::View {
+            axis: css_axis(f.axis),
+            inset: (css_inset(&f.inset.start), css_inset(&f.inset.end)),
+        },
+    })
+}
+
 /// What the page needs to show a CSS animation or transition as an `Animation`: its timing (ms) and
 /// its start time on the document timeline (ms, `None` while it waits), or the hold time when paused.
 #[derive(Clone, Debug)]
@@ -135,11 +422,24 @@ fn iteration_of(a: &Animation) -> (f64, f64) {
     }
 }
 
+/// An animation's delay and iteration duration (s): on a progress-based timeline, those the page
+/// converted to the timeline's units (as seconds), once it has.
+fn delay_and_duration(a: &Animation) -> (f64, f64) {
+    a.progress_timing.unwrap_or((a.delay, a.duration))
+}
+
+/// Whether an animation runs on a progress-based timeline (its `animation-timeline` is not
+/// `auto`): the page drives it.
+pub(crate) fn progress_driven(a: &Animation) -> bool {
+    !a.timeline.is_auto()
+}
+
 /// An animation's Web Animations timing (ms) and start time (s).
 pub(crate) fn animation_timing(a: &Animation) -> (Timing, f64) {
     let (cur, max) = iteration_of(a);
+    let (delay, duration) = delay_and_duration(a);
     let timing = Timing {
-        delay: seconds(a.delay) * 1000.0,
+        delay: seconds(delay) * 1000.0,
         end_delay: 0.0,
         fill: match a.fill_mode {
             AnimationFillMode::None => FillMode::None,
@@ -149,7 +449,7 @@ pub(crate) fn animation_timing(a: &Animation) -> (Timing, f64) {
         },
         iteration_start: 0.0,
         iterations: max,
-        duration: Some(seconds(a.duration) * 1000.0),
+        duration: Some(seconds(duration) * 1000.0),
         direction: match a.direction {
             AnimationDirection::Normal => PlaybackDirection::Normal,
             AnimationDirection::Reverse => PlaybackDirection::Reverse,
@@ -158,24 +458,27 @@ pub(crate) fn animation_timing(a: &Animation) -> (Timing, f64) {
         },
         easing: super::Easing::linear(),
     };
-    let start = a.started_at - a.delay - cur * a.duration;
+    let start = a.started_at - delay - cur * duration;
     (timing, start)
 }
 
-/// The local time (ms) of an animation at `now` (s): paused ones hold theirs.
+/// The local time (ms) of an animation at `now` (s): paused ones hold theirs. NaN for one on a
+/// progress-based timeline with no current time.
 pub(crate) fn animation_local(a: &Animation, start: f64, now: f64) -> f64 {
+    let (delay, duration) = delay_and_duration(a);
     match a.state {
+        AnimationState::Paused(p) if p.is_nan() => f64::NAN,
         AnimationState::Paused(p) => {
             let (cur, _) = iteration_of(a);
-            if a.duration > 0.0 {
-                (a.delay + (cur + p) * a.duration) * 1000.0
+            if duration > 0.0 {
+                (delay + (cur + p) * duration) * 1000.0
             } else if p < 0.0 {
                 // (zero-length iterations paused in the delay: its start, where the effect is
                 // before its active interval)
                 0.0
             } else {
                 // (past the delay, zero-length iterations are over: the end of the effect)
-                a.delay * 1000.0
+                delay * 1000.0
             }
         }
         _ => (now - start) * 1000.0,
@@ -219,8 +522,11 @@ fn snapped_to_boundary(timing: &Timing, local: f64) -> f64 {
     }
 }
 
-/// The phase and current iteration of `timing` at `local` (ms).
+/// The phase and current iteration of `timing` at `local` (ms; NaN: no current time, idle).
 fn phase_at(timing: &Timing, local: f64) -> (Phase, f64) {
+    if local.is_nan() {
+        return (Phase::Idle, 0.0);
+    }
     let both = Timing {
         fill: FillMode::Both,
         ..timing.clone()
@@ -290,6 +596,52 @@ pub(crate) fn entries<'a>(
     a.chain(t)
 }
 
+/// The CSS animations of one element's set that run on a progress-based timeline (see
+/// [`CssDriven`]), keyed as [`entries`] keys them.
+pub(crate) fn driven(
+    dom: &snowlark_dom::Dom,
+    data: &crate::table::StyleData,
+    element: NodeId,
+    pseudo: &Option<PseudoElement>,
+    animations: &[Animation],
+    global: &mut FxHashMap<String, CssTimeline>,
+    out: &mut Vec<CssDriven>,
+) {
+    let mut seen: FxHashMap<&str, u64> = FxHashMap::default();
+    for a in animations {
+        let name: &str = &a.name;
+        let n = seen.entry(name).or_insert(0);
+        let index = *n;
+        *n += 1;
+        if matches!(a.state, AnimationState::Canceled) {
+            continue;
+        }
+        let Some(mut timeline) = css_timeline(&a.timeline) else {
+            continue;
+        };
+        if let CssTimeline::Named(name) = &timeline {
+            timeline = resolve_named(dom, data, element, name, global);
+        }
+        // (the timing its style gives, not the one the page converted to the timeline)
+        let (mut timing, _) = animation_timing(a);
+        timing.delay = seconds(a.delay) * 1000.0;
+        timing.duration = (!a.duration_auto).then(|| seconds(a.duration) * 1000.0);
+        out.push(CssDriven {
+            key: CssKey {
+                element,
+                pseudo: *pseudo,
+                transition: false,
+                name: name.to_owned(),
+                index,
+            },
+            timeline,
+            timing,
+            paused: a.play_paused,
+            range: (range_offset(&a.range.0 .0), range_offset(&a.range.1 .0)),
+        });
+    }
+}
+
 /// The timings of one element's set (see [`CssTiming`]).
 pub(crate) fn timings(
     element: NodeId,
@@ -333,9 +685,9 @@ fn seek_position(t: f64, delay: f64, d: f64, max: f64) -> (f64, f64) {
 /// script controls it through its `CSSAnimation` object.
 pub(crate) fn control_animation(a: &mut Animation, now: f64, local: f64, paused: bool) {
     let t = local / 1000.0;
-    let d = a.duration;
+    let (delay, d) = delay_and_duration(a);
     let (_, max) = iteration_of(a);
-    let (mut cur, into) = seek_position(t, a.delay, d, max);
+    let (mut cur, into) = seek_position(t, delay, d, max);
     // Zero-length iterations (CSS Animations 1 §3.4) are all over once the delay is: the last one
     // is current (an infinite count of them counts as one, as stylo keeps it).
     let zero_over = d <= 0.0 && into >= 0.0;
@@ -379,6 +731,34 @@ pub(crate) fn control_animation(a: &mut Animation, now: f64, local: f64, paused:
     } else {
         AnimationState::Running
     };
+}
+
+/// Puts a CSS animation on a progress-based timeline where the page's model of it is: `timing`
+/// its delay and iteration duration converted to the timeline (ms, in the timeline's units, a
+/// percentage of it), `local` its local time in the same units (`None`: no current time, no
+/// effect). It is held there: only the page moves it. Returns whether that changed it.
+pub(crate) fn drive_animation(a: &mut Animation, timing: (f64, f64), local: Option<f64>) -> bool {
+    // (what decides its value and its events, NaN equal to itself)
+    fn snapshot(a: &Animation) -> (u64, u64, bool, Option<(u64, u64)>) {
+        let state = match a.state {
+            AnimationState::Paused(p) => p.to_bits(),
+            _ => u64::MAX,
+        };
+        let (cur, _) = iteration_of(a);
+        (
+            state,
+            cur.to_bits(),
+            a.current_direction == AnimationDirection::Reverse,
+            a.progress_timing.map(|(d, i)| (d.to_bits(), i.to_bits())),
+        )
+    }
+    let before = snapshot(a);
+    a.progress_timing = Some((timing.0 / 1000.0, timing.1 / 1000.0));
+    match local {
+        Some(l) if l.is_finite() => control_animation(a, 0.0, l, true),
+        _ => a.state = AnimationState::Paused(f64::NAN),
+    }
+    snapshot(a) != before
 }
 
 /// Puts a CSS transition at local time `local` (ms) at timeline time `now` (s).
@@ -489,7 +869,12 @@ impl CssEventTracker {
                 phase,
                 iteration,
                 paused,
-                active_time: (local - timing.delay).clamp(0.0, active) / 1000.0,
+                // (no current time: none of it has passed)
+                active_time: if local.is_nan() {
+                    0.0
+                } else {
+                    (local - timing.delay).clamp(0.0, active) / 1000.0
+                },
             },
         );
     }
@@ -497,7 +882,7 @@ impl CssEventTracker {
     /// The active time of an entry that is about to be canceled (its element stops displaying, or
     /// script cancels it), for its cancel event's elapsedTime.
     pub(crate) fn note_active(&mut self, key: &CssKey, timing: &Timing, local: f64) {
-        if let Some(t) = self.tracked.get_mut(key) {
+        if let Some(t) = self.tracked.get_mut(key).filter(|_| !local.is_nan()) {
             t.active_time = (local - timing.delay).clamp(0.0, timing.active_duration()) / 1000.0;
         }
     }

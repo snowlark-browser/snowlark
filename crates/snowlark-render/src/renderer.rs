@@ -3671,6 +3671,38 @@ impl Renderer {
         doc.engine.css_timings(&dom, now)
     }
 
+    /// This document's CSS animations on progress-based timelines (see
+    /// [`snowlark_style::StyleEngine::css_driven`]).
+    pub fn css_driven(&self) -> Vec<snowlark_style::web_animations::CssDriven> {
+        let Some(doc) = self.doc.as_deref() else {
+            return Vec::new();
+        };
+        let dom = doc.dom.borrow();
+        doc.engine.css_driven(&dom, &doc.data)
+    }
+
+    /// Puts a CSS animation on a progress-based timeline where the page's model of it is (see
+    /// [`snowlark_style::StyleEngine::css_drive`]).
+    pub fn css_drive(
+        &mut self,
+        key: &snowlark_style::web_animations::CssKey,
+        timing: (f64, f64),
+        local: Option<f64>,
+    ) -> bool {
+        let Some(doc) = self.doc.as_deref_mut() else {
+            return false;
+        };
+        let dom_rc = doc.dom.clone();
+        let dom = dom_rc.borrow();
+        let changed = doc
+            .engine
+            .css_drive(&dom, &mut doc.data, key, timing, local);
+        if changed {
+            doc.needs_restyle = true;
+        }
+        changed
+    }
+
     /// The keyframes of an element's CSS animation (see
     /// [`snowlark_style::StyleEngine::css_animation_keyframes`]).
     pub fn css_animation_keyframes(

@@ -29,6 +29,9 @@ use crate::style_resolver::StyleResolverForElement;
 use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, KeyframesStepValue};
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::values::animated::{Animate, Procedure};
+use crate::values::computed::animation::{
+    AnimationRangeEnd, AnimationRangeStart, AnimationTimeline,
+};
 use crate::values::computed::TimingFunction;
 use crate::values::generics::easing::BeforeFlag;
 use crate::values::specified::TransitionBehavior;
@@ -637,6 +640,28 @@ pub struct Animation {
 
     /// (Snowlark patch 96: what [`Self::properties_changed`] gives while `effect_replaced`)
     no_properties: PropertyDeclarationIdSet,
+
+    /// Snowlark patch 118: the animation's `animation-timeline` (CSS Animations 2 §3,
+    /// Scroll-driven Animations 1 §4). One that is not `auto` runs on a progress-based timeline
+    /// that the page drives: it is held (`Paused`) where the page puts it, with no current time
+    /// (`Paused(NaN)`: no effect) until the page does, and the page's timing in the timeline's
+    /// units in [`Self::progress_timing`].
+    pub timeline: AnimationTimeline,
+
+    /// Snowlark patch 118: a progress-driven animation's delay and iteration duration (in the
+    /// timeline's units, as seconds) as the page converted them, `None` until it does.
+    pub progress_timing: Option<(f64, f64)>,
+
+    /// Snowlark patch 118: `animation-range-start` and `animation-range-end` (Scroll-driven
+    /// Animations 1 §4.2), which the page applies on a progress-based timeline.
+    pub range: (AnimationRangeStart, AnimationRangeEnd),
+
+    /// Snowlark patch 118: whether `animation-duration` is `auto` (`duration` is then 0).
+    pub duration_auto: bool,
+
+    /// Snowlark patch 118: whether `animation-play-state` is `paused` (a progress-driven
+    /// animation is held whatever its state: the page plays and pauses it).
+    pub play_paused: bool,
 }
 
 impl Animation {
@@ -767,6 +792,14 @@ impl Animation {
         }
 
         n
+    }
+
+    /// Snowlark patch 118: the current iteration (0 for the first).
+    pub fn current_iteration(&self) -> f64 {
+        match self.iteration_state {
+            KeyframesIterationState::Finite(current, _) => current,
+            KeyframesIterationState::Infinite(current) => current,
+        }
     }
 
     /// The iterations left, the current one included. (Snowlark patch 92: an infinite count of
@@ -987,6 +1020,10 @@ impl Animation {
             AnimationState::Paused(progress) => progress,
             AnimationState::Canceled => return,
         };
+        // (Snowlark patch 118: a progress-driven animation with no current time has no effect)
+        if progress.is_nan() {
+            return;
+        }
 
         if progress < 0.
             && self.fill_mode != AnimationFillMode::Backwards
@@ -2106,9 +2143,17 @@ pub fn maybe_start_animations<E>(
         } else {
             f64::INFINITY
         };
-        let state = match style.animation_play_state_mod(i) {
-            AnimationPlayState::Paused => AnimationState::Paused(starting_progress),
-            AnimationPlayState::Running => AnimationState::Pending,
+        let play_paused = style.animation_play_state_mod(i) == AnimationPlayState::Paused;
+        // (Snowlark patch 118: one on a progress-based timeline has no current time until the
+        // page puts it on its timeline)
+        let timeline = style.animation_timeline_mod(i);
+        let progress_driven = !timeline.is_auto();
+        let state = if progress_driven {
+            AnimationState::Paused(f64::NAN)
+        } else if play_paused {
+            AnimationState::Paused(starting_progress)
+        } else {
+            AnimationState::Pending
         };
 
         // Determine the set of animating properties. This is not equivalent to the set of changed properties
@@ -2152,11 +2197,24 @@ pub fn maybe_start_animations<E>(
             is_new: true,
             effect_replaced: false,
             no_properties: Default::default(),
+            timeline,
+            progress_timing: None,
+            range: (
+                style.animation_range_start_mod(i),
+                style.animation_range_end_mod(i),
+            ),
+            duration_auto: matches!(
+                style.animation_duration_mod(i),
+                crate::values::generics::animation::AnimationDuration::Auto
+            ),
+            play_paused,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if
         // the delay moves us past the first iteration.
-        new_animation.iterate_by(starting_progress);
+        if !progress_driven {
+            new_animation.iterate_by(starting_progress);
+        }
 
         animation_state.dirty = true;
 
@@ -2167,6 +2225,40 @@ pub fn maybe_start_animations<E>(
             }
 
             if new_animation.name == existing_animation.name {
+                // (Snowlark patch 118: one that stays progress-driven takes up its new style and
+                // keeps where the page put it; one that changes between a time-based and a
+                // progress-based timeline starts again on its new one)
+                let was_driven = !existing_animation.timeline.is_auto();
+                if was_driven || progress_driven {
+                    if was_driven && progress_driven {
+                        let a = existing_animation;
+                        a.iteration_state = match new_animation.iteration_state {
+                            KeyframesIterationState::Finite(_, max) => {
+                                KeyframesIterationState::Finite(a.current_iteration(), max)
+                            },
+                            KeyframesIterationState::Infinite(_) => {
+                                KeyframesIterationState::Infinite(a.current_iteration())
+                            },
+                        };
+                        a.computed_steps = new_animation.computed_steps;
+                        a.properties_changed = new_animation.properties_changed;
+                        a.number_of_animating_properties =
+                            new_animation.number_of_animating_properties;
+                        a.duration = new_animation.duration;
+                        a.delay = new_animation.delay;
+                        a.fill_mode = new_animation.fill_mode;
+                        a.direction = new_animation.direction;
+                        a.timeline = new_animation.timeline;
+                        a.range = new_animation.range;
+                        a.duration_auto = new_animation.duration_auto;
+                        a.play_paused = new_animation.play_paused;
+                    } else {
+                        let effect_replaced = existing_animation.effect_replaced;
+                        *existing_animation = new_animation;
+                        existing_animation.effect_replaced = effect_replaced;
+                    }
+                    continue 'names;
+                }
                 // (Snowlark patch 94: an animation whose timing is unchanged takes up its
                 // keyframes as they are now, CSS Animations 1 §3, and keeps its iteration, state
                 // and start time; the next name of the list is looked at too)
