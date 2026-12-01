@@ -350,6 +350,10 @@ fn refs(o: &Object, r: &mut Refs) {
         }
         // (an effect's animation is a back reference: it does not keep the animation)
         Object::KeyframeEffect(e) => r.nodes.extend(e.target),
+        Object::ScrollTimeline(t) => {
+            r.nodes.extend(t.source);
+            r.nodes.extend(t.view.map(|v| v.subject));
+        }
         Object::Idb(o) => o.refs(&mut r.objects),
         Object::IntersectionObserverEntry(e) => {
             r.nodes.push(e.target);

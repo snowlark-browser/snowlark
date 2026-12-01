@@ -16,6 +16,7 @@ pub mod model;
 pub(crate) mod api;
 mod css;
 mod keyframes_js;
+pub(crate) mod scroll;
 
 use std::sync::Arc;
 

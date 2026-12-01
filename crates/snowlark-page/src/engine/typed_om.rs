@@ -255,6 +255,19 @@ impl Engine {
         self.alloc(Object::Typed(Box::new(t)))
     }
 
+    /// A new `CSSUnitValue` (`unit` as its `unit` attribute says it: "px", "percent"...).
+    pub(crate) fn new_unit_value(&self, value: f64, unit: &str) -> Handle {
+        self.new_tom(Tom::Unit(value, unit.to_owned()))
+    }
+
+    /// A `CSSKeywordValue`'s keyword, `None` for another value.
+    pub(crate) fn keyword_value(&self, h: Handle) -> Option<String> {
+        match self.tom(h) {
+            Tom::Keyword(k) => Some(k),
+            _ => None,
+        }
+    }
+
     /// The object (a shallow copy: its parts are handles).
     fn tom(&self, h: Handle) -> Tom {
         match &*self.obj(h) {

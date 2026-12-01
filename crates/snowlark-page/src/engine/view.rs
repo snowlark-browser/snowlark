@@ -2368,3 +2368,240 @@ impl Engine {
         end != before
     }
 }
+
+/// A scroll-driven timeline's axis (Scroll-driven Animations 1 §2.1 `<axis>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimelineAxis {
+    Block,
+    Inline,
+    X,
+    Y,
+}
+
+/// Whether `axis` is horizontal for a box with the style `s` (CSS Writing Modes 4 §6: the block
+/// axis is vertical in a horizontal writing mode).
+fn timeline_axis_horizontal(s: &snowlark_render::RenderStyle, axis: TimelineAxis) -> bool {
+    let horizontal_writing = s.writing_mode() == WritingMode::HorizontalTb;
+    match axis {
+        TimelineAxis::X => true,
+        TimelineAxis::Y => false,
+        TimelineAxis::Block => !horizontal_writing,
+        TimelineAxis::Inline => horizontal_writing,
+    }
+}
+
+/// Whether an `overflow` value makes the box scroll on its axis (CSS Overflow 3 §3.1: not `visible`
+/// and not `clip`).
+fn overflow_scrolls(o: Overflow) -> bool {
+    o != Overflow::Visible && o != Overflow::Clip
+}
+
+/// What a scroll-driven timeline reads of its scroller along its axis, in CSS px (Scroll-driven
+/// Animations 1 §2 and §3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TimelineMetrics {
+    /// The scroll position's distance from the scroll origin.
+    pub offset: f64,
+    /// The furthest scroll position's distance from the scroll origin.
+    pub range: f64,
+    /// The scrollport's size.
+    pub scrollport: f64,
+    /// The scroller's `scroll-padding` at the axis' start and end, resolved against the scrollport.
+    pub padding: (f64, f64),
+    /// For a view progress timeline: its subject's border box start, measured from the scroller's
+    /// padding box edge unscrolled, and its size.
+    pub subject: Option<(f64, f64)>,
+}
+
+/// The scroller a scroll-driven timeline's source names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimelineScroller {
+    /// The document's scrolling element (or its root element) names the viewport.
+    Viewport(NodeId),
+    Element(NodeId),
+}
+
+impl Engine {
+    /// CSSOM View §5 `document.scrollingElement`: the root element, or in quirks mode the body
+    /// unless it is potentially scrollable (null then).
+    pub(crate) fn scrolling_element_of(&self, doc: NodeId) -> Option<NodeId> {
+        let dom = self.dom();
+        if dom.quirks_mode(doc) == QuirksMode::Quirks {
+            let body = dom
+                .body(doc)
+                .filter(|&b| dom.is_html_element_named(b, &local_name!("body")));
+            drop(dom);
+            if body.is_some_and(|b| self.body_potentially_scrollable(b)) {
+                return None;
+            }
+            body
+        } else {
+            dom.document_element(doc)
+        }
+    }
+
+    /// The scroller `source` names for a timeline (Scroll-driven Animations 1 §2.1: the viewport for
+    /// the root element and for the scrolling element), `None` outside a rendered document.
+    fn timeline_scroller(&self, source: NodeId) -> Option<TimelineScroller> {
+        let (doc, root, quirks_body) = {
+            let dom = self.dom();
+            let doc = dom.node_document(source);
+            let quirks = dom.quirks_mode(doc) == QuirksMode::Quirks;
+            let root = Some(source) == dom.document_element(doc);
+            if root && quirks {
+                // (the root's overflow is the viewport's: in quirks mode its box never scrolls)
+                return None;
+            }
+            (doc, root, quirks && dom.body(doc) == Some(source))
+        };
+        if !self.is_rendered_document(doc) {
+            return None;
+        }
+        if root || (quirks_body && !self.body_potentially_scrollable(source)) {
+            Some(TimelineScroller::Viewport(doc))
+        } else {
+            Some(TimelineScroller::Element(source))
+        }
+    }
+
+    /// Scroll-driven Animations 1 §3.1.2 and §3.2.2: what a timeline whose source is `source`
+    /// reads now along `axis` (resolved against the scroller's writing mode), with style and layout
+    /// brought up to date. `None` while the timeline is inactive: the source has no box, is not a
+    /// scroll container, or has no scrollable overflow on that axis.
+    pub(crate) fn timeline_metrics(
+        &self,
+        source: NodeId,
+        axis: TimelineAxis,
+        subject: Option<NodeId>,
+    ) -> Option<TimelineMetrics> {
+        let scroller = self.timeline_scroller(source)?;
+        self.with_layout(source, |r, st| {
+            let dom = self.dom();
+            let (style_of, pos, (min, max), port, origin) = match scroller {
+                TimelineScroller::Viewport(doc) => {
+                    let v = r.layout_viewport(st.viewport);
+                    (
+                        dom.document_element(doc)?,
+                        st.scroll,
+                        viewport_range(r, st),
+                        (v.width, v.height),
+                        Point::ZERO,
+                    )
+                }
+                TimelineScroller::Element(e) => {
+                    if is_inline_box(r, e) {
+                        return None;
+                    }
+                    let g = r.geometry(e)?;
+                    let range = element_range_at(r, &dom, e, &g)?;
+                    let pos = st.element_scroll.get(&e).copied().unwrap_or(Point::ZERO);
+                    let pb = g.padding_box;
+                    (e, pos, range, (pb.width, pb.height), Point::new(pb.x, pb.y))
+                }
+            };
+            let style = r.element_style(style_of)?;
+            let horizontal = timeline_axis_horizontal(&style, axis);
+            // (a viewport whose root has `overflow: clip` on the axis does not scroll there)
+            let scrolls = match scroller {
+                TimelineScroller::Viewport(_) => true,
+                TimelineScroller::Element(_) => overflow_scrolls(if horizontal {
+                    style.overflow_x()
+                } else {
+                    style.overflow_y()
+                }),
+            };
+            let (offset, range, scrollport) = if horizontal {
+                (pos.x.abs(), max.x - min.x, port.0)
+            } else {
+                (pos.y.abs(), max.y - min.y, port.1)
+            };
+            if !scrolls || range.is_nan() || range <= 0.0 {
+                return None;
+            }
+            let (start_side, end_side) = if horizontal {
+                (Side::Left, Side::Right)
+            } else {
+                (Side::Top, Side::Bottom)
+            };
+            let padding = (
+                style.scroll_padding(start_side).resolve(scrollport) as f64,
+                style.scroll_padding(end_side).resolve(scrollport) as f64,
+            );
+            let subject = match subject {
+                None => None,
+                Some(s) => {
+                    let b = r.box_rects(s)?.border_box;
+                    Some(if horizontal {
+                        ((b.x - origin.x) as f64, b.width as f64)
+                    } else {
+                        ((b.y - origin.y) as f64, b.height as f64)
+                    })
+                }
+            };
+            Some(TimelineMetrics {
+                offset: offset as f64,
+                range: range as f64,
+                scrollport: scrollport as f64,
+                padding,
+                subject,
+            })
+        })
+        .flatten()
+    }
+
+    /// The nearest ancestor scroll container of `el` that scrolls on `axis` (resolved against
+    /// `el`'s writing mode), as a view progress timeline's or `scroll(nearest)`'s source
+    /// (Scroll-driven Animations 1 §2.2 and §3.2): along the containing block chain, the document's
+    /// scrolling element when none does. `None` when `el` has no box.
+    pub(crate) fn nearest_timeline_scroller(
+        &self,
+        el: NodeId,
+        axis: TimelineAxis,
+    ) -> Option<NodeId> {
+        let found = self
+            .with_layout(el, |r, _| {
+                let dom = self.dom();
+                let style = r.element_style(el)?;
+                let horizontal = timeline_axis_horizontal(&style, axis);
+                let doc_root = dom.document_element(dom.node_document(el));
+                let mut position = Some(style.position());
+                let mut n = r.flat_parent(&dom, el);
+                while let Some(id) = n {
+                    let s = r.element_style(id);
+                    let pos = s.as_ref().map_or(Position::Static, |s| s.position());
+                    let establishes = s.as_ref().is_some_and(|s| s.establishes_fixed_cb());
+                    let in_chain = match position {
+                        Some(Position::Absolute) => pos != Position::Static || establishes,
+                        Some(Position::Fixed) => establishes,
+                        _ => true,
+                    };
+                    if in_chain {
+                        if Some(id) == doc_root {
+                            break;
+                        }
+                        if let Some(s) = &s {
+                            let o = if horizontal {
+                                s.overflow_x()
+                            } else {
+                                s.overflow_y()
+                            };
+                            if overflow_scrolls(o) && element_range(r, &dom, id).is_some() {
+                                return Some(Some(id));
+                            }
+                        }
+                        position = Some(pos);
+                    }
+                    n = r.flat_parent(&dom, id);
+                }
+                Some(None)
+            })
+            .flatten()?;
+        match found {
+            Some(e) => Some(e),
+            None => {
+                let doc = self.dom().node_document(el);
+                self.scrolling_element_of(doc)
+            }
+        }
+    }
+}

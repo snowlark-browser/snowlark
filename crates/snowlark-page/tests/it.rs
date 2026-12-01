@@ -104,6 +104,7 @@ mod script_animation_frames;
 mod script_processor;
 mod scroll_anchoring;
 mod scroll_snap;
+mod scroll_timelines;
 mod selector_queries;
 mod service_worker;
 mod session_history;

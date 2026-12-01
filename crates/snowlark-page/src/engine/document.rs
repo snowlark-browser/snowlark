@@ -441,21 +441,8 @@ impl DocumentImpl for Engine {
     }
 
     fn scrolling_element(&self, this: Handle) -> Option<Handle> {
-        let doc = self.d(this);
-        let dom = self.dom();
-        if dom.quirks_mode(doc) == QuirksMode::Quirks {
-            let body = dom
-                .body(doc)
-                .filter(|&b| dom.is_html_element_named(b, &local_name!("body")));
-            drop(dom);
-            // CSSOM View §5: null when the body is potentially scrollable.
-            if body.is_some_and(|b| self.body_potentially_scrollable(b)) {
-                return None;
-            }
-            self.opt_node(body)
-        } else {
-            self.opt_node(dom.document_element(doc))
-        }
+        let el = self.scrolling_element_of(self.d(this));
+        self.opt_node(el)
     }
 
     fn fullscreen_enabled(&self, this: Handle) -> bool {

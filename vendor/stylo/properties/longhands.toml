@@ -2354,10 +2354,11 @@ affects = ""
 type = "ScrollAxis"
 initial = "computed::ScrollAxis::default()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#scroll-timeline-axis"
 rule_types_allowed = ["style"]
 affects = ""
@@ -2366,10 +2367,11 @@ affects = ""
 type = "TimelineName"
 initial = "computed::TimelineName::none()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#scroll-timeline-name"
 rule_types_allowed = ["style"]
 affects = ""
@@ -2378,10 +2380,11 @@ affects = ""
 type = "ScrollAxis"
 initial = "computed::ScrollAxis::default()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#view-timeline-axis"
 rule_types_allowed = ["style"]
 affects = ""
@@ -2390,10 +2393,11 @@ affects = ""
 type = "ViewTimelineInset"
 initial = "computed::ViewTimelineInset::default()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#view-timeline-axis"
 rule_types_allowed = ["style"]
 affects = ""
@@ -2402,10 +2406,11 @@ affects = ""
 type = "TimelineName"
 initial = "computed::TimelineName::none()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 vector = { need_index = true }
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#view-timeline-name"
 rule_types_allowed = ["style"]
 affects = ""
@@ -4578,8 +4583,9 @@ initial = "computed::WhiteSpaceCollapse::Collapse"
 type = "ScopedName"
 initial = "computed::ScopedName::none()"
 struct = "ui"
-engine = "gecko"
+# Snowlark patch (SNOWLARK-PATCHES.md 116): in the servo build too.
 animation_type = "none"
 gecko_pref = "layout.css.scroll-driven-animations.enabled"
+servo_pref = "layout.css.scroll-driven-animations.enabled"
 spec = "https://drafts.csswg.org/scroll-animations-1/#timeline-scope"
 affects = ""

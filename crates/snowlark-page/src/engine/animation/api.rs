@@ -269,9 +269,21 @@ impl Engine {
 
 impl AnimationTimelineImpl for Engine {
     fn current_time(&self, this: Handle) -> Option<DoubleOrCSSNumericValue> {
+        if matches!(&*self.obj(this), Object::ScrollTimeline(_)) {
+            return self
+                .scroll_timeline_current_time(this)
+                .map(DoubleOrCSSNumericValue::CSSNumericValue);
+        }
         self.timeline_time(this).map(numberish)
     }
-    fn duration(&self, _this: Handle) -> Option<DoubleOrCSSNumericValue> {
+    /// Web Animations 2 §4.3: a document timeline has no duration; a scroll-driven one is
+    /// progress-based, 100% long (Scroll-driven Animations 1 §3).
+    fn duration(&self, this: Handle) -> Option<DoubleOrCSSNumericValue> {
+        if matches!(&*self.obj(this), Object::ScrollTimeline(_)) {
+            return Some(DoubleOrCSSNumericValue::CSSNumericValue(
+                self.new_unit_value(100.0, "percent"),
+            ));
+        }
         None
     }
 }

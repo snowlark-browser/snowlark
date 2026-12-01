@@ -5160,6 +5160,51 @@ impl ToJs for SanitizerPresets {
     }
 }
 
+/// `enum ScrollAxis` (scroll-animations.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ScrollAxis {
+    /// `"block"`
+    Block,
+    /// `"inline"`
+    Inline,
+    /// `"x"`
+    X,
+    /// `"y"`
+    Y,
+}
+
+impl ScrollAxis {
+    pub const VALUES: &'static [&'static str] = &["block", "inline", "x", "y"];
+    const ALL: &'static [ScrollAxis] = &[
+        ScrollAxis::Block,
+        ScrollAxis::Inline,
+        ScrollAxis::X,
+        ScrollAxis::Y,
+    ];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "ScrollAxis").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for ScrollAxis {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
 /// `enum ScrollBehavior` (cssom-view.idl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ScrollBehavior {
@@ -46261,6 +46306,109 @@ impl ToJs for ScrollResult {
     }
 }
 
+/// `dictionary ScrollTimelineOptions` (scroll-animations.idl).
+#[derive(Clone)]
+pub struct ScrollTimelineOptions {
+    /// `ScrollAxis axis = "block"`
+    pub axis: ScrollAxis,
+    /// `Element? source`
+    pub source: Option<Option<Handle>>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for ScrollTimelineOptions {
+    fn default() -> Self {
+        ScrollTimelineOptions {
+            axis: ScrollAxis::Block,
+            source: None,
+        }
+    }
+}
+
+impl ScrollTimelineOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "ScrollTimelineOptions")?;
+        let m_axis = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("axis");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    ScrollAxis::Block
+                } else {
+                    ScrollAxis::from_js(scope, v)?
+                }
+            }
+            None => ScrollAxis::Block,
+        };
+        let m_source = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("source");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (rt::to_interface(
+                                scope,
+                                v,
+                                ids::ELEMENT,
+                                ids::ELEMENT_END,
+                                "ScrollTimelineOptions.source",
+                                "Element",
+                            ))
+                            .map(Some)
+                        }
+                    }?)
+                }
+            }
+            None => None,
+        };
+        Some(ScrollTimelineOptions {
+            axis: m_axis,
+            source: m_source,
+        })
+    }
+}
+
+impl ToJs for ScrollTimelineOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.axis.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("axis");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.source.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("source");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary ScrollToOptions : ScrollOptions` (cssom-view.idl).
 #[derive(Clone)]
 pub struct ScrollToOptions {
@@ -54103,6 +54251,100 @@ impl ToJs for VideoFrameCallbackMetadata {
     }
 }
 
+/// `dictionary ViewTimelineOptions` (scroll-animations.idl).
+#[derive(Clone)]
+pub struct ViewTimelineOptions {
+    /// `ScrollAxis axis = "block"`
+    pub axis: ScrollAxis,
+    /// `(DOMString or sequence<(CSSNumericValue or CSSKeywordValue)>) inset = "auto"`
+    pub inset: StringOrCSSNumericValueOrCSSKeywordValueSequence,
+    /// `required Element subject`
+    pub subject: Handle,
+}
+
+impl ViewTimelineOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "ViewTimelineOptions")?;
+        let m_axis = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("axis");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    ScrollAxis::Block
+                } else {
+                    ScrollAxis::from_js(scope, v)?
+                }
+            }
+            None => ScrollAxis::Block,
+        };
+        let m_inset = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("inset");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    StringOrCSSNumericValueOrCSSKeywordValueSequence::String(String::from("auto"))
+                } else {
+                    StringOrCSSNumericValueOrCSSKeywordValueSequence::from_js(scope, v)?
+                }
+            }
+            None => StringOrCSSNumericValueOrCSSKeywordValueSequence::String(String::from("auto")),
+        };
+        let m_subject = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("subject"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'subject' property from 'ViewTimelineOptions': Required member is undefined.") } else { rt::to_interface(scope, v, ids::ELEMENT, ids::ELEMENT_END, "ViewTimelineOptions.subject", "Element")? } } None => { return rt::type_error(scope, "Failed to read the 'subject' property from 'ViewTimelineOptions': Required member is undefined.") } };
+        Some(ViewTimelineOptions {
+            axis: m_axis,
+            inset: m_inset,
+            subject: m_subject,
+        })
+    }
+}
+
+impl ToJs for ViewTimelineOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.axis.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("axis");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.inset.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("inset");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.subject.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("subject");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary WaveShaperOptions : AudioNodeOptions` (webaudio.idl).
 #[derive(Clone)]
 pub struct WaveShaperOptions {
@@ -56856,6 +57098,54 @@ impl ToJs for BooleanOrUnrestrictedDoubleOrString {
     }
 }
 
+/// `(CSSNumericValue or CSSKeywordValue)`
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum CSSNumericValueOrCSSKeywordValue {
+    CSSNumericValue(Handle),
+    CSSKeywordValue(Handle),
+}
+
+impl CSSNumericValueOrCSSKeywordValue {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        if rt::unwrap_value(v, ids::CSS_NUMERIC_VALUE, ids::CSS_NUMERIC_VALUE_END).is_some() {
+            return (rt::to_interface(
+                scope,
+                v,
+                ids::CSS_NUMERIC_VALUE,
+                ids::CSS_NUMERIC_VALUE_END,
+                "The value",
+                "CSSNumericValue",
+            ))
+            .map(CSSNumericValueOrCSSKeywordValue::CSSNumericValue);
+        }
+        if rt::unwrap_value(v, ids::CSS_KEYWORD_VALUE, ids::CSS_KEYWORD_VALUE_END).is_some() {
+            return (rt::to_interface(
+                scope,
+                v,
+                ids::CSS_KEYWORD_VALUE,
+                ids::CSS_KEYWORD_VALUE_END,
+                "The value",
+                "CSSKeywordValue",
+            ))
+            .map(CSSNumericValueOrCSSKeywordValue::CSSKeywordValue);
+        }
+        rt::type_error(
+            scope,
+            "The value is not of type '(CSSNumericValue or CSSKeywordValue)'",
+        )
+    }
+}
+
+impl ToJs for CSSNumericValueOrCSSKeywordValue {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        match self {
+            CSSNumericValueOrCSSKeywordValue::CSSNumericValue(x) => x.to_js(scope),
+            CSSNumericValueOrCSSKeywordValue::CSSKeywordValue(x) => x.to_js(scope),
+        }
+    }
+}
+
 /// `(CSSNumericValue or DOMString or CSSKeywordValue)`
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
@@ -59125,6 +59415,32 @@ impl ToJs for StringOrBlob {
         match self {
             StringOrBlob::String(x) => x.to_js(scope),
             StringOrBlob::Blob(x) => x.to_js(scope),
+        }
+    }
+}
+
+/// `(DOMString or sequence<(CSSNumericValue or CSSKeywordValue)>)`
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+pub enum StringOrCSSNumericValueOrCSSKeywordValueSequence {
+    String(String),
+    CSSNumericValueOrCSSKeywordValueSequence(Vec<CSSNumericValueOrCSSKeywordValue>),
+}
+
+impl StringOrCSSNumericValueOrCSSKeywordValueSequence {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        if v.is_object() && rt::is_iterable(scope, v)? {
+            return ({ let mut out = Vec::new(); rt::iterate(scope, v, |scope, item| { out.push(CSSNumericValueOrCSSKeywordValue::from_js(scope, item)?); Some(()) }).map(|_| out) }).map(StringOrCSSNumericValueOrCSSKeywordValueSequence::CSSNumericValueOrCSSKeywordValueSequence);
+        }
+        (rt::to_dom_string(scope, v)).map(StringOrCSSNumericValueOrCSSKeywordValueSequence::String)
+    }
+}
+
+impl ToJs for StringOrCSSNumericValueOrCSSKeywordValueSequence {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        match self {
+            StringOrCSSNumericValueOrCSSKeywordValueSequence::String(x) => x.to_js(scope),
+            StringOrCSSNumericValueOrCSSKeywordValueSequence::CSSNumericValueOrCSSKeywordValueSequence(x) => x.to_js(scope),
         }
     }
 }

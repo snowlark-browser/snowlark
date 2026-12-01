@@ -721,6 +721,12 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
 115. **`perspective` and `transform` are zoom-dependent** (`properties/data.py`): their computed lengths are
    zoomed like the others, so an explicitly inherited value is zoomed again by the inheriting element's
    effective zoom (CSS Viewport 1 §zoom) instead of keeping the parent's zoomed length.
+116. **Scroll-driven Animations 1's timeline properties in the servo build** (`properties/longhands.toml`,
+   `properties/shorthands.toml`, `properties/shorthands.rs`): `scroll-timeline-name`, `scroll-timeline-axis`,
+   `view-timeline-name`, `view-timeline-axis`, `view-timeline-inset`, `timeline-scope` and the
+   `scroll-timeline`, `view-timeline` and `animation-range` shorthands lose their gecko-only lines and
+   take the servo build's `layout.css.scroll-driven-animations.enabled` preference, as
+   `animation-timeline` and `animation-range-start`/`-end` already did.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

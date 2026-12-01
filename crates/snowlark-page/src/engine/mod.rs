@@ -448,6 +448,8 @@ pub enum Object {
     Animation(Box<animation::AnimationData>),
     KeyframeEffect(Box<animation::EffectData>),
     DocumentTimeline(Box<animation::TimelineData>),
+    /// A `ScrollTimeline` or `ViewTimeline` ([`animation::scroll`]).
+    ScrollTimeline(Box<animation::scroll::ScrollTimelineData>),
     /// IndexedDB's objects ([`idb`]).
     Idb(Box<idb::IdbObject>),
     /// A `DOMStringList` (HTML §2.6.?): its strings, and whether Rust keeps it (a Location's
@@ -1347,6 +1349,8 @@ impl Engine {
             },
             Object::KeyframeEffect(_) => InterfaceId::KeyframeEffect,
             Object::DocumentTimeline(_) => InterfaceId::DocumentTimeline,
+            Object::ScrollTimeline(t) if t.view.is_some() => InterfaceId::ViewTimeline,
+            Object::ScrollTimeline(_) => InterfaceId::ScrollTimeline,
             Object::Storage(..) => InterfaceId::Storage,
             Object::History { .. } => InterfaceId::History,
             Object::StyleSheet(_) => InterfaceId::CSSStyleSheet,

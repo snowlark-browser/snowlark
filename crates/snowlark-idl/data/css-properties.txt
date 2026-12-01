@@ -124,6 +124,7 @@ animation-fill-mode
 animation-iteration-count
 animation-name
 animation-play-state
+animation-range
 animation-range-end
 animation-range-start
 animation-timeline
@@ -504,6 +505,9 @@ scroll-padding-top
 scroll-snap-align
 scroll-snap-stop
 scroll-snap-type
+scroll-timeline
+scroll-timeline-axis
+scroll-timeline-name
 scrollbar-color
 scrollbar-gutter
 scrollbar-width
@@ -550,6 +554,7 @@ text-underline-position
 text-wrap
 text-wrap-mode
 text-wrap-style
+timeline-scope
 top
 touch-action
 transform
@@ -567,6 +572,10 @@ unicode-bidi
 user-select
 vector-effect
 vertical-align
+view-timeline
+view-timeline-axis
+view-timeline-inset
+view-timeline-name
 view-transition-class
 view-transition-name
 visibility

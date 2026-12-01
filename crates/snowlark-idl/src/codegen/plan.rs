@@ -50,8 +50,10 @@ pub const SECURITY_CHECKED: &[&str] = &["Window", "Location", "EventTarget"];
 /// Nullable dictionary members, by name, whose algorithm asks whether the member exists, so null
 /// (present) and absent differ: their fields are `Option<Option<T>>`, `Some(None)` for null.
 /// Fetch §5.4 `new Request(input, init)`: "If init["signal"] exists, then set signal to it" (a
-/// null signal drops the input Request's).
-pub const NULL_PRESENT: &[&str] = &["signal"];
+/// null signal drops the input Request's). Scroll-driven Animations 1 §3.1.1 `new ScrollTimeline()`:
+/// "If the source member of options is present, set source to it, else to the document's
+/// scrollingElement" (a null source makes an inactive timeline).
+pub const NULL_PRESENT: &[&str] = &["signal", "source"];
 
 /// The global names whose realms the bindings serve: a Window, a dedicated worker's global scope
 /// (`[Global=(Worker,DedicatedWorker)]`), a shared worker's (`[Global=(Worker,SharedWorker)]`) and a
@@ -639,6 +641,9 @@ pub const SCOPE: &[&str] = &[
     // Web Animations, and the CSS Animations and Transitions objects and events.
     "AnimationTimeline",
     "DocumentTimeline",
+    // Scroll-driven Animations 1.
+    "ScrollTimeline",
+    "ViewTimeline",
     "Animation",
     "CSSAnimation",
     "CSSTransition",
