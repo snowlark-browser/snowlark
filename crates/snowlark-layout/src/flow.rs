@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use snowlark_paint::{Rect, Size};
+use snowlark_paint::{Point, Rect, Size};
 
 use crate::boxes::*;
 use crate::fragment::*;
@@ -149,6 +149,16 @@ fn map_fragment_inner<S: Style>(f: &Fragment<S>, m: Flip, view: Flip, line: bool
                 clip_reference: b.clip_reference.copied(),
                 strip: b.strip.copied(),
                 stitched: b.stitched.as_ref().map(|r| Box::new(m.rect(**r, size))),
+                scroll_shift: {
+                    // (a vector: the difference of two points)
+                    let (o, p) = (
+                        m.point(Point::ZERO, size),
+                        m.point(b.scroll_shift.get(), size),
+                    );
+                    let c = ShiftCell::default();
+                    c.set(Point::new(p.x - o.x, p.y - o.y));
+                    c
+                },
             })
         }
         FragmentKind::Line { baseline: b } => FragmentKind::Line {

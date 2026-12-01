@@ -292,6 +292,81 @@ impl<S: Style> LayoutTree<S> {
         }
     }
 
+    /// The scroll positions of the viewport and of the scroll containers (by element), as painting
+    /// takes them. An absolutely positioned box that follows its default anchor box through scroll
+    /// containers (CSS Anchor Positioning 1 §3.3) is placed again when one of them moved since it
+    /// was placed.
+    pub fn set_scroll_positions(
+        &mut self,
+        viewport: Point,
+        scroll: &std::collections::HashMap<NodeId, Point>,
+    ) {
+        let s = &mut self.tree.scroll;
+        if s.viewport == viewport
+            && s.offsets.len() == scroll.len()
+            && scroll.iter().all(|(n, p)| s.offsets.get(n) == Some(p))
+        {
+            return;
+        }
+        s.viewport = viewport;
+        s.offsets.clear();
+        s.offsets.extend(scroll.iter().map(|(n, p)| (*n, *p)));
+        if self.tree.scroll.followers.is_empty() {
+            return;
+        }
+        let followers: Vec<(BoxId, anchor::Follow)> = self
+            .tree
+            .scroll
+            .followers
+            .iter()
+            .map(|(id, f)| (*id, *f))
+            .collect();
+        for (id, f) in followers {
+            let alive = self.tree.get(id).is_some() && self.tree.get(f.anchor).is_some();
+            let snapshotted = self.tree.scroll.snapshotted.contains(&id);
+            if !alive {
+                self.tree.scroll.followers.remove(&id);
+            } else if f.shift_now(&self.tree, &self.tree.scroll, snapshotted) != f.shift {
+                self.tree.mark_dirty(id);
+            }
+        }
+    }
+
+    /// The anchor recalculation point of CSS Anchor Positioning 1 §3.3, once per rendering
+    /// update where the last remembered sizes are recorded: an anchor-positioned element that
+    /// began generating boxes since the last one remembers the scroll offsets its anchors were
+    /// laid out with, one that stopped forgets them, and every box that follows its default anchor
+    /// takes its default scroll shift from now on. Whether a box needs layout for it.
+    pub fn record_anchor_scroll(&mut self) -> bool {
+        let tree = &mut self.tree;
+        let mut remembered = std::mem::take(&mut tree.scroll.remembered);
+        remembered.retain(|_, r| tree.get(r.box_id).is_some());
+        for r in remembered.values_mut() {
+            r.committed = true;
+        }
+        tree.scroll.remembered = remembered;
+        let followers: Vec<(BoxId, anchor::Follow)> = tree
+            .scroll
+            .followers
+            .iter()
+            .map(|(id, f)| (*id, *f))
+            .collect();
+        let mut dirty = false;
+        tree.scroll.snapshotted.clear();
+        for (id, f) in followers {
+            if tree.get(id).is_none() || tree.get(f.anchor).is_none() {
+                tree.scroll.followers.remove(&id);
+                continue;
+            }
+            tree.scroll.snapshotted.insert(id);
+            if f.shift_now(tree, &tree.scroll, true) != f.shift {
+                tree.mark_dirty(id);
+                dirty = true;
+            }
+        }
+        dirty
+    }
+
     /// Whether a box was marked for layout since the last layout (or nothing was laid out yet).
     pub fn needs_layout(&self) -> bool {
         match (self.tree.root, &self.root) {
@@ -450,6 +525,7 @@ impl<S: Style> LayoutTree<S> {
                 clip_reference: Default::default(),
                 strip: Default::default(),
                 stitched: None,
+                scroll_shift: Default::default(),
             }),
             children,
             overflow,

@@ -319,6 +319,7 @@ impl<S: Style> Refresh<'_, S> {
                     clip_reference: b.clip_reference.copied(),
                     strip: b.strip.copied(),
                     stitched: b.stitched.clone(),
+                    scroll_shift: b.scroll_shift.copied(),
                 }),
                 FragmentKind::Text(t) => {
                     let mut t = t.clone();

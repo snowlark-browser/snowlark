@@ -2265,6 +2265,7 @@ fn piece<S: Style>(
             clip_reference: Default::default(),
             strip: Default::default(),
             stitched,
+            scroll_shift: b.scroll_shift.copied(),
         }),
         children,
         overflow,

@@ -69,9 +69,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   system does not have yet (`text-emphasis-color`, `counter-set`, `page` and a few more) are not
   in the maps, a percentage `opacity` reads back as a number, `step-start` as `steps(1, start)`, and a
   computed `column-rule-width` as a length instead of a `CSSStyleValue`. (ref 754)
-- **Anchor positioning and scrolling.** A box positioned with `anchor()` or `position-area` is placed against its
-  anchor as laid out, but does not move when a container between them scrolls: a tooltip anchored to an item of
-  a scrolled list stays where the item was. (ref 756)
+- **Anchor positioning and scrolling.** An anchored box follows its anchor as the containers between them scroll,
+  but not yet when the anchor is in or under a sticky box or is itself an anchored box, and not in every case
+  where scrolling switches it to another position option; scrolling to an anchored fixed box and the scrollable
+  containing block of a box in a scroll container are not done. (ref 756)
 - **Anchor positioning, the rest.** `position-visibility` parses but hides nothing; `anchor-scope` does not
   apply on `display: contents` elements or across shadow trees; `@position-try` rules in shadow trees are not
   found. (ref 757)

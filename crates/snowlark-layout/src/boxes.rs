@@ -337,6 +337,9 @@ pub struct BoxTree<S: Style> {
     /// (CSS Writing Modes 4 §7.3.1): nothing in their constraint spaces says so, so a change of
     /// viewport marks them dirty.
     pub(crate) icb_dependents: std::collections::HashSet<BoxId>,
+    /// The scroll positions layout places anchored boxes by, and the boxes placed by them (CSS
+    /// Anchor Positioning 1 §3.3).
+    pub(crate) scroll: crate::anchor::ScrollState,
     /// Shaped text runs and words, shared by all inline formatting contexts (and by the embedder's
     /// other trees when it sets a shared cache).
     pub(crate) text_cache: Arc<Mutex<TextCache>>,
@@ -387,6 +390,7 @@ impl<S: Style> BoxTree<S> {
             calcs: Vec::new(),
             canvas_background: None,
             icb_dependents: Default::default(),
+            scroll: Default::default(),
             principal: None,
             viewport_overflow: None,
             text_cache: Default::default(),

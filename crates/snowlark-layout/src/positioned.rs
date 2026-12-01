@@ -8,6 +8,8 @@
 //! automatic size (stretch-fit or fit-content), auto margins, and the margin box aligned in the
 //! inset-modified containing block.
 
+use smallvec::SmallVec;
+use snowlark_dom::NodeId;
 use snowlark_paint::{Point, Rect, Size};
 
 use crate::boxes::*;
@@ -297,13 +299,14 @@ pub(crate) fn stacking_owner<S: Style>(tree: &BoxTree<S>, id: BoxId, cb: Option<
 
 /// The style of out-of-flow box `oof` with its anchor references resolved (CSS Anchor Positioning
 /// 1), when it has any: its anchors are among `placed`, the fragments its containing block placed.
+/// Also what it took from scrolling.
 fn anchored<S: Style>(
     cx: &Cx<'_, S>,
     oof: &Oof,
     style: &S,
     padding_box: Rect,
     placed: &[FragmentChild<S>],
-) -> Option<Anchored<S>> {
+) -> Option<(Anchored<S>, AnchorScroll)> {
     let q = crate::anchor::Lookup {
         tree: cx.tree,
         index: &cx.anchors,
@@ -312,8 +315,16 @@ fn anchored<S: Style>(
         padding_box,
         placed,
         frame: cx.frame,
+        default: Default::default(),
+        used: Default::default(),
     };
     let mut a = style.resolve_anchors(&q)?;
+    // (§3.3: the default anchor element always has a remembered scroll offset)
+    let default = q.default.get().map(|d| (d, q.remembered_offset(d)));
+    let scroll = AnchorScroll {
+        default,
+        used: q.used.into_inner(),
+    };
     // (the area and the centers are physical: into the frame `padding_box` is in)
     if !cx.frame.is_identity() {
         let physical = cx
@@ -329,7 +340,16 @@ fn anchored<S: Style>(
             [cx_.map(|_| p.x), cy.map(|_| p.y)]
         };
     }
-    Some(a)
+    Some((a, scroll))
+}
+
+/// What placing an out-of-flow box by its anchors took from scrolling (CSS Anchor Positioning 1
+/// §3.3).
+struct AnchorScroll {
+    /// The default anchor box and its remembered scroll offset.
+    default: Option<(BoxId, Point)>,
+    /// The scroll offsets its anchor references were taken at, by anchor element.
+    used: SmallVec<[(NodeId, Point); 2]>,
 }
 
 /// Lays out an out-of-flow box in its containing block's padding box (`padding_box`, in the
@@ -399,7 +419,8 @@ fn imcb_size<S: Style>(
 ) -> (f32, f32) {
     let mut style = style.clone();
     let mut cb = padding_box;
-    if let Some(a) = anchored(cx, oof, &style, padding_box, placed) {
+    if let Some((a, _)) = anchored(cx, oof, &style, padding_box, placed) {
+        // (a hypothetical layout: what it took from scrolling is not remembered)
         style = a.style;
         if let Some(area) = a.area {
             cb = area;
@@ -424,8 +445,24 @@ fn place_absolute<S: Style>(
     let id = oof.id;
     let mut style = style;
     let mut padding_box = padding_box;
+    // (the containing block before `position-area` makes its area the containing block)
+    let local_cb = padding_box;
     let mut anchor_center = [None, None];
-    if let Some(a) = anchored(cx, &oof, &style, padding_box, placed) {
+    let mut follow = None;
+    let mut used = None;
+    if let Some((a, scroll)) = anchored(cx, &oof, &style, padding_box, placed) {
+        if let Some((anchor, remembered)) = scroll.default.filter(|_| a.compensate.contains(&true))
+        {
+            follow = Some(crate::anchor::Follow {
+                anchor,
+                cb: oof.cb,
+                fixed: cx.tree.b(id).style.position() == Position::Fixed,
+                axes: a.compensate,
+                remembered,
+                shift: Point::ZERO,
+            });
+        }
+        used = Some(scroll.used);
         style = a.style;
         let original = padding_box;
         if let Some(area) = a.area {
@@ -732,8 +769,8 @@ fn place_absolute<S: Style>(
     let result = cx.layout(id, &space, None, Point::ZERO);
     // (a table can come out wider than asked: its width is a minimum)
     let size = result.fragment.size;
-    let (x, ml, mr) = h.place(size.width);
-    let (y, mt, mb) = v.place(size.height);
+    let (mut x, ml, mr) = h.place(size.width);
+    let (mut y, mt, mb) = v.place(size.height);
     // (CSS Anchor Positioning 1 §6.5.2: the margin box within the inset-modified containing
     // block, to a rounding error)
     let fits = |a: &AxisInput, start: f32, end: f32| {
@@ -741,7 +778,59 @@ fn place_absolute<S: Style>(
         let (i0, i1) = a.insets_rect();
         start >= i0 - 0.01 && end <= i1 + 0.01
     };
-    let fit = fits(&h, x - ml, x + size.width + mr) && fits(&v, y - mt, y + size.height + mb);
+    let mut fit = fits(&h, x - ml, x + size.width + mr) && fits(&v, y - mt, y + size.height + mb);
+    // §3.3: the box moves with its default anchor box as the scroll containers between them
+    // scroll (its default scroll shift, physical: into the frame), and is placed again when they
+    // move ([`crate::LayoutTree::set_scroll_positions`]). §6.5 takes the moved box: the edges of
+    // the inset-modified containing block its anchors set move with it, those of the containing
+    // block do not, so the moved margin box must also be within the containing block.
+    let mut moved = Point::ZERO;
+    match follow {
+        Some(mut f) => {
+            let snapshotted = cx.tree.scroll.snapshotted.contains(&id);
+            f.shift = f.shift_now(cx.tree, &cx.tree.scroll, snapshotted);
+            let physical = cx
+                .frame
+                .size(Size::new(padding_box.width, padding_box.height));
+            let back = cx.frame.inverse();
+            let o = back.point(Point::ZERO, physical);
+            let p = back.point(f.shift, physical);
+            moved = Point::new(p.x - o.x, p.y - o.y);
+            x += moved.x;
+            y += moved.y;
+            let (cx0, cy0) = (local_cb.x - padding_box.x, local_cb.y - padding_box.y);
+            fit = fit
+                && x - ml >= cx0 - 0.01
+                && x + size.width + mr <= cx0 + local_cb.width + 0.01
+                && y - mt >= cy0 - 0.01
+                && y + size.height + mb <= cy0 + local_cb.height + 0.01;
+            cx.tree.scroll.followers.insert(id, f);
+        }
+        None => {
+            cx.tree.scroll.followers.remove(&id);
+        }
+    }
+    // (the box's remembered scroll offsets until an anchor recalculation point takes them)
+    if let (Some(used), Some(node)) = (used, cx.tree.b(id).node) {
+        let r =
+            cx.tree
+                .scroll
+                .remembered
+                .entry(node)
+                .or_insert_with(|| crate::anchor::Remembered {
+                    box_id: id,
+                    committed: false,
+                    offsets: SmallVec::new(),
+                });
+        r.box_id = id;
+        if !r.committed {
+            r.offsets = used;
+        }
+    }
+    // (the shift moves the box after layout and is not part of its scrollable overflow)
+    if let Some(b) = result.fragment.as_box() {
+        b.scroll_shift.set(moved);
+    }
 
     let offset = Point::new(padding_box.x + x, padding_box.y + y);
     let rest = result

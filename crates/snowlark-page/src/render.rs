@@ -1442,6 +1442,12 @@ impl Engine {
         // CSS Sizing 4 5.2.1: the last remembered sizes, recorded where observations are gathered.
         for doc in self.rendered_documents() {
             self.with_layout(doc, |r, _| r.record_remembered_sizes());
+            // CSS Anchor Positioning 1 §3.3: the anchor recalculation point, at the same time.
+            self.with_doc_renderer(doc, |r, st| {
+                if r.record_anchor_scroll() {
+                    st.dirty = true;
+                }
+            });
         }
         // Resize Observer: gather and broadcast active observations, deepest first.
         self.update_resize_observations(cx);

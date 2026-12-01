@@ -3090,6 +3090,16 @@ pub trait AnchorQuery<S> {
     /// The style whose writing mode and direction the containing block has (the root's for the
     /// initial containing block).
     fn containing_style(&self) -> Option<&S>;
+    /// `spec` selects the box's default anchor (§2.4), which the box follows when a scroll
+    /// container between it and the containing block scrolls (§3.3).
+    fn default_anchor(&self, _spec: AnchorSpec<'_>) {}
+    /// Whether an `anchor()` in an inset of the horizontal (else the vertical) axis that refers to
+    /// `spec` lets the box compensate for scroll in that axis (§3.3): its target anchor element
+    /// is the default anchor box or has the same nearest scroll container ancestor with that axis
+    /// as a scrollable axis.
+    fn compensates_with(&self, _spec: AnchorSpec<'_>, _horizontal: bool) -> bool {
+        false
+    }
 }
 
 /// An absolutely positioned box's style with its anchor references resolved
@@ -3102,6 +3112,9 @@ pub struct Anchored<S> {
     /// `anchor-center` in the horizontal and vertical axes: the default anchor box's center,
     /// relative to the original containing block (§4.2).
     pub center: [Option<f32>; 2],
+    /// Whether the box compensates for scroll in the horizontal and the vertical axis (§3.3): it
+    /// moves with its default anchor box when a scroll container between them scrolls.
+    pub compensate: [bool; 2],
 }
 
 /// Where layout gets styles. Implemented by the page (over stylo and the image cache) and by

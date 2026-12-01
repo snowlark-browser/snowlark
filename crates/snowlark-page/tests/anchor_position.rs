@@ -162,6 +162,127 @@ fn a_popover_is_anchored_to_its_invoker() {
     assert_eq!(r, "100 70 30 10");
 }
 
+/// §3.3: a box anchored to an element in a scroll container it is outside of moves with the anchor
+/// as the container scrolls (its default scroll shift), in the axes its insets refer to the anchor
+/// in; and position fallback takes the moved box.
+#[test]
+fn anchored_box_follows_its_anchor_through_scrolling() {
+    let (_net, mut page) = page_with(
+        "<!doctype html><style>
+            body { margin: 0 }
+            #cb { position: relative; width: 300px; height: 300px }
+            #s { overflow: scroll; width: 200px; height: 100px; scrollbar-width: none }
+            #a { margin-top: 50px; margin-left: 20px; width: 30px; height: 20px; anchor-name: --a }
+            #pad { width: 400px; height: 400px }
+            .t { position: absolute; width: 10px; height: 10px; position-anchor: --a }
+            #t1 { top: anchor(bottom); left: anchor(right) }
+            #t2 { top: anchor(bottom); left: 5px }
+            #t3 { bottom: anchor(top); left: 0; position-try-fallbacks: flip-block }
+         </style><div id=cb><div id=s><div id=a></div><div id=pad></div></div>
+         <div id=t1 class=t></div><div id=t2 class=t></div><div id=t3 class=t></div></div>",
+    );
+    let before = eval(
+        &mut page,
+        &format!("{RECT} [rect('t1'), rect('t2'), rect('t3')].join()"),
+    );
+    assert_eq!(before, "50 70 10 10,5 70 10 10,0 40 10 10");
+    let after = eval(
+        &mut page,
+        "const s = document.getElementById('s'); s.scrollTop = 45; s.scrollLeft = 15;\
+         [rect('a'), rect('t1'), rect('t2'), rect('t3')].join()",
+    );
+    // (t2 follows only vertically; t3 no longer fits above the anchor at y 5 and flips below it)
+    assert_eq!(after, "5 5 30 20,35 25 10 10,5 25 10 10,0 25 10 10");
+}
+
+/// §3.3: an `anchor()` inset lets the box compensate for scroll in its axis only when its target
+/// has the same nearest scroll container as the default anchor box: the top here refers to the
+/// scroller itself, which the scroller's scrolling does not move, so the box stays put vertically.
+#[test]
+fn an_inset_on_another_scrolling_context_does_not_follow_the_scroll() {
+    let (_net, mut page) = page_with(
+        "<!doctype html><style>
+            body { margin: 0 }
+            #s { position: relative; overflow: scroll; width: 150px; height: 150px;
+                 scrollbar-width: none; anchor-name: --s }
+            #pad { width: 400px; height: 400px }
+            #a { position: absolute; top: 50px; left: 50px; width: 50px; height: 50px;
+                 anchor-name: --a }
+            #t { position: fixed; width: 50px; height: 50px; position-anchor: --a;
+                 left: anchor(left); top: anchor(--s bottom) }
+         </style><div id=s><div id=pad></div><div id=a></div></div><div id=t></div>",
+    );
+    let before = eval(&mut page, &format!("{RECT} rect('t')"));
+    assert_eq!(before, "50 150 50 50");
+    let after = eval(
+        &mut page,
+        "const s = document.getElementById('s'); s.scrollLeft = 50; s.scrollTop = 50; rect('t')",
+    );
+    assert_eq!(after, "0 150 50 50");
+}
+
+/// §3.3: the default scroll shift moves the box after layout, like a transform, but is no part of
+/// the scrollable overflow of the scroll container the box is in: scrolling the anchor's own
+/// scroller leaves the outer one's scroll height alone.
+#[test]
+fn the_scroll_shift_is_not_scrollable_overflow() {
+    let (_net, mut page) = page_with(
+        "<!doctype html><style>
+            body { margin: 0 }
+            #s1 { position: relative; overflow: scroll; width: 200px; height: 200px }
+            #s2 { overflow: scroll; width: 100px; height: 100px }
+            #a { anchor-name: --a; height: 20px }
+            #p { position: absolute; position-anchor: --a; left: anchor(left); top: anchor(bottom);
+                 width: 100px; height: 100px }
+         </style><div id=s1><div style='height: 100px'></div>
+         <div id=s2><div style='height: 230px'></div><div id=a></div><div style='height: 230px'></div></div>
+         <div style='height: 100px'></div><div id=p></div></div>",
+    );
+    let heights = eval(
+        &mut page,
+        "const s1 = document.getElementById('s1'), s2 = document.getElementById('s2');\
+         const h = []; for (const y of [50, 250, 0]) { s2.scrollTop = y; h.push(s1.scrollHeight); }\
+         h.join()",
+    );
+    assert_eq!(heights, "450,450,450");
+}
+
+/// §3.3: an element that begins generating boxes takes its anchors where their scroll containers
+/// are scrolled to now (its remembered scroll offsets), so `position-area` is sized by the
+/// anchor's scrolled position at once; the offsets are remembered at the next anchor
+/// recalculation point (once per frame), and the box follows the anchor from there.
+#[test]
+fn a_box_shown_after_scrolling_takes_the_scroll_offsets_of_then() {
+    let (_net, mut page) = page_with(
+        "<!doctype html><style>
+            body { margin: 0 }
+            #e { position: absolute; position-anchor: --a; position-area: top left;
+                 width: 50%; height: 50%; display: none }
+         </style><div style='position: relative; width: 500px; height: 500px'>
+         <div id=s style='overflow: hidden; width: 500px; height: 500px'>
+         <div style='width: 1000px; height: 1000px'><div style='height: 200px'></div>
+         <div style='anchor-name: --a; margin-left: 200px; width: 100px; height: 100px'></div>
+         </div></div><div id=e></div></div>",
+    );
+    let offsets = "const e = document.getElementById('e'); \
+                   const at = () => [e.offsetLeft, e.offsetTop, e.offsetWidth, e.offsetHeight].join(' ');";
+    let shown = eval(
+        &mut page,
+        &format!(
+            "{offsets} document.getElementById('s').scrollTo(40, 60); e.style.display = 'block'; at()"
+        ),
+    );
+    // (the area above and left of the anchor at 160,140: 80x70 at 80,70)
+    assert_eq!(shown, "80 70 80 70");
+    assert!(page.run_until_settled(Duration::from_secs(60)), "settles");
+    // Scrolled back after the offsets were remembered: laid out as before, moved by the shift.
+    let back = eval(
+        &mut page,
+        "document.getElementById('s').scrollTo(0, 0); at()",
+    );
+    assert_eq!(back, "120 130 80 70");
+}
+
 /// §2.2 `anchor-scope`: a name an element scopes is found only by boxes in its subtree, so each
 /// item's box takes the item's own anchor instead of the last one in tree order; `all` scopes
 /// every name, and a box outside every scope finds none.

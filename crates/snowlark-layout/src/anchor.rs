@@ -8,14 +8,167 @@
 //! acceptable anchor's fragments are among the fragments it has placed already; the anchor's border
 //! box is found there, relative to the containing block.
 
-use rustc_hash::FxHashMap;
+use std::cell::{Cell, RefCell};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 use smallvec::SmallVec;
+use snowlark_dom::NodeId;
 use snowlark_paint::{Point, Rect, Size};
 
 use crate::boxes::*;
-use crate::fragment::{FragmentChild, FragmentKind};
-use crate::layout::containing_block_in;
+use crate::fragment::{fragment_flags, FragmentChild, FragmentKind};
+use crate::layout::{box_flags, containing_block_in};
 use crate::style::*;
+
+/// What anchor positioning keeps across layouts about scrolling (§3.3): the scroll positions
+/// anchored boxes are placed by, the remembered scroll offsets of the positioned elements, and the
+/// boxes that follow their default anchor box through scroll containers.
+#[derive(Default)]
+pub(crate) struct ScrollState {
+    /// How far the viewport is scrolled.
+    pub viewport: Point,
+    /// How far each scroll container is scrolled, by element.
+    pub offsets: FxHashMap<NodeId, Point>,
+    pub followers: FxHashMap<BoxId, Follow>,
+    /// The followers laid out before the last anchor recalculation point. The default scroll
+    /// shift is a snapshot taken once per frame there: a box that began generating boxes since
+    /// has none yet.
+    pub snapshotted: FxHashSet<BoxId>,
+    /// The remembered scroll offsets, by positioned element.
+    pub remembered: FxHashMap<NodeId, Remembered>,
+}
+
+/// The remembered scroll offsets of a positioned element (§3.3), by anchor element.
+pub(crate) struct Remembered {
+    /// The box the element was last laid out as: the offsets are forgotten when the element no
+    /// longer generates it at an anchor recalculation point.
+    pub box_id: BoxId,
+    /// Taken at an anchor recalculation point. Until then they are the offsets of the element's
+    /// latest layout, which took the anchors' current scroll offsets.
+    pub committed: bool,
+    pub offsets: SmallVec<[(NodeId, Point); 2]>,
+}
+
+impl Remembered {
+    pub fn get(&self, anchor: NodeId) -> Option<Point> {
+        self.offsets
+            .iter()
+            .find(|(n, _)| *n == anchor)
+            .map(|&(_, p)| p)
+    }
+}
+
+/// How an absolutely positioned box follows its default anchor box through scrolling (§3.3).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Follow {
+    pub anchor: BoxId,
+    /// The positioned box's containing block (`None`: the initial containing block or, for a
+    /// fixed box, the viewport).
+    pub cb: Option<BoxId>,
+    /// The positioned box is fixed: the viewport scrolls between it and an anchor in the document.
+    pub fixed: bool,
+    /// The axes the box compensates for scroll in (horizontal, vertical).
+    pub axes: [bool; 2],
+    /// The default anchor element's remembered scroll offset the box was laid out with.
+    pub remembered: Point,
+    /// The shift it was placed with.
+    pub shift: Point,
+}
+
+impl Follow {
+    /// §3.3 "default scroll shift": the default anchor element's remembered scroll offset minus
+    /// its current one, in the axes the box compensates for scroll in; none before the box's
+    /// first snapshot.
+    pub fn shift_now<S: Style>(
+        &self,
+        tree: &BoxTree<S>,
+        scroll: &ScrollState,
+        snapshotted: bool,
+    ) -> Point {
+        if !snapshotted {
+            return Point::ZERO;
+        }
+        let now = scroll_sum(tree, scroll, self.anchor, self.cb, self.fixed);
+        Point::new(
+            if self.axes[0] {
+                self.remembered.x - now.x
+            } else {
+                0.0
+            },
+            if self.axes[1] {
+                self.remembered.y - now.y
+            } else {
+                0.0
+            },
+        )
+    }
+}
+
+/// The box whose scrolling moves box `el`: its containing block when it is out of flow, else its
+/// parent.
+fn container_of<S: Style>(tree: &BoxTree<S>, el: BoxId) -> Option<BoxId> {
+    let b = tree.b(el);
+    if b.style.position().is_out_of_flow() {
+        containing_block_in(tree, el)
+    } else {
+        b.parent
+    }
+}
+
+/// A scroll container other than the root's box (whose scrolling is the viewport's).
+fn scrolls<S: Style>(tree: &BoxTree<S>, c: BoxId) -> bool {
+    Some(c) != tree.root && box_flags(tree.b(c)) & fragment_flags::SCROLL_CONTAINER != 0
+}
+
+/// §3.3: the sum of the scroll offsets of the scroll container ancestors of `anchor`, up to but
+/// not including containing block `cb` (with the viewport's for a fixed box against the viewport,
+/// unless the anchor is in a fixed box too).
+pub(crate) fn scroll_sum<S: Style>(
+    tree: &BoxTree<S>,
+    scroll: &ScrollState,
+    anchor: BoxId,
+    cb: Option<BoxId>,
+    fixed: bool,
+) -> Point {
+    let mut sum = Point::ZERO;
+    let mut el = anchor;
+    let mut in_fixed = tree.b(el).style.position() == Position::Fixed;
+    while let Some(c) = container_of(tree, el).filter(|&c| Some(c) != cb) {
+        let b = tree.b(c);
+        in_fixed |= b.style.position() == Position::Fixed;
+        if scrolls(tree, c) {
+            if let Some(s) = b.node.and_then(|n| scroll.offsets.get(&n)) {
+                sum = Point::new(sum.x + s.x, sum.y + s.y);
+            }
+        }
+        el = c;
+    }
+    if fixed && cb.is_none() && !in_fixed {
+        sum = Point::new(sum.x + scroll.viewport.x, sum.y + scroll.viewport.y);
+    }
+    sum
+}
+
+/// The nearest scroll container ancestor of box `el` that has the horizontal (else the vertical)
+/// axis as a scrollable axis: `scroll` or `auto` in it. `None`: the viewport.
+fn nearest_scroller<S: Style>(tree: &BoxTree<S>, el: BoxId, horizontal: bool) -> Option<BoxId> {
+    let mut cur = container_of(tree, el);
+    while let Some(c) = cur {
+        if scrolls(tree, c) {
+            let s = &tree.b(c).style;
+            let o = if horizontal {
+                s.overflow_x()
+            } else {
+                s.overflow_y()
+            };
+            if matches!(o, Overflow::Scroll | Overflow::Auto) {
+                return Some(c);
+            }
+        }
+        cur = container_of(tree, c);
+    }
+    None
+}
 
 /// The boxes that have anchor names in one layout pass, by name, in tree order.
 #[derive(Default)]
@@ -70,6 +223,74 @@ pub(crate) struct Lookup<'t, S: Style> {
     /// The flow frame padding_box and placed are in (see [crate::logical]): anchor boxes
     /// are given in physical coordinates.
     pub frame: Flip,
+    /// The default anchor box, once the box's style named it ([`AnchorQuery::default_anchor`]).
+    pub default: Cell<Option<BoxId>>,
+    /// The scroll offsets the box's anchor references were taken at, by anchor element: the
+    /// box's remembered scroll offsets after an anchor recalculation point (§3.3).
+    pub used: RefCell<SmallVec<[(NodeId, Point); 2]>>,
+}
+
+impl<S: Style> Lookup<'_, S> {
+    fn target(&self, spec: AnchorSpec<'_>) -> Option<BoxId> {
+        match spec {
+            AnchorSpec::Name(name) => self.named(name),
+            AnchorSpec::Implicit => self.implicit(),
+        }
+    }
+
+    /// §3.3: anchor box `target` has the same nearest scroll container ancestor with the
+    /// horizontal (else the vertical) axis as a scrollable axis as the default anchor box `default`
+    /// (or is it): its scrolling in that axis moves both.
+    fn same_scroll_context(&self, target: BoxId, default: BoxId, horizontal: bool) -> bool {
+        target == default
+            || nearest_scroller(self.tree, target, horizontal)
+                == nearest_scroller(self.tree, default, horizontal)
+    }
+
+    /// §3.3: the remembered scroll offset of anchor box `target` (its current scroll offset when
+    /// the box has none for it yet), recorded as used.
+    pub(crate) fn remembered_offset(&self, target: BoxId) -> Point {
+        let pos = self.tree.b(self.pos);
+        let node = self.tree.b(target).node;
+        let remembered = pos
+            .node
+            .and_then(|n| self.tree.scroll.remembered.get(&n))
+            .filter(|r| r.committed);
+        let at = node.and_then(|n| remembered?.get(n)).unwrap_or_else(|| {
+            let fixed = pos.style.position() == Position::Fixed;
+            scroll_sum(self.tree, &self.tree.scroll, target, self.cb, fixed)
+        });
+        if let Some(n) = node {
+            let mut used = self.used.borrow_mut();
+            if !used.iter().any(|(u, _)| *u == n) {
+                used.push((n, at));
+            }
+        }
+        at
+    }
+
+    /// §3.3: anchor references are taken as if every scroll container were at its initial scroll
+    /// position and then moved by their remembered scroll offset: here in the axes in which the
+    /// anchor shares the default anchor box's scrolling, which the box can compensate for; with no
+    /// default anchor box, in neither.
+    fn scroll_offset(&self, target: BoxId) -> Point {
+        let Some(default) = self.default.get() else {
+            return Point::ZERO;
+        };
+        let at = self.remembered_offset(target);
+        Point::new(
+            if self.same_scroll_context(target, default, true) {
+                at.x
+            } else {
+                0.0
+            },
+            if self.same_scroll_context(target, default, false) {
+                at.y
+            } else {
+                0.0
+            },
+        )
+    }
 }
 
 impl<S: Style> Lookup<'_, S> {
@@ -209,11 +430,17 @@ fn find<S: Style>(
 
 impl<S: Style> AnchorQuery<S> for Lookup<'_, S> {
     fn anchor(&self, spec: AnchorSpec<'_>) -> Option<Rect> {
-        let target = match spec {
-            AnchorSpec::Name(name) => self.named(name)?,
-            AnchorSpec::Implicit => self.implicit()?,
-        };
-        self.border_box(target)
+        let target = self.target(spec)?;
+        let r = self.border_box(target)?;
+        let o = self.scroll_offset(target);
+        Some(r.translate(-o.x, -o.y))
+    }
+
+    fn compensates_with(&self, spec: AnchorSpec<'_>, horizontal: bool) -> bool {
+        match (self.target(spec), self.default.get()) {
+            (Some(target), Some(default)) => self.same_scroll_context(target, default, horizontal),
+            _ => false,
+        }
     }
 
     fn containing_block(&self) -> Size {
@@ -224,5 +451,9 @@ impl<S: Style> AnchorQuery<S> for Lookup<'_, S> {
     fn containing_style(&self) -> Option<&S> {
         let cb = self.cb.or(self.tree.root)?;
         Some(&self.tree.b(cb).style)
+    }
+
+    fn default_anchor(&self, spec: AnchorSpec<'_>) {
+        self.default.set(self.target(spec));
     }
 }

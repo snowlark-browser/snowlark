@@ -1509,6 +1509,7 @@ fn adjust_cell<S: Style>(
             clip_reference: Default::default(),
             strip: Default::default(),
             stitched: None,
+            scroll_shift: Default::default(),
         }),
         children,
         overflow,

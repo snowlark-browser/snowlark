@@ -4176,6 +4176,15 @@ impl Renderer {
         root
     }
 
+    /// CSS Anchor Positioning 1 §3.3, in the rendering update's resize observation step: the
+    /// anchor recalculation point ([`snowlark_layout::LayoutTree::record_anchor_scroll`]). Whether
+    /// a box needs layout for it.
+    pub fn record_anchor_scroll(&mut self) -> bool {
+        self.doc
+            .as_deref_mut()
+            .is_some_and(|doc| doc.layout.record_anchor_scroll())
+    }
+
     /// Records each size query container's content-box size from the last layout in its axes
     /// (CSS Contain 3 §2, §6: what `@container` size queries and container query length units of its
     /// descendants resolve against) and invalidates the subtrees of those whose size changed.
@@ -4541,6 +4550,9 @@ impl Renderer {
             }
         };
         let mut bar = sb > 0.0 && doc.vertical_scrollbar;
+        // (anchored boxes follow their anchors through scroll containers)
+        doc.layout
+            .set_scroll_positions(self.anchoring.scroll, &doc.scroll);
         let mut root = doc.layout.layout(&self.text, icb(bar));
         let mut ls = doc.layout.stats();
         if sb > 0.0 && wants_bar(&doc.layout, &root) != bar {

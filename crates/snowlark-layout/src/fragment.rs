@@ -195,6 +195,11 @@ pub struct BoxFragment<S: Style> {
     /// columns): the box's scrollable overflow in its own coordinates as if it were not split, which
     /// is what its scroll size measures (the pieces stitched together).
     pub stitched: Option<Box<Rect>>,
+    /// The default scroll shift of an anchor-positioned box (CSS Anchor Positioning 1 §3.3), part
+    /// of the offset its containing block placed it at: it moves the box after layout, so the
+    /// box's contribution to the scrollable overflow of its ancestors is taken without it. Set by
+    /// the containing block, which knows the shift.
+    pub scroll_shift: ShiftCell,
 }
 
 impl<S: Style> BoxFragment<S> {
@@ -298,6 +303,29 @@ impl StripCell {
     /// A cell of its own with the same boxes.
     pub fn copied(&self) -> StripCell {
         StripCell(std::sync::RwLock::new(self.get()))
+    }
+}
+
+/// See [`BoxFragment::scroll_shift`]: the two lengths' bits in one word.
+#[derive(Debug, Default)]
+pub struct ShiftCell(std::sync::atomic::AtomicU64);
+
+impl ShiftCell {
+    pub fn get(&self) -> Point {
+        let v = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        Point::new(f32::from_bits(v as u32), f32::from_bits((v >> 32) as u32))
+    }
+
+    pub fn set(&self, p: Point) {
+        let v = u64::from(p.x.to_bits()) | (u64::from(p.y.to_bits()) << 32);
+        self.0.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A cell of its own with the same shift.
+    pub fn copied(&self) -> ShiftCell {
+        let c = ShiftCell::default();
+        c.set(self.get());
+        c
     }
 }
 
@@ -929,6 +957,7 @@ pub(crate) fn add_overflow<S: Style>(
     let transform = f.as_box().and_then(|b| b.used_transform(f.size));
     let mut pb = f.paint_bounds;
     let mut r = f.overflow_contribution();
+    let shift = f.as_box().map_or(Point::ZERO, |b| b.scroll_shift.get());
     if let Some(m) = transform {
         pb = m.apply_rect(&pb);
         r = m.apply_rect(&r);
@@ -942,5 +971,8 @@ pub(crate) fn add_overflow<S: Style>(
     if zero_area && f.node().is_none() {
         return;
     }
-    *overflow = unite(*overflow, r.translate(child.offset.x, child.offset.y));
+    *overflow = unite(
+        *overflow,
+        r.translate(child.offset.x - shift.x, child.offset.y - shift.y),
+    );
 }

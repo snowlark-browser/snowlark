@@ -84,6 +84,10 @@ pub(crate) struct Resolver<'a> {
     self_wm: WritingMode,
     /// The default anchor (§2.4): what an anchor function without a name refers to.
     default: Option<AnchorSpec<'a>>,
+    /// Whether an `anchor()` in the insets of the horizontal and the vertical axis refers to an
+    /// anchor box that shares the default anchor box's scrolling (one way to compensate for scroll
+    /// in that axis, §3.3).
+    inset_refs: std::cell::Cell<[bool; 2]>,
 }
 
 impl<'a> Resolver<'a> {
@@ -94,15 +98,40 @@ impl<'a> Resolver<'a> {
             cb_wm: wm,
             self_wm: wm,
             default: None,
+            inset_refs: Default::default(),
+        }
+    }
+
+    fn spec<'s>(&'s self, name: &'s TreeScoped<DashedIdent>) -> Option<AnchorSpec<'s>> {
+        if name.value.is_empty() {
+            self.default
+        } else {
+            Some(AnchorSpec::Name(&name.value.0))
         }
     }
 
     fn target(&self, name: &TreeScoped<DashedIdent>) -> Option<Rect> {
-        if name.value.is_empty() {
-            self.q.anchor(self.default?)
-        } else {
-            self.q.anchor(AnchorSpec::Name(&name.value.0))
+        self.q.anchor(self.spec(name)?)
+    }
+
+    /// [`Resolver::inset_of`] for `anchor(name side)` in inset `side`. An `anchor()` that resolves
+    /// lets the box compensate for scroll in its axis when its target shares the default anchor
+    /// box's scrolling (§3.3).
+    fn inset_anchor(
+        &self,
+        name: &TreeScoped<DashedIdent>,
+        side: Side,
+        a: &AnchorSide,
+    ) -> Option<f32> {
+        let spec = self.spec(name)?;
+        let v = self.inset_of(self.q.anchor(spec)?, side, a)?;
+        let horizontal = matches!(side, Side::Left | Side::Right);
+        if self.q.compensates_with(spec, horizontal) {
+            let mut refs = self.inset_refs.get();
+            refs[usize::from(!horizontal)] = true;
+            self.inset_refs.set(refs);
         }
+        Some(v)
     }
 
     /// §3.2.1: the value inset `side` takes from `anchor(<side>)` of anchor box `r`; `None` when
@@ -199,9 +228,7 @@ impl<'a> Resolver<'a> {
                 // (`anchor()` only in the insets)
                 let side = side.ok_or(())?;
                 let a = AnchorSide::from(&f.side);
-                let v = self
-                    .target(&f.target_element)
-                    .and_then(|r| self.inset_of(r, side, &a));
+                let v = self.inset_anchor(&f.target_element, side, &a);
                 (v, f.fallback.as_ref())
             }
             CalcNode::AnchorSize(f) => {
@@ -228,10 +255,7 @@ impl<'a> Resolver<'a> {
         match v {
             I::LengthPercentage(l) => L::LengthPercentage(adapter::lp(l)),
             I::Auto => L::Auto,
-            I::AnchorFunction(f) => match self
-                .target(&f.target_element)
-                .and_then(|r| self.inset_of(r, side, &f.side))
-            {
+            I::AnchorFunction(f) => match self.inset_anchor(&f.target_element, side, &f.side) {
                 Some(v) => px(v),
                 None => f
                     .fallback
@@ -436,7 +460,11 @@ impl RenderStyle {
             cb_wm,
             self_wm,
             default,
+            inset_refs: Default::default(),
         };
+        if let Some(d) = default {
+            q.default_anchor(d);
+        }
         let default_box = default.and_then(|d| q.anchor(d));
         let mut o = Overlay::default();
         for (i, side) in Side::ALL.into_iter().enumerate() {
@@ -549,12 +577,24 @@ impl RenderStyle {
         } else {
             center = [None, None];
         }
+        // §3.3: the axes in which the box compensates for scroll: it has a default anchor box and
+        // `position-area`, `anchor-center` or an `anchor()` in the insets of that axis whose target
+        // shares the default anchor box's nearest scroll container in it.
+        let refs = r.inset_refs.get();
+        let compensate = match default_box {
+            Some(_) => [
+                area_rect.is_some() || center[0].is_some() || refs[0],
+                area_rect.is_some() || center[1].is_some() || refs[1],
+            ],
+            None => [false, false],
+        };
         let mut style = self.clone();
         style.anchored = Some(Arc::new(o));
         Some(Anchored {
             style,
             area: area_rect,
             center,
+            compensate,
         })
     }
 }
