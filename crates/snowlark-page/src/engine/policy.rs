@@ -23,14 +23,17 @@ pub enum Feature {
     KeyboardMap,
     /// Battery Status: default allowlist `'self'`.
     Battery,
+    /// Geolocation: default allowlist `'self'`.
+    Geolocation,
 }
 
 impl Feature {
-    const ALL: [Feature; 4] = [
+    const ALL: [Feature; 5] = [
         Feature::Fullscreen,
         Feature::Gamepad,
         Feature::KeyboardMap,
         Feature::Battery,
+        Feature::Geolocation,
     ];
 
     /// The feature's token in an `allow` attribute.
@@ -40,6 +43,7 @@ impl Feature {
             Feature::Gamepad => "gamepad",
             Feature::KeyboardMap => "keyboard-map",
             Feature::Battery => "battery",
+            Feature::Geolocation => "geolocation",
         }
     }
 

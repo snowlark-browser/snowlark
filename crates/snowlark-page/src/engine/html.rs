@@ -2182,7 +2182,6 @@ empty_impls!(
     HTMLUListElementImpl,
     HTMLUnknownElementImpl,
     g::HTMLAreaElementImpl,
-    g::HTMLGeolocationElementImpl,
     g::HTMLOptGroupElementImpl,
     g::GlobalEventHandlersImpl,
     g::WindowEventHandlersImpl,

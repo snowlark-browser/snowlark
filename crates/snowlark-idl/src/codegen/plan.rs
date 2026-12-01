@@ -200,6 +200,18 @@ pub const SCOPE: &[&str] = &[
     "MimeType",
     "BatteryManager",
     "StorageManager",
+    // Geolocation (no location service: every request fails with PERMISSION_DENIED, as the
+    // permission reports "denied").
+    "Geolocation",
+    "GeolocationPosition",
+    "GeolocationCoordinates",
+    "GeolocationPositionError",
+    // Media Session (no media controls to show it: the page's metadata, state and handlers are kept).
+    "MediaSession",
+    "MediaMetadata",
+    "ChapterInformation",
+    // The Reporting API's observers (reports a page can see: CSP violations).
+    "ReportingObserver",
     // Media Capabilities: decoding answered from what the media stack plays.
     "MediaCapabilities",
     // Gamepad (no gamepad source: `getGamepads()` answers empty slots).

@@ -61,8 +61,6 @@ HTMLCameraElement.track: interface MediaStreamTrack is not generated
 HTMLCanvasElement.captureStream(frameRequestRate): interface MediaStream is not generated
 HTMLElement.editContext: interface EditContext is not generated
 HTMLFencedFrameElement.config: interface FencedFrameConfig is not generated
-HTMLGeolocationElement.error: interface GeolocationPositionError is not generated
-HTMLGeolocationElement.position: interface GeolocationPosition is not generated
 HTMLIFrameElement.permissionsPolicy: interface PermissionsPolicy is not generated
 HTMLInputElement.webkitEntries: interface FileSystemEntry is not generated
 HTMLMediaElement.captureStream(): interface MediaStream is not generated
@@ -86,7 +84,6 @@ Navigator.contacts: interface ContactsManager is not generated
 Navigator.createHandwritingRecognizer(constraint): interface HandwritingRecognizer is not generated
 Navigator.crossOriginStorage: interface CrossOriginStorageManager is not generated
 Navigator.devicePosture: interface DevicePosture is not generated
-Navigator.geolocation: interface Geolocation is not generated
 Navigator.gpu: interface GPU is not generated
 Navigator.hid: interface HID is not generated
 Navigator.ink: interface Ink is not generated
@@ -94,7 +91,6 @@ Navigator.keyboard: interface Keyboard is not generated
 Navigator.locks: interface LockManager is not generated
 Navigator.login: interface NavigatorLogin is not generated
 Navigator.managed: interface NavigatorManagedData is not generated
-Navigator.mediaSession: interface MediaSession is not generated
 Navigator.ml: interface ML is not generated
 Navigator.preferences: interface PreferenceManager is not generated
 Navigator.presentation: interface Presentation is not generated

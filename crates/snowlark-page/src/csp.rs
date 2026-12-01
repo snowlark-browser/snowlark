@@ -1163,6 +1163,22 @@ impl Engine {
                 });
             });
         }
+        // The Reporting API's observers (a `csp-violation` report, whatever the policy's endpoints).
+        let global = if worker {
+            self.window()
+        } else {
+            self.window_of_document(doc)
+        };
+        if let Some(global) = global {
+            self.queue_report(
+                global,
+                crate::engine::reporting::ReportData {
+                    type_: "csp-violation".into(),
+                    url: report.document_url.clone(),
+                    body: report.report_body(),
+                },
+            );
+        }
         // The reports.
         let (list, endpoints) = {
             let p = self.policy.borrow();

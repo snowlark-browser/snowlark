@@ -3579,6 +3579,198 @@ impl ToJs for MediaKeysRequirement {
     }
 }
 
+/// `enum MediaSessionAction` (mediasession.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaSessionAction {
+    /// `"play"`
+    Play,
+    /// `"pause"`
+    Pause,
+    /// `"seekbackward"`
+    Seekbackward,
+    /// `"seekforward"`
+    Seekforward,
+    /// `"previoustrack"`
+    Previoustrack,
+    /// `"nexttrack"`
+    Nexttrack,
+    /// `"skipad"`
+    Skipad,
+    /// `"stop"`
+    Stop,
+    /// `"seekto"`
+    Seekto,
+    /// `"togglemicrophone"`
+    Togglemicrophone,
+    /// `"togglecamera"`
+    Togglecamera,
+    /// `"togglescreenshare"`
+    Togglescreenshare,
+    /// `"hangup"`
+    Hangup,
+    /// `"previousslide"`
+    Previousslide,
+    /// `"nextslide"`
+    Nextslide,
+    /// `"enterpictureinpicture"`
+    Enterpictureinpicture,
+    /// `"voiceactivity"`
+    Voiceactivity,
+}
+
+impl MediaSessionAction {
+    pub const VALUES: &'static [&'static str] = &[
+        "play",
+        "pause",
+        "seekbackward",
+        "seekforward",
+        "previoustrack",
+        "nexttrack",
+        "skipad",
+        "stop",
+        "seekto",
+        "togglemicrophone",
+        "togglecamera",
+        "togglescreenshare",
+        "hangup",
+        "previousslide",
+        "nextslide",
+        "enterpictureinpicture",
+        "voiceactivity",
+    ];
+    const ALL: &'static [MediaSessionAction] = &[
+        MediaSessionAction::Play,
+        MediaSessionAction::Pause,
+        MediaSessionAction::Seekbackward,
+        MediaSessionAction::Seekforward,
+        MediaSessionAction::Previoustrack,
+        MediaSessionAction::Nexttrack,
+        MediaSessionAction::Skipad,
+        MediaSessionAction::Stop,
+        MediaSessionAction::Seekto,
+        MediaSessionAction::Togglemicrophone,
+        MediaSessionAction::Togglecamera,
+        MediaSessionAction::Togglescreenshare,
+        MediaSessionAction::Hangup,
+        MediaSessionAction::Previousslide,
+        MediaSessionAction::Nextslide,
+        MediaSessionAction::Enterpictureinpicture,
+        MediaSessionAction::Voiceactivity,
+    ];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "MediaSessionAction").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for MediaSessionAction {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
+/// `enum MediaSessionEnterPictureInPictureReason` (mediasession.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaSessionEnterPictureInPictureReason {
+    /// `"other"`
+    Other,
+    /// `"useraction"`
+    Useraction,
+    /// `"contentoccluded"`
+    Contentoccluded,
+}
+
+impl MediaSessionEnterPictureInPictureReason {
+    pub const VALUES: &'static [&'static str] = &["other", "useraction", "contentoccluded"];
+    const ALL: &'static [MediaSessionEnterPictureInPictureReason] = &[
+        MediaSessionEnterPictureInPictureReason::Other,
+        MediaSessionEnterPictureInPictureReason::Useraction,
+        MediaSessionEnterPictureInPictureReason::Contentoccluded,
+    ];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(
+            scope,
+            v,
+            Self::VALUES,
+            "MediaSessionEnterPictureInPictureReason",
+        )
+        .map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for MediaSessionEnterPictureInPictureReason {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
+/// `enum MediaSessionPlaybackState` (mediasession.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MediaSessionPlaybackState {
+    /// `"none"`
+    None,
+    /// `"paused"`
+    Paused,
+    /// `"playing"`
+    Playing,
+}
+
+impl MediaSessionPlaybackState {
+    pub const VALUES: &'static [&'static str] = &["none", "paused", "playing"];
+    const ALL: &'static [MediaSessionPlaybackState] = &[
+        MediaSessionPlaybackState::None,
+        MediaSessionPlaybackState::Paused,
+        MediaSessionPlaybackState::Playing,
+    ];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "MediaSessionPlaybackState").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for MediaSessionPlaybackState {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
 /// `enum NavigationTimingType` (navigation-timing.idl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NavigationTimingType {
@@ -11952,6 +12144,132 @@ impl ToJs for ChannelSplitterOptions {
                 scope,
                 rt::cached_name(scope, {
                     static K: rt::Name = rt::Name::new("numberOfOutputs");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary ChapterInformationInit` (mediasession.idl).
+#[derive(Clone)]
+pub struct ChapterInformationInit {
+    /// `sequence<MediaImage> artwork = []`
+    pub artwork: Vec<MediaImage>,
+    /// `double startTime = 0`
+    pub start_time: f64,
+    /// `DOMString title = ""`
+    pub title: String,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for ChapterInformationInit {
+    fn default() -> Self {
+        ChapterInformationInit {
+            artwork: Vec::new(),
+            start_time: 0.0,
+            title: String::from(""),
+        }
+    }
+}
+
+impl ChapterInformationInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "ChapterInformationInit")?;
+        let m_artwork = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("artwork");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    Vec::new()
+                } else {
+                    {
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(MediaImage::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?
+                }
+            }
+            None => Vec::new(),
+        };
+        let m_start_time = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("startTime");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    0.0
+                } else {
+                    rt::to_double(scope, v, true)?
+                }
+            }
+            None => 0.0,
+        };
+        let m_title = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("title");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        Some(ChapterInformationInit {
+            artwork: m_artwork,
+            start_time: m_start_time,
+            title: m_title,
+        })
+    }
+}
+
+impl ToJs for ChapterInformationInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.artwork.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("artwork");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.start_time.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("startTime");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.title.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("title");
                     &K
                 })
                 .into(),
@@ -29183,6 +29501,100 @@ impl ToJs for MediaEncryptedEventInit {
     }
 }
 
+/// `dictionary MediaImage` (mediasession.idl).
+#[derive(Clone)]
+pub struct MediaImage {
+    /// `DOMString sizes = ""`
+    pub sizes: String,
+    /// `required USVString src`
+    pub src: String,
+    /// `DOMString type = ""`
+    pub type_: String,
+}
+
+impl MediaImage {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "MediaImage")?;
+        let m_sizes = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("sizes");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        let m_src = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("src"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'src' property from 'MediaImage': Required member is undefined.") } else { rt::to_usv_string(scope, v)? } } None => { return rt::type_error(scope, "Failed to read the 'src' property from 'MediaImage': Required member is undefined.") } };
+        let m_type_ = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        Some(MediaImage {
+            sizes: m_sizes,
+            src: m_src,
+            type_: m_type_,
+        })
+    }
+}
+
+impl ToJs for MediaImage {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.sizes.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("sizes");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.src.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("src");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.type_.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary MediaKeyMessageEventInit : EventInit` (encrypted-media.idl).
 #[derive(Clone)]
 pub struct MediaKeyMessageEventInit {
@@ -29773,6 +30185,318 @@ impl ToJs for MediaKeysPolicy {
     }
 }
 
+/// `dictionary MediaMetadataInit` (mediasession.idl).
+#[derive(Clone)]
+pub struct MediaMetadataInit {
+    /// `DOMString album = ""`
+    pub album: String,
+    /// `DOMString artist = ""`
+    pub artist: String,
+    /// `sequence<MediaImage> artwork = []`
+    pub artwork: Vec<MediaImage>,
+    /// `sequence<ChapterInformationInit> chapterInfo = []`
+    pub chapter_info: Vec<ChapterInformationInit>,
+    /// `DOMString title = ""`
+    pub title: String,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for MediaMetadataInit {
+    fn default() -> Self {
+        MediaMetadataInit {
+            album: String::from(""),
+            artist: String::from(""),
+            artwork: Vec::new(),
+            chapter_info: Vec::new(),
+            title: String::from(""),
+        }
+    }
+}
+
+impl MediaMetadataInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "MediaMetadataInit")?;
+        let m_album = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("album");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        let m_artist = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("artist");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        let m_artwork = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("artwork");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    Vec::new()
+                } else {
+                    {
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(MediaImage::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?
+                }
+            }
+            None => Vec::new(),
+        };
+        let m_chapter_info = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("chapterInfo");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    Vec::new()
+                } else {
+                    {
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(ChapterInformationInit::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?
+                }
+            }
+            None => Vec::new(),
+        };
+        let m_title = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("title");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("")
+                } else {
+                    rt::to_dom_string(scope, v)?
+                }
+            }
+            None => String::from(""),
+        };
+        Some(MediaMetadataInit {
+            album: m_album,
+            artist: m_artist,
+            artwork: m_artwork,
+            chapter_info: m_chapter_info,
+            title: m_title,
+        })
+    }
+}
+
+impl ToJs for MediaMetadataInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.album.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("album");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.artist.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("artist");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.artwork.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("artwork");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.chapter_info.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("chapterInfo");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.title.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("title");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary MediaPositionState` (mediasession.idl).
+#[derive(Clone)]
+pub struct MediaPositionState {
+    /// `unrestricted double duration`
+    pub duration: Option<f64>,
+    /// `double playbackRate`
+    pub playback_rate: Option<f64>,
+    /// `double position`
+    pub position: Option<f64>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for MediaPositionState {
+    fn default() -> Self {
+        MediaPositionState {
+            duration: None,
+            playback_rate: None,
+            position: None,
+        }
+    }
+}
+
+impl MediaPositionState {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "MediaPositionState")?;
+        let m_duration = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("duration");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_double(scope, v, false)?)
+                }
+            }
+            None => None,
+        };
+        let m_playback_rate = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("playbackRate");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_double(scope, v, true)?)
+                }
+            }
+            None => None,
+        };
+        let m_position = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("position");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_double(scope, v, true)?)
+                }
+            }
+            None => None,
+        };
+        Some(MediaPositionState {
+            duration: m_duration,
+            playback_rate: m_playback_rate,
+            position: m_position,
+        })
+    }
+}
+
+impl ToJs for MediaPositionState {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        if let Some(x) = &self.duration {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("duration");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.playback_rate {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("playbackRate");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.position {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("position");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary MediaQueryListEventInit : EventInit` (cssom-view.idl).
 #[derive(Clone)]
 pub struct MediaQueryListEventInit {
@@ -29942,6 +30666,187 @@ impl ToJs for MediaQueryListEventInit {
                 scope,
                 rt::cached_name(scope, {
                     static K: rt::Name = rt::Name::new("media");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary MediaSessionActionDetails` (mediasession.idl).
+#[derive(Clone)]
+pub struct MediaSessionActionDetails {
+    /// `required MediaSessionAction action`
+    pub action: MediaSessionAction,
+    /// `MediaSessionEnterPictureInPictureReason enterPictureInPictureReason`
+    pub enter_picture_in_picture_reason: Option<MediaSessionEnterPictureInPictureReason>,
+    /// `boolean fastSeek`
+    pub fast_seek: Option<bool>,
+    /// `boolean isActivating`
+    pub is_activating: Option<bool>,
+    /// `double seekOffset`
+    pub seek_offset: Option<f64>,
+    /// `double seekTime`
+    pub seek_time: Option<f64>,
+}
+
+impl MediaSessionActionDetails {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "MediaSessionActionDetails")?;
+        let m_action = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("action"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'action' property from 'MediaSessionActionDetails': Required member is undefined.") } else { MediaSessionAction::from_js(scope, v)? } } None => { return rt::type_error(scope, "Failed to read the 'action' property from 'MediaSessionActionDetails': Required member is undefined.") } };
+        let m_enter_picture_in_picture_reason = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("enterPictureInPictureReason");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(MediaSessionEnterPictureInPictureReason::from_js(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_fast_seek = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("fastSeek");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(Some(rt::to_boolean(scope, v))?)
+                }
+            }
+            None => None,
+        };
+        let m_is_activating = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("isActivating");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(Some(rt::to_boolean(scope, v))?)
+                }
+            }
+            None => None,
+        };
+        let m_seek_offset = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("seekOffset");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_double(scope, v, true)?)
+                }
+            }
+            None => None,
+        };
+        let m_seek_time = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("seekTime");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_double(scope, v, true)?)
+                }
+            }
+            None => None,
+        };
+        Some(MediaSessionActionDetails {
+            action: m_action,
+            enter_picture_in_picture_reason: m_enter_picture_in_picture_reason,
+            fast_seek: m_fast_seek,
+            is_activating: m_is_activating,
+            seek_offset: m_seek_offset,
+            seek_time: m_seek_time,
+        })
+    }
+}
+
+impl ToJs for MediaSessionActionDetails {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.action.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("action");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.enter_picture_in_picture_reason {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("enterPictureInPictureReason");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.fast_seek {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("fastSeek");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.is_activating {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("isActivating");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.seek_offset {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("seekOffset");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.seek_time {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("seekTime");
                     &K
                 })
                 .into(),
@@ -41442,6 +42347,125 @@ impl ToJs for PortalActivateOptions {
     }
 }
 
+/// `dictionary PositionOptions` (geolocation.idl).
+#[derive(Clone)]
+pub struct PositionOptions {
+    /// `boolean enableHighAccuracy = false`
+    pub enable_high_accuracy: bool,
+    /// `unsigned long maximumAge = 0`
+    pub maximum_age: u32,
+    /// `unsigned long timeout = 0xFFFFFFFF`
+    pub timeout: u32,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for PositionOptions {
+    fn default() -> Self {
+        PositionOptions {
+            enable_high_accuracy: false,
+            maximum_age: 0,
+            timeout: 4294967295,
+        }
+    }
+}
+
+impl PositionOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "PositionOptions")?;
+        let m_enable_high_accuracy = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("enableHighAccuracy");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_maximum_age = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("maximumAge");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    0
+                } else {
+                    rt::to_unsigned_long(scope, v, rt::IntMode::Clamp)?
+                }
+            }
+            None => 0,
+        };
+        let m_timeout = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("timeout");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    4294967295
+                } else {
+                    rt::to_unsigned_long(scope, v, rt::IntMode::Clamp)?
+                }
+            }
+            None => 4294967295,
+        };
+        Some(PositionOptions {
+            enable_high_accuracy: m_enable_high_accuracy,
+            maximum_age: m_maximum_age,
+            timeout: m_timeout,
+        })
+    }
+}
+
+impl ToJs for PositionOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.enable_high_accuracy.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("enableHighAccuracy");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.maximum_age.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("maximumAge");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.timeout.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("timeout");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary PrivateToken` (trust-token-api.idl).
 #[derive(Clone)]
 pub struct PrivateToken {
@@ -44206,6 +45230,253 @@ impl ToJs for RelatedApplication {
                 scope,
                 rt::cached_name(scope, {
                     static K: rt::Name = rt::Name::new("version");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary Report` (reporting.idl).
+#[derive(Clone)]
+pub struct Report {
+    /// `ReportBody? body`
+    pub body: Option<ReportBody>,
+    /// `DOMString type`
+    pub type_: Option<String>,
+    /// `DOMString url`
+    pub url: Option<String>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for Report {
+    fn default() -> Self {
+        Report {
+            body: None,
+            type_: None,
+            url: None,
+        }
+    }
+}
+
+impl Report {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "Report")?;
+        let m_body = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("body");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    {
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (ReportBody::from_js(scope, v)).map(Some)
+                        }
+                    }?
+                }
+            }
+            None => None,
+        };
+        let m_type_ = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_dom_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_url = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("url");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_dom_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        Some(Report {
+            body: m_body,
+            type_: m_type_,
+            url: m_url,
+        })
+    }
+}
+
+impl ToJs for Report {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.body.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("body");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.type_ {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("type");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.url {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("url");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary ReportBody` (reporting.idl).
+#[derive(Clone)]
+pub struct ReportBody {}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for ReportBody {
+    fn default() -> Self {
+        ReportBody {}
+    }
+}
+
+impl ReportBody {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let _obj = rt::dictionary_object(scope, v, "ReportBody")?;
+        Some(ReportBody {})
+    }
+}
+
+impl ToJs for ReportBody {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        Some(o.into())
+    }
+}
+
+/// `dictionary ReportingObserverOptions` (reporting.idl).
+#[derive(Clone)]
+pub struct ReportingObserverOptions {
+    /// `boolean buffered = false`
+    pub buffered: bool,
+    /// `sequence<DOMString> types`
+    pub types: Option<Vec<String>>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for ReportingObserverOptions {
+    fn default() -> Self {
+        ReportingObserverOptions {
+            buffered: false,
+            types: None,
+        }
+    }
+}
+
+impl ReportingObserverOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "ReportingObserverOptions")?;
+        let m_buffered = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("buffered");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_types = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("types");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(rt::to_dom_string(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?)
+                }
+            }
+            None => None,
+        };
+        Some(ReportingObserverOptions {
+            buffered: m_buffered,
+            types: m_types,
+        })
+    }
+}
+
+impl ToJs for ReportingObserverOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.buffered.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("buffered");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.types {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("types");
                     &K
                 })
                 .into(),
@@ -61706,6 +62977,47 @@ impl ToJs for IntersectionObserverCallback {
     }
 }
 
+/// `callback MediaSessionActionHandler = undefined (MediaSessionActionDetails details);` (mediasession.idl).
+#[derive(Clone)]
+pub struct MediaSessionActionHandler(pub JsObject);
+
+impl MediaSessionActionHandler {
+    /// Invokes the callback (Web IDL §3.12 "invoke a callback function"). A pending JS exception is
+    /// `Err(Error::Pending)`.
+    pub fn invoke(
+        &self,
+        cx: &mut Cx,
+        this_arg: Option<&dyn ToJs>,
+        details: MediaSessionActionDetails,
+    ) -> Result<()> {
+        rt::in_callback_realm(cx, &self.0, None, |cx| {
+            let scope: &v8::PinScope = cx.scope;
+            let callee: v8::Local<v8::Value> = v8::Local::new(scope, &self.0 .0).into();
+            let recv = rt::callback_this(scope, this_arg);
+            let Ok(f) = v8::Local::<v8::Function>::try_from(callee) else {
+                let r: v8::Local<v8::Value> = v8::undefined(scope).into();
+                return {
+                    let _ = r;
+                    Ok(())
+                };
+            };
+            let argv: [v8::Local<v8::Value>; 1] =
+                [details.to_js(scope).ok_or(rt::Error::Pending)?];
+            let r = f.call(scope, recv, &argv).ok_or(rt::Error::Pending)?;
+            {
+                let _ = r;
+                Ok(())
+            }
+        })
+    }
+}
+
+impl ToJs for MediaSessionActionHandler {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.0.to_js(scope)
+    }
+}
+
 /// `callback MutationCallback = undefined (sequence<MutationRecord> mutations, MutationObserver observer);` (dom.idl).
 #[derive(Clone)]
 pub struct MutationCallback(pub JsObject);
@@ -61840,6 +63152,83 @@ impl ToJs for PerformanceObserverCallback {
     }
 }
 
+/// `callback PositionCallback = undefined (GeolocationPosition position);` (geolocation.idl).
+#[derive(Clone)]
+pub struct PositionCallback(pub JsObject);
+
+impl PositionCallback {
+    /// Invokes the callback (Web IDL §3.12 "invoke a callback function"). A pending JS exception is
+    /// `Err(Error::Pending)`.
+    pub fn invoke(&self, cx: &mut Cx, this_arg: Option<&dyn ToJs>, position: Handle) -> Result<()> {
+        rt::in_callback_realm(cx, &self.0, None, |cx| {
+            let scope: &v8::PinScope = cx.scope;
+            let callee: v8::Local<v8::Value> = v8::Local::new(scope, &self.0 .0).into();
+            let recv = rt::callback_this(scope, this_arg);
+            let Ok(f) = v8::Local::<v8::Function>::try_from(callee) else {
+                let r: v8::Local<v8::Value> = v8::undefined(scope).into();
+                return {
+                    let _ = r;
+                    Ok(())
+                };
+            };
+            let argv: [v8::Local<v8::Value>; 1] =
+                [position.to_js(scope).ok_or(rt::Error::Pending)?];
+            let r = f.call(scope, recv, &argv).ok_or(rt::Error::Pending)?;
+            {
+                let _ = r;
+                Ok(())
+            }
+        })
+    }
+}
+
+impl ToJs for PositionCallback {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.0.to_js(scope)
+    }
+}
+
+/// `callback PositionErrorCallback = undefined (GeolocationPositionError positionError);` (geolocation.idl).
+#[derive(Clone)]
+pub struct PositionErrorCallback(pub JsObject);
+
+impl PositionErrorCallback {
+    /// Invokes the callback (Web IDL §3.12 "invoke a callback function"). A pending JS exception is
+    /// `Err(Error::Pending)`.
+    pub fn invoke(
+        &self,
+        cx: &mut Cx,
+        this_arg: Option<&dyn ToJs>,
+        position_error: Handle,
+    ) -> Result<()> {
+        rt::in_callback_realm(cx, &self.0, None, |cx| {
+            let scope: &v8::PinScope = cx.scope;
+            let callee: v8::Local<v8::Value> = v8::Local::new(scope, &self.0 .0).into();
+            let recv = rt::callback_this(scope, this_arg);
+            let Ok(f) = v8::Local::<v8::Function>::try_from(callee) else {
+                let r: v8::Local<v8::Value> = v8::undefined(scope).into();
+                return {
+                    let _ = r;
+                    Ok(())
+                };
+            };
+            let argv: [v8::Local<v8::Value>; 1] =
+                [position_error.to_js(scope).ok_or(rt::Error::Pending)?];
+            let r = f.call(scope, recv, &argv).ok_or(rt::Error::Pending)?;
+            {
+                let _ = r;
+                Ok(())
+            }
+        })
+    }
+}
+
+impl ToJs for PositionErrorCallback {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.0.to_js(scope)
+    }
+}
+
 /// `callback QueuingStrategySize = unrestricted double (any chunk);` (streams.idl).
 #[derive(Clone)]
 pub struct QueuingStrategySize(pub JsObject);
@@ -61864,6 +63253,50 @@ impl QueuingStrategySize {
 }
 
 impl ToJs for QueuingStrategySize {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.0.to_js(scope)
+    }
+}
+
+/// `callback ReportingObserverCallback = undefined (sequence<Report> reports, ReportingObserver observer);` (reporting.idl).
+#[derive(Clone)]
+pub struct ReportingObserverCallback(pub JsObject);
+
+impl ReportingObserverCallback {
+    /// Invokes the callback (Web IDL §3.12 "invoke a callback function"). A pending JS exception is
+    /// `Err(Error::Pending)`.
+    pub fn invoke(
+        &self,
+        cx: &mut Cx,
+        this_arg: Option<&dyn ToJs>,
+        reports: Vec<Report>,
+        observer: Handle,
+    ) -> Result<()> {
+        rt::in_callback_realm(cx, &self.0, None, |cx| {
+            let scope: &v8::PinScope = cx.scope;
+            let callee: v8::Local<v8::Value> = v8::Local::new(scope, &self.0 .0).into();
+            let recv = rt::callback_this(scope, this_arg);
+            let Ok(f) = v8::Local::<v8::Function>::try_from(callee) else {
+                let r: v8::Local<v8::Value> = v8::undefined(scope).into();
+                return {
+                    let _ = r;
+                    Ok(())
+                };
+            };
+            let argv: [v8::Local<v8::Value>; 2] = [
+                reports.to_js(scope).ok_or(rt::Error::Pending)?,
+                observer.to_js(scope).ok_or(rt::Error::Pending)?,
+            ];
+            let r = f.call(scope, recv, &argv).ok_or(rt::Error::Pending)?;
+            {
+                let _ = r;
+                Ok(())
+            }
+        })
+    }
+}
+
+impl ToJs for ReportingObserverCallback {
     fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
         self.0.to_js(scope)
     }

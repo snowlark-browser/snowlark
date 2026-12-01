@@ -21,7 +21,42 @@ use crate::rt::{self, Cx, DomStr, Handle, JsObject, JsPromise, JsValue, Record, 
 /// The engine's implementation of `HTMLGeolocationElement`: one method per attribute getter and setter and per
 /// operation overload, in IDL order. Reflected attributes are not here: they go through `rt::Reflect`.
 #[allow(clippy::too_many_arguments)]
-pub trait HTMLGeolocationElementImpl {}
+pub trait HTMLGeolocationElementImpl {
+    /// readonly attribute GeolocationPosition? position;
+    #[cfg(not(feature = "stubs"))]
+    fn position(&self, this: Handle) -> Option<Handle>;
+    #[cfg(feature = "stubs")]
+    fn position(&self, this: Handle) -> Option<Handle> {
+        rt::stub("HTMLGeolocationElement.position")
+    }
+    /// readonly attribute GeolocationPositionError? error;
+    #[cfg(not(feature = "stubs"))]
+    fn error(&self, this: Handle) -> Option<Handle>;
+    #[cfg(feature = "stubs")]
+    fn error(&self, this: Handle) -> Option<Handle> {
+        rt::stub("HTMLGeolocationElement.error")
+    }
+}
+
+/// Getter of `readonly attribute GeolocationPosition? position;`.
+pub(crate) fn attr_position_get<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
+    let _prof = call.prof("get HTMLGeolocationElement.position");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { call.receiver() };
+    let dom = call.state().engine::<D>();
+    let v = <D as HTMLGeolocationElementImpl>::position(dom, this);
+    call.return_handle(v);
+}
+
+/// Getter of `readonly attribute GeolocationPositionError? error;`.
+pub(crate) fn attr_error_get<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
+    let _prof = call.prof("get HTMLGeolocationElement.error");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { call.receiver() };
+    let dom = call.state().engine::<D>();
+    let v = <D as HTMLGeolocationElementImpl>::error(dom, this);
+    call.return_handle(v);
+}
 
 /// Getter of `[CEReactions, Reflect] attribute boolean autolocate;`.
 pub(crate) fn attr_autolocate_get<D: Dom, const LO: u16, const HI: u16>(
@@ -220,6 +255,30 @@ pub(crate) fn template<'s, D: Dom>(
     let proto = t.prototype_template(scope);
     let sig = v8::Signature::new(scope, t);
     rt::to_string_tag(scope, proto, "HTMLGeolocationElement");
+    {
+        let g = rt::getter(
+            scope,
+            rt::light_builder(super::html_geolocation_element::attr_position_get::<D, LO, HI>),
+            "position",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, proto, "position", g, s, false);
+    }
+    {
+        let g = rt::getter(
+            scope,
+            rt::light_builder(super::html_geolocation_element::attr_error_get::<D, LO, HI>),
+            "error",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, proto, "error", g, s, false);
+    }
     {
         let g = rt::getter(
             scope,

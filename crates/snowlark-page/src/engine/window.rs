@@ -2030,6 +2030,14 @@ impl Engine {
 }
 
 impl NavigatorImpl for Engine {
+    /// `[SameObject] mediaSession` (one per window).
+    fn media_session(&self, this: Handle) -> Handle {
+        self.navigator_media_session(this)
+    }
+    /// `[SameObject] geolocation` (one per window).
+    fn geolocation(&self, this: Handle) -> Handle {
+        self.navigator_geolocation(this)
+    }
     fn cpu_performance(&self, _this: Handle) -> u16 {
         0
     }

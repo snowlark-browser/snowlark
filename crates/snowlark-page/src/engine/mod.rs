@@ -50,6 +50,7 @@ pub(crate) mod frames;
 pub(crate) mod fullscreen;
 pub(crate) mod gamepad;
 pub(crate) mod gc;
+pub mod geolocation;
 mod geometry;
 pub(crate) mod held;
 pub(crate) mod history;
@@ -65,6 +66,7 @@ pub(crate) mod intersection;
 pub(crate) mod matrix;
 mod media;
 pub(crate) mod media_capabilities;
+mod media_session;
 mod node;
 mod notification;
 pub(crate) mod observer;
@@ -76,6 +78,7 @@ pub(crate) mod policy;
 mod popover;
 pub(crate) mod ranges;
 mod reactions;
+pub(crate) mod reporting;
 mod resize;
 mod sanitizer;
 pub(crate) mod scheduler;
@@ -206,6 +209,17 @@ pub enum Object {
     Scheduling,
     /// A PasswordCredential or FederatedCredential.
     Credential(Box<credentials::CredentialData>),
+    /// Geolocation: a window's `navigator.geolocation`, and what its requests call back with.
+    Geolocation(geolocation::GeolocationData),
+    GeolocationPosition(Box<geolocation::Fix>),
+    GeolocationCoordinates(Box<geolocation::Fix>),
+    GeolocationPositionError(u16),
+    /// Media Session: a window's `navigator.mediaSession`, a MediaMetadata and its chapters.
+    MediaSession(Box<media_session::MediaSessionData>),
+    MediaMetadata(Box<media_session::MediaMetadataData>),
+    ChapterInformation(Box<media_session::ChapterData>),
+    /// A `ReportingObserver`.
+    ReportingObserver(Box<reporting::ReportingObserverData>),
     /// A `Notification` (the Notifications API).
     Notification(Box<notification::NotificationData>),
     /// Battery Status: a navigator's BatteryManager, holding its battery promise.
@@ -517,6 +531,8 @@ pub struct Engine {
     /// The Fullscreen API's flags, pending events and requests.
     pub(crate) fullscreen: RefCell<fullscreen::FullscreenState>,
     pub(crate) permissions_policy: RefCell<policy::PolicyState>,
+    /// The Reporting API: the observers observing and the reports buffered for them.
+    pub(crate) reporting: RefCell<reporting::ReportingState>,
     /// The Streams Standard's promise reactions and per-realm functions.
     pub(crate) streams: RefCell<streams::StreamsState>,
     pub(crate) in_error_reporting: Cell<bool>,
@@ -776,6 +792,7 @@ impl Engine {
             popover: RefCell::default(),
             fullscreen: RefCell::default(),
             permissions_policy: RefCell::default(),
+            reporting: RefCell::default(),
             in_error_reporting: Cell::new(false),
             iterators: RefCell::new(Vec::new()),
             event_loop: RefCell::new(crate::event_loop::EventLoop::default()),
@@ -1186,6 +1203,14 @@ impl Engine {
             Object::Clients { .. } => InterfaceId::Clients,
             Object::Cache { .. } => InterfaceId::Cache,
             Object::MediaCapabilities { .. } => InterfaceId::MediaCapabilities,
+            Object::Geolocation(_) => InterfaceId::Geolocation,
+            Object::GeolocationPosition(_) => InterfaceId::GeolocationPosition,
+            Object::GeolocationCoordinates(_) => InterfaceId::GeolocationCoordinates,
+            Object::GeolocationPositionError(_) => InterfaceId::GeolocationPositionError,
+            Object::MediaSession(_) => InterfaceId::MediaSession,
+            Object::MediaMetadata(_) => InterfaceId::MediaMetadata,
+            Object::ChapterInformation(_) => InterfaceId::ChapterInformation,
+            Object::ReportingObserver(_) => InterfaceId::ReportingObserver,
             Object::Notification(_) => InterfaceId::Notification,
             Object::CredentialsContainer => InterfaceId::CredentialsContainer,
             Object::Scheduler => InterfaceId::Scheduler,

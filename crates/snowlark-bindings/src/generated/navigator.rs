@@ -43,6 +43,13 @@ pub trait NavigatorImpl {
     fn credentials(&self, this: Handle) -> Handle {
         rt::stub("Navigator.credentials")
     }
+    /// [SameObject] readonly attribute Geolocation geolocation;
+    #[cfg(not(feature = "stubs"))]
+    fn geolocation(&self, this: Handle) -> Handle;
+    #[cfg(feature = "stubs")]
+    fn geolocation(&self, this: Handle) -> Handle {
+        rt::stub("Navigator.geolocation")
+    }
     /// [SameObject] readonly attribute UserActivation userActivation;
     #[cfg(not(feature = "stubs"))]
     fn user_activation(&self, this: Handle) -> Handle;
@@ -70,6 +77,13 @@ pub trait NavigatorImpl {
     #[cfg(feature = "stubs")]
     fn media_devices(&self, this: Handle) -> Handle {
         rt::stub("Navigator.media_devices")
+    }
+    /// [SameObject] readonly attribute MediaSession mediaSession;
+    #[cfg(not(feature = "stubs"))]
+    fn media_session(&self, this: Handle) -> Handle;
+    #[cfg(feature = "stubs")]
+    fn media_session(&self, this: Handle) -> Handle {
+        rt::stub("Navigator.media_session")
     }
     /// [SameObject] readonly attribute Permissions permissions;
     #[cfg(not(feature = "stubs"))]
@@ -430,6 +444,38 @@ pub(crate) fn attr_credentials_get<D: Dom, const LO: u16, const HI: u16>(
     rv.set(js);
 }
 
+/// Getter of `[SameObject] readonly attribute Geolocation geolocation;`.
+pub(crate) fn attr_geolocation_get<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "get Navigator.geolocation");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { rt::receiver(&args.this()) };
+    if let Some(v) = rt::same_object_get(scope, args.this(), {
+        static K: rt::Name = rt::Name::new("Navigator.geolocation");
+        &K
+    }) {
+        rv.set(v);
+        return;
+    }
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+    let v = <D as NavigatorImpl>::geolocation(dom, this);
+    let Some(js) = v.to_js(scope) else { return };
+    rt::same_object_set(
+        scope,
+        args.this(),
+        {
+            static K: rt::Name = rt::Name::new("Navigator.geolocation");
+            &K
+        },
+        js,
+    );
+    rv.set(js);
+}
+
 /// Getter of `[SameObject] readonly attribute UserActivation userActivation;`.
 pub(crate) fn attr_user_activation_get<D: Dom, const LO: u16, const HI: u16>(
     scope: &mut v8::PinScope,
@@ -529,6 +575,38 @@ pub(crate) fn attr_media_devices_get<D: Dom, const LO: u16, const HI: u16>(
         args.this(),
         {
             static K: rt::Name = rt::Name::new("Navigator.mediaDevices");
+            &K
+        },
+        js,
+    );
+    rv.set(js);
+}
+
+/// Getter of `[SameObject] readonly attribute MediaSession mediaSession;`.
+pub(crate) fn attr_media_session_get<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "get Navigator.mediaSession");
+    // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
+    let this = unsafe { rt::receiver(&args.this()) };
+    if let Some(v) = rt::same_object_get(scope, args.this(), {
+        static K: rt::Name = rt::Name::new("Navigator.mediaSession");
+        &K
+    }) {
+        rv.set(v);
+        return;
+    }
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+    let v = <D as NavigatorImpl>::media_session(dom, this);
+    let Some(js) = v.to_js(scope) else { return };
+    rt::same_object_set(
+        scope,
+        args.this(),
+        {
+            static K: rt::Name = rt::Name::new("Navigator.mediaSession");
             &K
         },
         js,
@@ -1463,6 +1541,18 @@ pub(crate) fn template<'s, D: Dom>(
     {
         let g = rt::getter(
             scope,
+            rt::builder(super::navigator::attr_geolocation_get::<D, LO, HI>),
+            "geolocation",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, proto, "geolocation", g, s, false);
+    }
+    {
+        let g = rt::getter(
+            scope,
             rt::builder(super::navigator::attr_user_activation_get::<D, LO, HI>),
             "userActivation",
             Some(sig),
@@ -1507,6 +1597,18 @@ pub(crate) fn template<'s, D: Dom>(
         );
         let s = None;
         rt::accessor(scope, proto, "mediaDevices", g, s, false);
+    }
+    {
+        let g = rt::getter(
+            scope,
+            rt::builder(super::navigator::attr_media_session_get::<D, LO, HI>),
+            "mediaSession",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, proto, "mediaSession", g, s, false);
     }
     {
         let g = rt::getter(

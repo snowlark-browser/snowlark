@@ -103,6 +103,8 @@ pub struct EmbedderHooks {
     pub drag_out: Option<Box<crate::dnd::DragOut>>,
     /// The system clipboard the embedder lends the page (the async Clipboard API).
     pub clipboard: Option<std::sync::Arc<dyn crate::engine::platform::ClipboardAccess>>,
+    /// The user's position, as the location service gives it (Geolocation).
+    pub geolocation: Option<std::sync::Arc<dyn crate::engine::geolocation::GeolocationSource>>,
     /// Each document's last user activation (HTML §6.4.3), as a high resolution time.
     pub activations: rustc_hash::FxHashMap<NodeId, f64>,
     /// `enumerateDevices()` promises waiting for their document to be in view (Media Capture and
