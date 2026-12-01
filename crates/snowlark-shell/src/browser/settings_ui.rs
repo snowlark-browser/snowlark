@@ -42,6 +42,8 @@ pub struct InternalState {
     pub off_the_record: bool,
     /// The certificate chains the site information panel opened the certificate viewer for.
     pub certificates: crate::cert_viewer::Chains,
+    /// Where a check for updates asked for on the About page stands (`browser::update_ui`).
+    pub update_status: crate::update::Status,
 }
 
 /// The browser's own pages, made from `state` (and the cookie store for the sites with data, and
@@ -212,6 +214,8 @@ impl BrowserPages {
                     category: Category::from_path(shown.path()),
                     clear_dialog: crate::clear_data::is_clear_url(shown.path()),
                     download_folder: st.settings.download_folder(),
+                    update_status: st.update_status.clone(),
+                    incognito: st.off_the_record,
                 };
                 Some(settings_html(&st.settings, st.dark, &info))
             }
@@ -309,6 +313,10 @@ impl Browser {
     /// The settings page's form was submitted with `query`.
     pub(super) fn apply_settings(&mut self, window: &Window, query: &str) {
         let pairs = form_pairs(query);
+        if pairs.iter().any(|(k, v)| k == "checkUpdate" && v == "1") {
+            self.check_for_updates_now();
+            return;
+        }
         if self.apply_blocking_settings(&pairs) {
             return;
         }

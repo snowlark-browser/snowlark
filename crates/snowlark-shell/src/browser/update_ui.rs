@@ -42,24 +42,33 @@ impl Browser {
         }
         let updates = &self.app.updates;
         updates.set_wanted(self.settings.update_check == Some(true), &self.profile.dir);
+        self.show_update_status();
+        let updates = &self.app.updates;
         if self.update_bubble.is_some() || self.restore_bubble.is_some() || self.dialog.is_some() {
             return;
         }
+        // (a check by hand is the user's yes, whatever the setting says; it is answered on the
+        // About page, so a failure is not shown a second time)
+        let by_hand = updates.by_hand.get();
         let prompt = if self.settings.update_check.is_none() && !updates.asked.get() {
             updates.asked.set(true);
             Some(UpdatePrompt::Consent)
-        } else if updates.told.get() || self.settings.update_check != Some(true) {
+        } else if updates.told.get() || (self.settings.update_check != Some(true) && !by_hand) {
             None
         } else {
             match updates.outcome() {
                 Some(Outcome::Staged(_)) => Some(UpdatePrompt::Restart),
                 Some(Outcome::CannotWrite { page, .. }) => Some(UpdatePrompt::Manual { page }),
+                Some(_) if by_hand => None,
                 Some(o) => o.shown().map(|reason| UpdatePrompt::Failed {
                     reason: reason.to_owned(),
                 }),
                 None => None,
             }
         };
+        if by_hand && updates.outcome().is_some() {
+            updates.by_hand.set(false);
+        }
         let Some(prompt) = prompt else {
             return;
         };
@@ -71,6 +80,38 @@ impl Browser {
         }
         self.update_bubble = Some(UpdateBubble::new(prompt, self.content_dips(), &self.fonts));
         self.overlay_dirty = true;
+    }
+
+    /// "Check for updates" on the About page: the check the automatic one is, now (a regular
+    /// window only, and only in a build that updates). The page says "checking" at once and what
+    /// the check found when it has finished ([`Browser::show_update_status`]).
+    pub(super) fn check_for_updates_now(&mut self) {
+        if self.off_the_record() || self.popup_window {
+            return;
+        }
+        if !self.app.updates.check_now(&self.profile.dir) {
+            return;
+        }
+        self.show_update_status();
+    }
+
+    /// The About pages show where the check stands, when that changed since they did.
+    fn show_update_status(&mut self) {
+        let updates = &self.app.updates;
+        let generation = updates.generation();
+        if generation == self.seen_update_generation {
+            return;
+        }
+        self.seen_update_generation = generation;
+        self.internal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .update_status = updates.status();
+        for e in self.tabs.iter_mut().filter(|e| e.crashed.is_none()) {
+            if e.tab.state.url.starts_with(crate::about::ABOUT_PAGE) {
+                e.tab.reload();
+            }
+        }
     }
 
     /// The question's answer: kept in the settings (and the check starts on the next tick).

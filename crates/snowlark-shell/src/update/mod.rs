@@ -31,7 +31,7 @@ pub mod feed;
 mod zip;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -290,7 +290,43 @@ impl Outcome {
 }
 
 /// How a failure to get the list of releases begins.
-const LIST_UNREACHED: &str = "the list of releases could not be asked for: ";
+pub const LIST_UNREACHED: &str = "the list of releases could not be asked for: ";
+
+/// What the About page says of the updates: where a check asked for by hand stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    /// No check has been asked for in this run.
+    #[default]
+    Idle,
+    /// A check is running.
+    Checking,
+    /// The list was read and nothing in it is newer than this build.
+    UpToDate,
+    /// A newer release is staged for the next start.
+    Staged { name: String },
+    /// A newer release exists, but this install cannot be written: it is updated by hand.
+    CannotWrite { name: String, page: String },
+    /// The check or the download failed (the reason, as [`Outcome::Failed`] has it).
+    Failed(String),
+}
+
+impl Status {
+    /// What `outcome` says, or `None` for one that did not reach the list of releases (a check that
+    /// was not due, or not wanted): it says nothing of whether this build is up to date.
+    fn of(outcome: &Outcome, checked: bool) -> Option<Status> {
+        match outcome {
+            Outcome::Nothing => checked.then_some(Status::UpToDate),
+            Outcome::Staged(s) => Some(Status::Staged {
+                name: s.name.clone(),
+            }),
+            Outcome::CannotWrite { name, page } => Some(Status::CannotWrite {
+                name: name.clone(),
+                page: page.clone(),
+            }),
+            Outcome::Failed(e) => Some(Status::Failed(e.clone())),
+        }
+    }
+}
 
 /// One check, as the background thread runs it.
 pub struct Check<'a> {
@@ -305,14 +341,24 @@ pub struct Check<'a> {
     pub verify: &'a dyn Fn(&Path) -> Result<(), String>,
     /// Still wanted (the setting can be turned off while the check runs).
     pub wanted: &'a dyn Fn() -> bool,
+    /// Asked for by the user: made whether or not one is due (it sets the time of the last check
+    /// as any other, so the next automatic one is a day after it).
+    pub forced: bool,
 }
 
 impl Check<'_> {
     /// Runs the check at `now`; a failure is kept in the state, and a check that went through
     /// clears the one before it.
     pub fn run(&self, now: u64) -> Outcome {
+        self.run_checked(now).0
+    }
+
+    /// [`Check::run`], and whether the list of releases was asked for (a check that was not due,
+    /// or not wanted, is no answer to "is this build up to date").
+    pub fn run_checked(&self, now: u64) -> (Outcome, bool) {
         let outcome = self.attempt(now);
         let mut state = State::load(self.paths);
+        let checked = state.last_check == Some(now);
         let error = match &outcome {
             Outcome::Failed(e) => Some(Some(e.clone())),
             // (not due, or not wanted: the last failure stays)
@@ -325,7 +371,7 @@ impl Check<'_> {
                 let _ = state.save(self.paths);
             }
         }
-        outcome
+        (outcome, checked)
     }
 
     fn attempt(&self, now: u64) -> Outcome {
@@ -336,7 +382,8 @@ impl Check<'_> {
             }
             state.staged = None;
         }
-        if !state.due(now) || !(self.wanted)() {
+        // (a check by hand is the user's yes, and is due whenever it is asked for)
+        if !self.forced && (!state.due(now) || !(self.wanted)()) {
             return Outcome::Nothing;
         }
         // (the time is kept first: a check that fails or hangs is not repeated the same day)
@@ -364,7 +411,7 @@ impl Check<'_> {
                 page: release.page.clone(),
             };
         }
-        if !(self.wanted)() {
+        if !self.forced && !(self.wanted)() {
             return Outcome::Nothing;
         }
         match self.stage(release) {
@@ -467,6 +514,119 @@ pub fn writable(dir: &Path) -> bool {
     ok
 }
 
+/// What a check runs: the check itself (`true` when the user asked for it), giving its outcome and
+/// whether it asked for the list of releases.
+type Run = dyn Fn(bool) -> (Outcome, bool);
+
+/// The check's single flight: at most one check runs at a time, whoever asked for it.
+#[derive(Default)]
+struct Flight {
+    /// A check is running.
+    running: bool,
+    /// The running check was asked for by the user.
+    forced: bool,
+    /// The user asked while the automatic check ran: one by hand follows it.
+    pending: bool,
+}
+
+/// What the check's threads and the windows share.
+#[derive(Default)]
+struct Shared {
+    /// The setting says yes (read by the check's thread).
+    wanted: AtomicBool,
+    flight: Mutex<Flight>,
+    reported: Mutex<Reported>,
+    /// Counts the changes of [`Reported::status`], for a window to see that the page is stale.
+    generation: AtomicU64,
+}
+
+#[derive(Default)]
+struct Reported {
+    /// What the last check found, once it has finished.
+    outcome: Option<Outcome>,
+    status: Status,
+}
+
+impl Shared {
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes the right to run a check; `false` while one runs. A request by hand
+    /// (`forced`) that finds the automatic check running waits for it (and then runs); one that
+    /// finds another by hand running is that one's.
+    fn claim(&self, forced: bool) -> bool {
+        let mut f = Self::lock(&self.flight);
+        if f.running {
+            f.pending |= forced && !f.forced;
+            return false;
+        }
+        *f = Flight {
+            running: true,
+            forced,
+            pending: false,
+        };
+        true
+    }
+
+    /// Runs checks as long as there are some to run (the claim is held): the one claimed, and the
+    /// one by hand that asked while the automatic one ran.
+    fn drive(&self, forced: bool, run: &Run) {
+        let mut forced = forced;
+        loop {
+            let (outcome, checked) = run(forced);
+            if trace() {
+                eprintln!("[update] check (by hand: {forced}): {outcome:?}");
+            }
+            self.finish(outcome, checked);
+            let again = {
+                let mut f = Self::lock(&self.flight);
+                let again = f.pending;
+                *f = Flight {
+                    running: again,
+                    forced: again,
+                    pending: false,
+                };
+                again
+            };
+            if !again {
+                return;
+            }
+            forced = true;
+            self.begin_by_hand();
+        }
+    }
+
+    fn finish(&self, outcome: Outcome, checked: bool) {
+        let mut r = Self::lock(&self.reported);
+        // (the check by hand that follows this one is the answer)
+        if Self::lock(&self.flight).pending {
+            return;
+        }
+        let status = match Status::of(&outcome, checked) {
+            Some(status) => status,
+            // (an automatic check that was not due says nothing of whether this build is up to date)
+            None if r.status == Status::Checking => Status::Idle,
+            None => r.status.clone(),
+        };
+        if status != r.status {
+            r.status = status;
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+        r.outcome = Some(outcome);
+    }
+
+    /// The user asked: the page says so until the check has an answer.
+    fn begin_by_hand(&self) {
+        let mut r = Self::lock(&self.reported);
+        r.outcome = None;
+        if r.status != Status::Checking {
+            r.status = Status::Checking;
+            self.generation.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
 /// The window's side of the updates: one per process, shared by its windows.
 #[derive(Default)]
 pub struct Updates {
@@ -474,12 +634,12 @@ pub struct Updates {
     pub asked: std::cell::Cell<bool>,
     /// The check's thread was started in this run.
     started: std::cell::Cell<bool>,
-    /// The setting says yes (read by the check's thread).
-    wanted: Arc<AtomicBool>,
-    /// What the check found, once it has.
-    outcome: Arc<Mutex<Option<Outcome>>>,
+    shared: Arc<Shared>,
     /// The window has shown the outcome.
     pub told: std::cell::Cell<bool>,
+    /// A check was asked for by hand and its outcome is not shown yet (as the prompt: the
+    /// restart, or the page to update from).
+    pub by_hand: std::cell::Cell<bool>,
     /// The user chose to restart into the update.
     pub restart: std::cell::Cell<bool>,
 }
@@ -493,56 +653,122 @@ impl Updates {
     /// The setting changed (or is read for the first time): `yes` starts the check's thread once,
     /// after [`FIRST_CHECK_AFTER`].
     pub fn set_wanted(&self, yes: bool, profile_dir: &Path) {
-        self.wanted.store(yes, Ordering::Relaxed);
+        self.shared.wanted.store(yes, Ordering::Relaxed);
         if !yes || self.started.get() {
             return;
         }
-        let Some(own) = own_release() else {
-            return;
-        };
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let Some(install_dir) = exe.parent().map(Path::to_owned) else {
+        let Some(job) = Job::new(profile_dir) else {
             return;
         };
         self.started.set(true);
-        let paths = Paths::in_profile(profile_dir);
-        let wanted = self.wanted.clone();
-        let outcome = self.outcome.clone();
+        let shared = self.shared.clone();
+        self.spawn(false, FIRST_CHECK_AFTER, move |forced| {
+            if !forced {
+                apply::remove_old_copies(&job.install_dir);
+            }
+            job.run(&shared, forced)
+        });
+    }
+
+    /// The user asked for a check now ("Check for updates" on the About page): the same check as
+    /// the automatic one, made whether or not one is due and whether or not the setting is on,
+    /// and it moves the next automatic one to a day after. While a check runs, none is started
+    /// (one that follows the automatic one is, if it is not yet over). Returns whether this build
+    /// checks at all.
+    pub fn check_now(&self, profile_dir: &Path) -> bool {
+        let Some(job) = Job::new(profile_dir) else {
+            return false;
+        };
+        let shared = self.shared.clone();
+        self.check_with(move |forced| job.run(&shared, forced));
+        true
+    }
+
+    /// [`Updates::check_now`] with the check `run` made: the tests', which touch no network.
+    fn check_with(&self, run: impl Fn(bool) -> (Outcome, bool) + Send + 'static) {
+        self.by_hand.set(true);
+        self.told.set(false);
+        self.shared.begin_by_hand();
+        self.spawn(true, Duration::ZERO, run);
+    }
+
+    /// Starts the thread that runs `run` after `delay`, when no check is running.
+    fn spawn(
+        &self,
+        forced: bool,
+        delay: Duration,
+        run: impl Fn(bool) -> (Outcome, bool) + Send + 'static,
+    ) {
+        let shared = self.shared.clone();
+        // (by hand: the page says "checking" from here, and a second press finds the flight taken)
+        if forced && !shared.claim(true) {
+            return;
+        }
         let _ = std::thread::Builder::new()
             .name("snowlark update check".into())
             .spawn(move || {
                 #[cfg(windows)]
                 snowlark_ipc::win::processes::background_thread();
-                std::thread::sleep(FIRST_CHECK_AFTER);
-                apply::remove_old_copies(&install_dir);
-                let result = match NetFetch::start() {
-                    Ok(fetch) => Check {
-                        paths: &paths,
-                        own: &own,
-                        install_dir: &install_dir,
-                        feed: &feed_url(),
-                        fetch: &fetch,
-                        verify: &verify_signer,
-                        wanted: &|| wanted.load(Ordering::Relaxed),
-                    }
-                    .run(now()),
-                    Err(e) => Outcome::Failed(e),
-                };
-                if trace() {
-                    eprintln!("[update] check: {result:?}");
+                std::thread::sleep(delay);
+                if !forced && !shared.claim(false) {
+                    return;
                 }
-                *outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                shared.drive(forced, &run);
             });
     }
 
-    /// What the check found, when it has finished.
+    /// What the last check found, when it has finished.
     pub fn outcome(&self) -> Option<Outcome> {
-        self.outcome
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        Shared::lock(&self.shared.reported).outcome.clone()
+    }
+
+    /// Where a check asked for by hand stands, for the About page.
+    pub fn status(&self) -> Status {
+        Shared::lock(&self.shared.reported).status.clone()
+    }
+
+    /// Changes whenever [`Updates::status`] does.
+    pub fn generation(&self) -> u64 {
+        self.shared.generation.load(Ordering::Acquire)
+    }
+}
+
+/// What a check on the network needs besides the state of the window.
+struct Job {
+    paths: Paths,
+    own: String,
+    install_dir: PathBuf,
+}
+
+impl Job {
+    fn new(profile_dir: &Path) -> Option<Job> {
+        let own = own_release()?;
+        let install_dir = std::env::current_exe().ok()?.parent()?.to_owned();
+        Some(Job {
+            paths: Paths::in_profile(profile_dir),
+            own,
+            install_dir,
+        })
+    }
+
+    /// One check on the network, as [`Check::run_checked`] makes it.
+    fn run(&self, shared: &Shared, forced: bool) -> (Outcome, bool) {
+        let fetch = match NetFetch::start() {
+            Ok(fetch) => fetch,
+            Err(e) => return (Outcome::Failed(e), true),
+        };
+        let feed = feed_url();
+        Check {
+            paths: &self.paths,
+            own: &self.own,
+            install_dir: &self.install_dir,
+            feed: &feed,
+            fetch: &fetch,
+            verify: &verify_signer,
+            wanted: &|| shared.wanted.load(Ordering::Relaxed),
+            forced,
+        }
+        .run_checked(now())
     }
 }
 

@@ -403,6 +403,9 @@ pub struct Browser {
     passwords: Option<Arc<std::sync::Mutex<crate::passwords::PasswordStore>>>,
     /// The updates' prompt (`update_ui`).
     update_bubble: Option<crate::update_bubble::UpdateBubble>,
+    /// The state of the About page's check for updates this window's pages show
+    /// (`Updates::generation`).
+    seen_update_generation: u64,
     /// The browser's own fullscreen (F11) and a page's.
     fullscreen: fullscreen::FullscreenUi,
     /// What the browser's own pages show (shared with the tabs' threads).
@@ -483,6 +486,7 @@ impl Browser {
             passwords_notice: None,
             off_the_record,
             certificates: Default::default(),
+            update_status: app.updates.status(),
         }));
         // (content blocking: the windows' one, `App::new`)
         let blocker = app.blocker.clone();
@@ -651,6 +655,7 @@ impl Browser {
             pending_logins: Default::default(),
             passwords,
             update_bubble: None,
+            seen_update_generation: 0,
             fullscreen: Default::default(),
             internal,
             settings_notice: None,

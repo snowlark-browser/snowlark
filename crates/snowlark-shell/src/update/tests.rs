@@ -134,6 +134,7 @@ fn check<'a>(
         fetch,
         verify,
         wanted: &|| true,
+        forced: false,
     }
 }
 
@@ -534,6 +535,255 @@ fn a_check_over_a_local_feed_stages_the_release() {
         std::fs::read(s.paths.staged_dir(NEXT).join("snowlark.exe")).unwrap(),
         b"MZ the new program"
     );
+}
+
+// The check by hand ("Check for updates" on the About page): the same `Check`, asked for now.
+
+use std::sync::atomic::AtomicUsize;
+use std::sync::mpsc;
+
+/// Waits (up to 10 s) until `done`.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..2000 {
+        if done() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn a_staged_release() -> Staged {
+    Staged {
+        name: NEXT.into(),
+        page: "https://example.test/page".into(),
+        files: vec!["snowlark.exe".into()],
+    }
+}
+
+#[test]
+fn a_check_by_hand_says_checking_and_then_what_it_found() {
+    let cases = [
+        (Outcome::Nothing, true, Status::UpToDate),
+        (
+            Outcome::Staged(a_staged_release()),
+            false,
+            Status::Staged { name: NEXT.into() },
+        ),
+        (
+            Outcome::CannotWrite {
+                name: NEXT.into(),
+                page: "https://example.test/page".into(),
+            },
+            true,
+            Status::CannotWrite {
+                name: NEXT.into(),
+                page: "https://example.test/page".into(),
+            },
+        ),
+        (
+            Outcome::Failed("the checksum: HTTP 404".into()),
+            true,
+            Status::Failed("the checksum: HTTP 404".into()),
+        ),
+        (
+            Outcome::Failed(format!("{LIST_UNREACHED}offline")),
+            true,
+            Status::Failed(format!("{LIST_UNREACHED}offline")),
+        ),
+    ];
+    for (outcome, checked, status) in cases {
+        let updates = Updates::default();
+        assert_eq!(updates.status(), Status::Idle);
+        let (release, wait) = mpsc::channel::<()>();
+        let result = outcome.clone();
+        updates.check_with(move |forced| {
+            assert!(forced, "a check by hand is forced");
+            wait.recv().unwrap();
+            (result.clone(), checked)
+        });
+        // (at once, before the check has an answer)
+        assert_eq!(updates.status(), Status::Checking);
+        assert_eq!(updates.outcome(), None);
+        assert!(updates.by_hand.get());
+        let generation = updates.generation();
+        release.send(()).unwrap();
+        wait_for("the answer", || updates.status() != Status::Checking);
+        assert_eq!(updates.status(), status, "{outcome:?}");
+        assert_eq!(updates.outcome(), Some(outcome));
+        assert_ne!(updates.generation(), generation);
+    }
+}
+
+#[test]
+fn pressing_the_button_while_a_check_runs_starts_no_second_one() {
+    let updates = Updates::default();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let (release, wait) = mpsc::channel::<()>();
+    let counted = runs.clone();
+    updates.check_with(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        wait.recv().unwrap();
+        (Outcome::Nothing, true)
+    });
+    wait_for("the first check", || runs.load(Ordering::SeqCst) == 1);
+    for _ in 0..3 {
+        let counted = runs.clone();
+        updates.check_with(move |_| {
+            counted.fetch_add(10, Ordering::SeqCst);
+            (Outcome::Failed("a second check".into()), true)
+        });
+    }
+    assert_eq!(updates.status(), Status::Checking);
+    release.send(()).unwrap();
+    wait_for("the answer", || updates.status() != Status::Checking);
+    // (the answer is the first one's, and nobody ran the others)
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(updates.status(), Status::UpToDate);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    // A press after it has finished is a new check.
+    updates.check_with(|_| (Outcome::Failed("again".into()), true));
+    wait_for("the next one", || {
+        updates.status() == Status::Failed("again".into())
+    });
+}
+
+#[test]
+fn a_press_while_the_automatic_check_runs_is_answered_by_one_by_hand_after_it() {
+    let updates = Updates::default();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let (release, wait) = mpsc::channel::<()>();
+    let seen = calls.clone();
+    // (the automatic check, as `set_wanted` starts it)
+    updates.spawn(false, Duration::ZERO, move |forced| {
+        seen.lock().unwrap().push(forced);
+        wait.recv().unwrap();
+        (Outcome::Nothing, forced)
+    });
+    wait_for("the automatic check", || calls.lock().unwrap().len() == 1);
+    updates.check_with(|_| unreachable!("the running check's runner follows it"));
+    updates.check_with(|_| unreachable!("once"));
+    assert_eq!(updates.status(), Status::Checking);
+    // The automatic one ends (it was not due: no answer), and the one by hand follows it.
+    release.send(()).unwrap();
+    wait_for("the one by hand", || calls.lock().unwrap().len() == 2);
+    assert_eq!(*calls.lock().unwrap(), [false, true]);
+    assert_eq!(updates.status(), Status::Checking);
+    assert_eq!(updates.outcome(), None);
+    release.send(()).unwrap();
+    wait_for("its answer", || updates.status() == Status::UpToDate);
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn an_automatic_check_that_was_not_due_says_nothing_on_the_page() {
+    let updates = Updates::default();
+    let done = Arc::new(AtomicBool::new(false));
+    let flag = done.clone();
+    updates.spawn(false, Duration::ZERO, move |_| {
+        flag.store(true, Ordering::SeqCst);
+        (Outcome::Nothing, false)
+    });
+    wait_for("the check", || updates.outcome().is_some());
+    assert!(done.load(Ordering::SeqCst));
+    assert_eq!(updates.status(), Status::Idle);
+    assert_eq!(updates.generation(), 0);
+    // One that did ask for the list says so (a newer release is shown from the first check on).
+    updates.spawn(false, Duration::ZERO, |_| {
+        (Outcome::Staged(a_staged_release()), false)
+    });
+    wait_for("the next check", || updates.status() != Status::Idle);
+    assert_eq!(updates.status(), Status::Staged { name: NEXT.into() });
+}
+
+#[test]
+fn a_check_by_hand_is_made_when_none_is_due_and_moves_the_next_automatic_one() {
+    let day = CHECK_EVERY.as_secs();
+    let s = setup("by-hand");
+    let fetch = Table::release(&sha256_hex(&release_zip()));
+    let mut c = check(&s, &fetch, &accept);
+    c.own = NEXT;
+    // The setting is off (or not answered): the automatic check asks nothing...
+    c.wanted = &|| false;
+    assert_eq!(c.run_checked(5_000_000), (Outcome::Nothing, false));
+    assert_eq!(fetch.requests.get(), 0);
+    // ...the user's press does (and the answer is "up to date").
+    c.forced = true;
+    assert_eq!(c.run_checked(5_000_000), (Outcome::Nothing, true));
+    assert_eq!(fetch.requests.get(), 1);
+    // Not due again the same day, by hand or not, until a press...
+    c.forced = false;
+    c.wanted = &|| true;
+    assert_eq!(c.run_checked(5_000_000 + 60), (Outcome::Nothing, false));
+    assert_eq!(fetch.requests.get(), 1);
+    c.forced = true;
+    assert_eq!(c.run_checked(5_000_000 + 3600), (Outcome::Nothing, true));
+    assert_eq!(fetch.requests.get(), 2);
+    // ...which is the time the next automatic check counts from.
+    assert_eq!(State::load(&s.paths).last_check, Some(5_000_000 + 3600));
+    c.forced = false;
+    assert_eq!(c.run_checked(5_000_000 + day), (Outcome::Nothing, false));
+    assert_eq!(fetch.requests.get(), 2);
+    assert_eq!(
+        c.run_checked(5_000_000 + 3600 + day),
+        (Outcome::Nothing, true)
+    );
+    assert_eq!(fetch.requests.get(), 3);
+}
+
+#[test]
+fn a_check_by_hand_downloads_through_the_same_checks_and_reports_what_fails() {
+    // The release's checksum does not match: the same refusal as the automatic check.
+    let s = setup("by-hand-stage");
+    let bad = Table::release(&"0".repeat(64));
+    let mut c = check(&s, &bad, &accept);
+    c.forced = true;
+    let (outcome, checked) = c.run_checked(5_000_000);
+    assert!(checked);
+    assert!(
+        matches!(&outcome, Outcome::Failed(e) if e.contains("SHA-256")),
+        "{outcome:?}"
+    );
+    assert!(!s.paths.staged_dir(NEXT).exists());
+    // A release without a checksum file is the answer "no checksum file" (not a stale one).
+    let mut table = Table::release("x");
+    table.entries.retain(|(end, _)| !end.ends_with(".sha256"));
+    let mut c = check(&s, &table, &accept);
+    c.forced = true;
+    let (outcome, _) = c.run_checked(5_000_001);
+    assert!(
+        matches!(&outcome, Outcome::Failed(e) if e.starts_with("the checksum")),
+        "{outcome:?}"
+    );
+    // The signature check runs on a check by hand as on the automatic one.
+    let good = Table::release(&sha256_hex(&release_zip()));
+    let refuse = |_: &Path| Err("the update is signed by another signer".to_owned());
+    let mut c = check(&s, &good, &refuse);
+    c.forced = true;
+    let (outcome, _) = c.run_checked(5_000_002);
+    assert!(
+        matches!(&outcome, Outcome::Failed(e) if e.contains("another signer")),
+        "{outcome:?}"
+    );
+    assert!(!s.paths.staged_dir(NEXT).exists());
+    // And one that passes is staged, and a later press reports it without asking.
+    let mut c = check(&s, &good, &accept);
+    c.forced = true;
+    let (outcome, _) = c.run_checked(5_000_003);
+    assert!(matches!(outcome, Outcome::Staged(_)), "{outcome:?}");
+    let before = good.requests.get();
+    assert!(matches!(c.run_checked(5_000_004).0, Outcome::Staged(_)));
+    assert_eq!(good.requests.get(), before);
+}
+
+#[test]
+fn this_build_checks_by_hand_only_where_it_checks_at_all() {
+    // (the test build is not a release)
+    assert!(!Updates::available());
+    let updates = Updates::default();
+    assert!(!updates.check_now(Path::new("unused")));
+    assert_eq!(updates.status(), Status::Idle);
+    assert!(!updates.by_hand.get());
 }
 
 /// One real read of the list of releases: it answers, and it is a list (run by hand, never in a

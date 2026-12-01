@@ -505,6 +505,10 @@ pub struct PageInfo {
     pub clear_dialog: bool,
     /// The folder downloads are saved in ([`Settings::download_folder`]).
     pub download_folder: Option<PathBuf>,
+    /// Where a check for updates asked for on the About page stands.
+    pub update_status: crate::update::Status,
+    /// The page is an Incognito window's: it does not check for updates.
+    pub incognito: bool,
 }
 
 /// The content blocker's state for the settings page.
@@ -875,7 +879,7 @@ pub fn settings_html(s: &Settings, dark: bool, info: &PageInfo) -> String {
             Category::Startup => startup_page(s),
             Category::Downloads => downloads_page(s, info.download_folder.as_deref()),
             Category::System => system_page(s),
-            Category::About => crate::about::about_card(s),
+            Category::About => crate::about::about_card(s, &info.update_status, info.incognito),
         };
         pages.push_str(&format!(
             "<section class='page{}' data-category={}><h1>{}</h1>{body}</section>",
@@ -1231,6 +1235,7 @@ mod tests {
                 category: Some(Category::Privacy),
                 clear_dialog: false,
                 download_folder: Some(PathBuf::from("C:\\a<b>\\Downloads")),
+                ..Default::default()
             },
         );
         assert!(html.contains("<span class=sub>C:\\a&lt;b&gt;\\Downloads</span>"));
