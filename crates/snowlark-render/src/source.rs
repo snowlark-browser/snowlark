@@ -26,6 +26,9 @@ use crate::adapter::RenderStyle;
 use crate::content::{needs_walk, pseudo_key, CounterWalk};
 use crate::env::{LoadedImage, StyleEnv};
 
+/// An element's last remembered width and height (CSS Sizing 4 §5.2.1).
+type RememberedSize = (Option<f32>, Option<f32>);
+
 /// What the page says about a media element for its rendering (HTML §4.8.11, §15.4): the video's
 /// size once its metadata is known, whether the poster or a frame shows, the frames' slot, and the
 /// user agent's controls.
@@ -133,7 +136,7 @@ pub struct DocumentStyles<'a> {
     mask_references: Option<&'a HashMap<NodeId, crate::renderer::MaskUse>>,
     filter_references: Option<&'a HashMap<NodeId, Option<Arc<crate::renderer::FilterReferences>>>>,
     /// The elements' last remembered sizes (CSS Sizing 4 5.2.1), from the renderer.
-    remembered: Option<&'a HashMap<NodeId, (Option<f32>, Option<f32>)>>,
+    remembered: Option<&'a HashMap<NodeId, RememberedSize>>,
     /// The elements' implicit anchor elements, from the renderer.
     implicit_anchors: Option<&'a HashMap<NodeId, NodeId>>,
     /// An element with `contain-intrinsic-size: auto` was handed to layout.

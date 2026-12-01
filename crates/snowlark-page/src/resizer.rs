@@ -61,10 +61,7 @@ impl Engine {
     /// The cursor over the resizer under the pointer, or of the resize in progress: the resize
     /// cursor of the sizes it changes.
     pub(crate) fn resizer_cursor(&self, el: Option<NodeId>, p: Point) -> Option<&'static str> {
-        let axes = match self.pointer.borrow().resizing {
-            Some(r) => Some(r.axes),
-            None => None,
-        };
+        let axes = self.pointer.borrow().resizing.map(|r| r.axes);
         let axes = axes.or_else(|| self.resizer_under(el?, p).map(|(_, z)| z.axes))?;
         Some(match axes {
             Resize::Horizontal => "ew-resize",

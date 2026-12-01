@@ -18,6 +18,10 @@ use super::collections::Filter;
 use super::element::rejected;
 use super::{exception, node_handle, DomResultExt, Engine, Object};
 
+/// The inline formatting a deletion removed: each element's local name and attributes, outermost
+/// first.
+pub type TypingStyle = Vec<(String, Vec<(String, String)>)>;
+
 /// The loading state of a document the engine keeps beside the DOM.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -63,10 +67,7 @@ pub struct DocState {
     /// The inline formatting a deletion removed at the caret it left (outermost first: local
     /// name and attributes), which the next text inserted there takes (as browsers keep a
     /// typing style).
-    pub typing_style: Option<(
-        crate::engine::ranges::Bp,
-        Vec<(String, Vec<(String, String)>)>,
-    )>,
+    pub typing_style: Option<(crate::engine::ranges::Bp, TypingStyle)>,
     /// HTML "document load timing info".
     pub load_timing: LoadTiming,
     /// `document.all`, once made.

@@ -1979,7 +1979,7 @@ impl Engine {
         let value = attr(&dom, el, &LocalName::from(attr_name))?;
         let root = dom.root(el);
         let mut found = Vec::new();
-        for token in value.split(|c: char| matches!(c, ' ' | '\t' | '\n' | '\x0c' | '\r')) {
+        for token in value.split([' ', '\t', '\n', '\x0c', '\r']) {
             if token.is_empty() {
                 continue;
             }

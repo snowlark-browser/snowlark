@@ -47,6 +47,9 @@ pub const CALL_WAIT: Duration = Duration::from_secs(30);
 
 /// Renderer to browser.
 #[derive(Debug, Serialize, Deserialize)]
+// (the `Tab` variant carries a tab's update; the enum is moved by value through a channel once per
+// message, so a box would add an allocation to each)
+#[allow(clippy::large_enum_variant)]
 pub enum Up {
     Broadcast(broadcast::Up),
     Storage(storage::Up),

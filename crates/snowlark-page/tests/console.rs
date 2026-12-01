@@ -154,6 +154,37 @@ fn percent_c_styles_reach_the_developer_tools() {
     assert!(entries[3].styles.is_empty());
 }
 
+/// A console method that is itself a timer's or a reaction's callback runs with no script on the
+/// stack: V8's stack trace for it has no frames, so the developer tools' line has no source (and
+/// reading a first frame that is not there read past the end of the trace).
+#[test]
+fn a_console_method_run_with_no_script_on_the_stack_has_no_source() {
+    let mut p = page();
+    p.engine().devtools_console(true);
+    eval(
+        &mut p,
+        r#"
+        setTimeout(console.debug, 0, "from a timer");
+        Promise.resolve("from a reaction").then(console.info);
+        console.log("from the script");
+        "#,
+    );
+    p.run_until_settled(std::time::Duration::from_secs(60));
+    let entries = p.engine().take_console_entries();
+    let source = |text: &str| {
+        entries
+            .iter()
+            .find(|e| e.text == text)
+            .unwrap_or_else(|| panic!("no {text:?} in {entries:?}"))
+            .source
+            .clone()
+    };
+    assert_eq!(source("from a timer"), None);
+    assert_eq!(source("from a reaction"), None);
+    let script = source("from the script").expect("a script frame");
+    assert!(script.url.ends_with("console-test.js"), "{script}");
+}
+
 /// While the developer tools are open, their line for an uncaught exception or an unhandled
 /// rejection of an error carries the error's call frames after its message, as V8 captured them
 /// when the error was made (the page's own `stack` getter is not run); a thrown value that is not

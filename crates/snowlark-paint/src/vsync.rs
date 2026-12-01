@@ -274,8 +274,13 @@ mod tests {
 
     #[test]
     fn waits_last_about_a_refresh_interval() {
-        // A vblank wait, or the sleep that stands in for one, never returns at once: ten waits take
-        // about ten intervals.
+        // What the test means: a vblank wait, or the sleep that stands in for one, never returns at
+        // once, so ten waits take at least about eight intervals. That lower bound is the property
+        // and stays exact. The upper bound only catches a wait that hangs: the sleep that stands in
+        // for a blank (the monitor off, the session locked, a failed output) ends on the system
+        // timer's tick when the finer resolution it asks for is not granted, which adds up to one
+        // default tick to each wait (`timer_resolution`), and a loaded machine adds scheduling
+        // delay, so each wait may take an interval plus a tick.
         let mut vblank = VBlank::new();
         let (interval, _) = vblank.wait();
         let start = Instant::now();
@@ -283,8 +288,10 @@ mod tests {
             vblank.wait();
         }
         let ten = start.elapsed();
+        let longest =
+            (interval + crate::timer_resolution::DEFAULT_TICK) * 10 + Duration::from_millis(50);
         assert!(
-            ten >= interval * 8 && ten <= interval * 10 + Duration::from_millis(50),
+            ten >= interval * 8 && ten <= longest,
             "{ten:?} for 10 waits of {interval:?}"
         );
     }

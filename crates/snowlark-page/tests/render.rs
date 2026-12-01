@@ -245,7 +245,7 @@ fn a_control_focused_at_the_last_update_may_be_freed_before_the_next() {
 fn a_checkbox_with_page_state_follows_its_checked_attribute() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = rendered(&net, "<!doctype html><input type=checkbox id=c>");
-    let mut painted = |page: &mut Page| {
+    let painted = |page: &mut Page| {
         page.update_the_rendering();
         let list = page
             .engine()

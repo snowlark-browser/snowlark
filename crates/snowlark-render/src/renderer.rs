@@ -4977,7 +4977,7 @@ impl Renderer {
                 .get(&image)
                 .filter(|&&(n, _)| dom.parent_element(n).is_some())
                 .and_then(|&(n, _)| doc.data.styles(n))
-                .map_or(snowlark_paint::ClipAxes::BOTH, |v| svg_clip_axes(v));
+                .map_or(snowlark_paint::ClipAxes::BOTH, svg_clip_axes);
             (r.size == (dest.width, dest.height)).then(|| {
                 (
                     &**list,

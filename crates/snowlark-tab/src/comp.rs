@@ -221,6 +221,9 @@ impl BeginFrameArgs {
 /// What the window and the tabs tell the compositor: plain data, which can cross a process
 /// boundary. What cannot is [`CompInput`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// (one variant carries a display list; boxing it would touch every sender and receiver, and the
+// message goes through a channel once per event)
+#[allow(clippy::large_enum_variant)]
 pub enum CompMsg {
     /// Middle-button autoscroll: while `velocity` (CSS px a second) is `Some`, every display frame
     /// scrolls `target` of the tab by what that is in the time since the last frame, through the

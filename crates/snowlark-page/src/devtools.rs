@@ -404,13 +404,17 @@ impl Engine {
     }
 
     /// Notes where the console call in progress came from (the innermost script frame), when the
-    /// sink is on.
+    /// sink is on. A console method that is itself a timer's or a reaction's callback has no script
+    /// frame: its trace is empty, and V8 does not bound `GetFrame` by the frame count.
     pub(crate) fn devtools_note_caller(&self, cx: &mut Cx) {
         if self.hooks.borrow().console.devtools.is_none() {
             return;
         }
         let scope = cx.scope();
         let location = v8::StackTrace::current_stack_trace(scope, 1).and_then(|t| {
+            if t.get_frame_count() == 0 {
+                return None;
+            }
             let f = t.get_frame(scope, 0)?;
             let url = f
                 .get_script_name_or_source_url(scope)
