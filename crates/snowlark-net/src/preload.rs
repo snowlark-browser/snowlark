@@ -231,6 +231,21 @@ impl PreloadList {
         Some(entry.consume())
     }
 
+    /// Removes the entry for `request`'s key: its consumer took the response the page kept of it
+    /// (HTML "consume a preloaded resource" step 8, for a response the document already has).
+    pub fn discard(&self, request: &Request) {
+        let Some(key) = PreloadKey::of(request) else {
+            return;
+        };
+        let mut entries = self.entries.lock().unwrap();
+        let before = entries.len();
+        entries.retain(|e| e.key != key);
+        if entries.len() < before {
+            self.consumed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     /// Whether a preload for `request`'s key is waiting for its consumer.
     pub fn contains(&self, request: &Request) -> bool {
         let Some(key) = PreloadKey::of(request) else {

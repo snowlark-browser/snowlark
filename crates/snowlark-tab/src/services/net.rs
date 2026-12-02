@@ -64,6 +64,8 @@ pub enum Up {
     /// Calls.
     PreloadCounts,
     IsPreloaded(Bulk),
+    /// A [`Request`], packed with origins: its preload is dropped (no answer).
+    DiscardPreload(Bulk),
     UserAgent,
     Trace,
     DocumentCookie(CookieContext),
@@ -406,6 +408,12 @@ impl NetBackend for RemoteNet {
             .unwrap_or(false)
     }
 
+    fn discard_preload(&self, request: &Request) {
+        if let Ok(r) = pack_with(&self.port, &self.origins, request) {
+            self.send(Up::DiscardPreload(r));
+        }
+    }
+
     fn preconnect(&self, url: &Url) {
         self.send(Up::Preconnect(url.clone()));
     }
@@ -717,6 +725,10 @@ impl NetHost {
             Up::IsPreloaded(request) => {
                 let request = self.request(request)?;
                 answer(port, replier, &self.backend.is_preloaded(&request))?;
+            }
+            Up::DiscardPreload(request) => {
+                let request = self.request(request)?;
+                self.backend.discard_preload(&request);
             }
             Up::UserAgent => answer(port, replier, &*self.backend.user_agent())?,
             Up::Trace => answer(port, replier, &self.backend.trace())?,

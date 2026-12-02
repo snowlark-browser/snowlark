@@ -2178,7 +2178,7 @@ impl Engine {
                 let node = match j.purpose {
                     Purpose::Script(n)
                     | Purpose::Stylesheet(n, _)
-                    | Purpose::Preload(n)
+                    | Purpose::Preload(n, _)
                     | Purpose::SvgImage(n)
                     | Purpose::ModulePreload(n, _) => Some(n),
                     Purpose::Document(id) if contexts.contains(&id) => return false,

@@ -599,6 +599,16 @@ impl Engine {
             let Some(mut request) = self.early_request(doc, url.clone(), kind) else {
                 return;
             };
+            // A style sheet's preload is also kept by the document, for a style sheet link to take
+            // at once (`take_preloaded_sheet`).
+            let sheet_key = (dest == Destination::Style).then(|| {
+                Box::new(crate::loader::SheetPreloadKey {
+                    doc,
+                    url: url.clone(),
+                    cors: cors_credentials(crossorigin.as_deref()),
+                })
+            });
+            let sheet_integrity = integrity.clone();
             request.integrity = integrity;
             request.nonce = nonce;
             request.referrer_policy = referrer_policy;
@@ -616,9 +626,14 @@ impl Engine {
             match net.preload_observed(request, Some(Arc::new(move || waker.wake()))) {
                 Some(stream) => {
                     self.loader.borrow_mut().early.links += 1;
-                    self.loader()
-                        .jobs
-                        .push(FetchJob::new(Purpose::Preload(el), Some(stream), url));
+                    if let Some(key) = &sheet_key {
+                        self.register_preloaded_sheet(key, &sheet_integrity);
+                    }
+                    self.loader().jobs.push(FetchJob::new(
+                        Purpose::Preload(el, sheet_key),
+                        Some(stream),
+                        url,
+                    ));
                 }
                 None => self.queue_element_task_fire(el, "error", false, false),
             }

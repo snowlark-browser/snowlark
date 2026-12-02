@@ -196,6 +196,10 @@ impl NetBackend for Split {
         self.renderer.is_preloaded(request)
     }
 
+    fn discard_preload(&self, request: &Request) {
+        self.renderer.discard_preload(request)
+    }
+
     fn preconnect(&self, url: &url::Url) {
         self.renderer.preconnect(url)
     }

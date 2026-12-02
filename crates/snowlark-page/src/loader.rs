@@ -41,14 +41,43 @@ pub enum Purpose {
     /// changed, does not process the resource it was fetching).
     Stylesheet(NodeId, u32),
     /// A `<link rel=preload>`'s preload (fetched by the network layer's list of preloaded
-    /// resources; this job only follows it, for the element's `load` or `error`).
-    Preload(NodeId),
+    /// resources; this job only follows it, for the element's `load` or `error`), and for a style
+    /// sheet its key in the document's [`DocLoad::preloaded_sheets`].
+    Preload(NodeId, Option<Box<SheetPreloadKey>>),
     /// A `<link rel=modulepreload>`'s, likewise (whether it is a JSON module).
     ModulePreload(NodeId, bool),
     /// An SVG `image` element's resource, for its `load` or `error` (the renderer has its own fetch
     /// of it, from the HTTP cache, to paint).
     SvgImage(NodeId),
 }
+
+/// HTML "preload key" of a `link` style sheet preload within its document: the URL, and the CORS
+/// setting that makes the request's mode and credentials mode (the destination is `style`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetPreloadKey {
+    pub doc: NodeId,
+    pub url: url::Url,
+    pub cors: Option<snowlark_net::CredentialsMode>,
+}
+
+/// A style sheet preload of a document's map of preloaded resources, as the page keeps it (the
+/// network layer keeps its own list, which fetches consume): its integrity metadata, and its
+/// response once it is in (body, MIME type, URL, the `Content-Type` charset).
+pub(crate) struct PreloadedSheet {
+    key: SheetPreloadKey,
+    integrity: String,
+    response: Option<PreloadedResponse>,
+}
+
+type PreloadedResponse = (
+    Vec<u8>,
+    String,
+    url::Url,
+    Option<&'static encoding_rs::Encoding>,
+);
+
+/// At most this many style sheet preloads are kept per document (the oldest go first).
+const MAX_PRELOADED_SHEETS: usize = 64;
 
 /// Who started a navigation, for its request's client: the initiating document (none: the user),
 /// and whether it is a form submission (CSP form-action).
@@ -401,6 +430,10 @@ pub struct DocLoad {
     pub(crate) speculation: Option<crate::speculative::Speculation>,
     /// HTML "list of speculative fetch URLs" (with what they were fetched as).
     pub(crate) speculative_urls: std::collections::HashSet<String>,
+    /// HTML "map of preloaded resources", its `link` style sheet preloads: pending until the
+    /// response is in, then that response, which a style sheet link of the same key takes at once
+    /// ([`Engine::take_preloaded_sheet`]).
+    pub(crate) preloaded_sheets: Vec<PreloadedSheet>,
     /// When "the end" started waiting for the document's images: the renderer's rendering update
     /// count then, the time, and whether the document had any `<img>` then.
     images_wait: Option<(u64, std::time::Instant, bool)>,
@@ -618,7 +651,7 @@ impl Engine {
                 Purpose::Script(_) => "script",
                 Purpose::Module(_) => "module",
                 Purpose::Stylesheet(..) => "stylesheet",
-                Purpose::Preload(_) => "preload",
+                Purpose::Preload(..) => "preload",
                 Purpose::ModulePreload(..) => "modulepreload",
                 Purpose::SvgImage(_) => "svg image",
             };
@@ -836,7 +869,7 @@ impl Engine {
                     Purpose::Script(el)
                     | Purpose::Stylesheet(el, _)
                     | Purpose::SvgImage(el)
-                    | Purpose::Preload(el)
+                    | Purpose::Preload(el, _)
                     | Purpose::ModulePreload(el, _) => Some(self.dom().node_document(*el)),
                     Purpose::Module(key) => {
                         // (a worker's map has no document of its own: the engine's only one is it)
@@ -1653,40 +1686,10 @@ impl Engine {
                     }
                     current
                 };
-                // HTML "process this type of linked resource" (stylesheet): the response's
-                // Content-Type must be text/css (none, and the unknown type, are let through, as
-                // the engines do), except under the "quirks mode stylesheet" rule: in quirks mode
-                // a response whose URL is of the document's origin is taken as text/css.
-                let r = r.and_then(|(body, mime, url)| {
-                    let css = mime.is_empty()
-                        || mime == "text/css"
-                        || mime == "application/x-unknown-content-type";
-                    let lax = self.dom().quirks_mode(doc) == snowlark_dom::QuirksMode::Quirks
-                        && snowlark_net::origin::origin_of(&url, None)
-                            == self.net_origin_of_document(doc);
-                    (css || lax).then_some((body, mime, url)).ok_or(())
-                });
-                match (current, r) {
-                    (false, _) => {}
-                    (true, Ok((body, _mime, url))) => {
-                        // CSS Syntax §3.2 "decode": BOM, the Content-Type charset, `@charset`,
-                        // then the document's encoding.
-                        let charset = head.and_then(|h| {
-                            snowlark_net::encoding::legacy_extract_encoding(&h.headers)
-                        });
-                        let env = self.dom().encoding(doc);
-                        let (text, _) =
-                            snowlark_render::decode_stylesheet(&body, charset, Some(env));
-                        // (with a renderer, `load` or `error` waits for the sheet's `@import`s:
-                        // `Renderer::take_sheets_settled`)
-                        if !self.render_link_sheet(el, Some((text, url))) {
-                            self.queue_sheet_event(el, Some(true));
-                        }
-                    }
-                    (true, Err(())) => {
-                        self.render_link_sheet(el, None);
-                        self.queue_sheet_event(el, Some(false));
-                    }
+                if current {
+                    let charset = head
+                        .and_then(|h| snowlark_net::encoding::legacy_extract_encoding(&h.headers));
+                    self.process_link_sheet(el, r, charset);
                 }
                 // (when the link left the set earlier, by being removed or disabled, the parser
                 // may be waiting on nothing else)
@@ -1707,10 +1710,32 @@ impl Engine {
                 });
                 self.queue_element_task_fire(el, if ok { "load" } else { "error" }, false, false);
             }
-            Purpose::Preload(el) => {
+            Purpose::Preload(el, key) => {
                 // HTML "fetch and process the linked resource" for `preload`: `load` once the
                 // response is in, `error` for a network error or an error status.
                 let ok = r.is_ok();
+                // (a style sheet's response becomes its entry's in the map of preloaded resources,
+                // unless a consumer took the entry while it was in flight; a failed preload leaves
+                // the fetch to its consumer)
+                if let Some(key) = key {
+                    let charset = head
+                        .and_then(|h| snowlark_net::encoding::legacy_extract_encoding(&h.headers));
+                    self.doc_load(key.doc, |d| {
+                        let i = d
+                            .preloaded_sheets
+                            .iter()
+                            .position(|p| p.key == *key && p.response.is_none());
+                        match (i, r) {
+                            (Some(i), Ok((body, mime, url))) => {
+                                d.preloaded_sheets[i].response = Some((body, mime, url, charset));
+                            }
+                            (Some(i), Err(())) => {
+                                d.preloaded_sheets.remove(i);
+                            }
+                            (None, _) => {}
+                        }
+                    });
+                }
                 self.queue_element_task_fire(el, if ok { "load" } else { "error" }, false, false);
             }
             Purpose::SvgImage(el) => {
@@ -3499,7 +3524,6 @@ impl Engine {
         if self.window_of_document(doc).is_none() {
             return;
         }
-        self.doc_load(doc, |d| d.load_delayers += 1);
         // A style sheet link the parser made whose media match is script-blocking until it has loaded
         // (HTML "script-blocking style sheet set"); one a script made is not.
         let parser_made =
@@ -3508,7 +3532,21 @@ impl Engine {
             .dom()
             .attr(el, &ns!(), &local_name!("media"))
             .map(str::to_owned);
-        if parser_made && media.is_none_or(|m| self.media_query_matches(el, &m)) {
+        let blocking = parser_made && media.is_none_or(|m| self.media_query_matches(el, &m));
+        // HTML "consume a preloaded resource": a preload of the same key whose response is in is
+        // the sheet's at once, before the script that made this a style sheet link goes on (as the
+        // engines hand over a finished style sheet from their memory caches: `link.sheet` and the
+        // rules are there in the same task). The sheet still blocks scripts while its `@import`s
+        // load; `load` fires in a task, as for a fetched one.
+        if let Some((body, mime, final_url, charset)) = self.take_preloaded_sheet(el, doc, &url) {
+            let importing = self.process_link_sheet(el, Ok((body, mime, final_url)), charset);
+            if blocking && importing {
+                self.doc_load(doc, |d| d.script_blocking_sheets.insert(el));
+            }
+            return;
+        }
+        self.doc_load(doc, |d| d.load_delayers += 1);
+        if blocking {
             self.doc_load(doc, |d| d.script_blocking_sheets.insert(el));
         }
         let fetch = {
@@ -3519,6 +3557,120 @@ impl Engine {
             fetch
         };
         self.fetch_resource(url, Purpose::Stylesheet(el, fetch));
+    }
+
+    /// HTML "consume a preloaded resource" for the style sheet link `el` of `doc` fetching `url`:
+    /// the response of the document's style sheet preload of the same key (URL, destination
+    /// `style`, the CORS setting's mode and credentials mode), when it is in and the integrity
+    /// metadata agree. The entry leaves the map (and the network layer's list) when the link takes
+    /// it; one still in flight leaves only the page's map, and the link's fetch takes it from the
+    /// network layer's list.
+    fn take_preloaded_sheet(
+        &self,
+        el: NodeId,
+        doc: NodeId,
+        url: &url::Url,
+    ) -> Option<PreloadedResponse> {
+        let key = SheetPreloadKey {
+            doc,
+            url: url.clone(),
+            cors: self.cors_settings(el),
+        };
+        let integrity = self
+            .dom()
+            .attr(el, &ns!(), &local_name!("integrity"))
+            .unwrap_or("")
+            .to_owned();
+        let response = self.doc_load(doc, |d| {
+            let i = d.preloaded_sheets.iter().position(|p| p.key == key)?;
+            // (step 7: a consumer with integrity metadata takes only a preload made with the same)
+            let p = &d.preloaded_sheets[i];
+            if !integrity.is_empty() && integrity != p.integrity {
+                return None;
+            }
+            d.preloaded_sheets.remove(i).response
+        })?;
+        // (the network layer's entry goes too: a later fetch of the key goes to the network)
+        if let Some(net) = self.hooks.borrow().net.clone() {
+            let mut r = snowlark_net::Request::subresource(
+                url.clone(),
+                snowlark_net::Destination::Style,
+                self.request_client(doc),
+            );
+            if let Some(credentials) = key.cors {
+                r.mode = snowlark_net::Mode::Cors;
+                r.credentials = credentials;
+            }
+            net.discard_preload(&r);
+        }
+        // (the preload reported the resource's timing; no fetch follows that would be its pair)
+        self.timing
+            .borrow_mut()
+            .link_preloads
+            .remove(&(doc, url.to_string()));
+        Some(response)
+    }
+
+    /// HTML "process the linked resource" for a style sheet link's response (`Err`: a network
+    /// error or an error status): the sheet is created and applied, or the link has none, and
+    /// `load` or `error` is queued. Returns whether `load` waits for the sheet's `@import`s.
+    fn process_link_sheet(
+        &self,
+        el: NodeId,
+        r: Result<(Vec<u8>, String, url::Url), ()>,
+        charset: Option<&'static encoding_rs::Encoding>,
+    ) -> bool {
+        let doc = self.dom().node_document(el);
+        // HTML "process this type of linked resource" (stylesheet): the response's Content-Type
+        // must be text/css (none, and the unknown type, are let through, as the engines do),
+        // except under the "quirks mode stylesheet" rule: in quirks mode a response whose URL is
+        // of the document's origin is taken as text/css.
+        let r = r.and_then(|(body, mime, url)| {
+            let css = mime.is_empty()
+                || mime == "text/css"
+                || mime == "application/x-unknown-content-type";
+            let lax = self.dom().quirks_mode(doc) == snowlark_dom::QuirksMode::Quirks
+                && snowlark_net::origin::origin_of(&url, None) == self.net_origin_of_document(doc);
+            (css || lax).then_some((body, url)).ok_or(())
+        });
+        match r {
+            Ok((body, url)) => {
+                // CSS Syntax §3.2 "decode": BOM, the Content-Type charset, `@charset`, then the
+                // document's encoding.
+                let env = self.dom().encoding(doc);
+                let (text, _) = snowlark_render::decode_stylesheet(&body, charset, Some(env));
+                // (with a renderer, `load` or `error` waits for the sheet's `@import`s:
+                // `Renderer::take_sheets_settled`)
+                let importing = self.render_link_sheet(el, Some((text, url)));
+                if !importing {
+                    self.queue_sheet_event(el, Some(true));
+                }
+                importing
+            }
+            Err(()) => {
+                self.render_link_sheet(el, None);
+                self.queue_sheet_event(el, Some(false));
+                false
+            }
+        }
+    }
+
+    /// A `link` style sheet preload of `doc` started: its entry in the document's map of
+    /// preloaded resources, pending until its response is in (one of the same key stays as it is).
+    pub(crate) fn register_preloaded_sheet(&self, key: &SheetPreloadKey, integrity: &str) {
+        self.doc_load(key.doc, |d| {
+            if d.preloaded_sheets.iter().any(|p| p.key == *key) {
+                return;
+            }
+            if d.preloaded_sheets.len() >= MAX_PRELOADED_SHEETS {
+                d.preloaded_sheets.remove(0);
+            }
+            d.preloaded_sheets.push(PreloadedSheet {
+                key: key.clone(),
+                integrity: integrity.to_owned(),
+                response: None,
+            });
+        });
     }
 
     /// HTML "process the linked resource" (style sheet) and "update a `style` block" step 9: in an

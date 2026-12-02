@@ -558,6 +558,33 @@ fn link_preloads_fire_events_and_are_consumed_once() {
 }
 
 #[test]
+fn a_preloaded_style_sheet_applies_when_its_link_becomes_a_style_sheet_link() {
+    // HTML "consume a preloaded resource": a style sheet link whose preload has its response takes
+    // it at once (the "loadCSS" idiom: the preload's `load` handler switches `rel` and reads the
+    // sheet), with `sheet` set and the rules applied in the same task, and nothing fetched again.
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><meta charset=utf-8>\
+                 <link rel=preload as=style href=/s.css onload=\"this.onload = null; this.rel = 'stylesheet';\
+                 window.got = getComputedStyle(document.body).getPropertyValue('--x').trim() + '|'\
+                 + (this.sheet !== null) + '|' + (this.sheet && this.sheet.cssRules.length)\">\
+                 <body>",
+            ),
+        ),
+        ("/s.css", resource("text/css", ":root { --x: yes } p { color: red }")),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    settle(&mut page);
+    assert_eq!(eval(&mut page, "window.got"), "yes|true|2");
+    assert_eq!(server.hits("/s.css"), 1);
+}
+
+#[test]
 fn image_and_preload_fetches_report_resource_timing() {
     // Resource Timing: an element's fetch is reported with its initiator type (`img`, `css` for a
     // style image); a `link` preload reports its own fetch, and the image that takes the preloaded

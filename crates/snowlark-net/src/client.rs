@@ -428,6 +428,13 @@ impl NetClient {
         self.backend.is_preloaded(request)
     }
 
+    /// Drops the preload for `request`'s key from the list of preloaded resources, unconsumed: the
+    /// document took the response it already had of it (a `link` style sheet whose preload had
+    /// completed), so no later fetch takes it again.
+    pub fn discard_preload(&self, request: &Request) {
+        self.backend.discard_preload(request)
+    }
+
     /// HTML `<link rel=preconnect>`: opens a connection to `url`'s origin (TCP, and TLS for https)
     /// and leaves it in the pool for the requests that follow. Best effort; errors are ignored.
     pub fn preconnect(&self, url: &url::Url) {
@@ -598,6 +605,9 @@ pub trait NetBackend: Send + Sync {
     }
 
     fn is_preloaded(&self, request: &Request) -> bool;
+
+    /// See [`NetClient::discard_preload`].
+    fn discard_preload(&self, request: &Request);
 
     fn preconnect(&self, url: &url::Url);
 
@@ -778,6 +788,10 @@ impl NetBackend for LocalNet {
 
     fn is_preloaded(&self, request: &Request) -> bool {
         self.state.preloads.contains(request)
+    }
+
+    fn discard_preload(&self, request: &Request) {
+        self.state.preloads.discard(request)
     }
 
     fn pool_report(&self) -> Vec<String> {

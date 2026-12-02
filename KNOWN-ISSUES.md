@@ -175,8 +175,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (ref 889)
 - **Permissions Policy header.** The `Permissions-Policy` response header is not applied (an iframe's `allow`
   attribute is), and there is no `autoplay` policy feature. (ref 888)
-- **Preloaded stylesheets.** A `<link rel=preload as=style>` switched to `rel=stylesheet` applies a task later, so a
-  script that reads the sheet's styles right after the switch sees none of them (europa.eu's icons). (ref 1081)
+- **Preloads from `Link:` headers.** A stylesheet preloaded by a `Link:` response header applies a task after its
+  `<link rel=stylesheet>` is inserted, and a preloaded font reaches its `@font-face` a task later. (ref 1088)
 - **Broken images.** An image shown as its alt text has no broken-image icon beside the text. (ref 1080)
 
 ## Scripting and bindings

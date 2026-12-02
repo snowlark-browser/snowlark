@@ -77,6 +77,9 @@ impl NetBackend for Recorder {
     fn is_preloaded(&self, _: &Request) -> bool {
         false
     }
+    fn discard_preload(&self, request: &Request) {
+        self.call(format!("discard {}", request.url()));
+    }
     fn preconnect(&self, url: &url::Url) {
         self.call(format!("preconnect {url}"));
     }
