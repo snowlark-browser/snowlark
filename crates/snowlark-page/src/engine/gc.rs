@@ -308,6 +308,7 @@ fn refs(o: &Object, r: &mut Refs) {
             r.opt(s.range);
         }
         Object::FileReader(f) => r.opt(f.error),
+        Object::EventSource(s) => r.handle(s.global),
         Object::Xhr(x) => {
             r.opt(x.window);
             r.handle(x.upload);
@@ -2191,6 +2192,7 @@ impl Engine {
             return;
         }
         let mut ended = Vec::new();
+        let mut sources = Vec::new();
         {
             let scope = cx.scope();
             self.api_jobs.borrow_mut().retain(|j| {
@@ -2202,6 +2204,13 @@ impl Engine {
                         !rt::realm_global(ctx).is_some_and(|w| windows.contains(&w))
                     }
                     super::fetch::JobOwner::Xhr(x) => !made.iter().any(|(h, _)| h == x),
+                    super::fetch::JobOwner::EventSource(h) => {
+                        let gone = matches!(&*self.obj(*h), Object::EventSource(s) if windows.contains(&s.global));
+                        if gone {
+                            sources.push(*h);
+                        }
+                        !gone
+                    }
                     _ => true,
                 };
                 if !keep {
@@ -2218,6 +2227,8 @@ impl Engine {
                 keep
             });
         }
+        // HTML "unloading document cleanup steps": the windows' EventSources are forcibly closed.
+        self.close_event_sources_of(&sources);
         // Fetch "terminate" (the fetch group's fetches end): a body already given to script errors,
         // which settles its pending reads; they would otherwise keep the realm alive.
         for (c, realm) in ended {

@@ -43,6 +43,7 @@ mod document;
 mod element;
 pub(crate) mod encoding;
 pub(crate) mod events;
+pub(crate) mod eventsource;
 pub(crate) mod fetch;
 pub(crate) mod fontload;
 pub(crate) mod forms;
@@ -261,6 +262,7 @@ pub enum Object {
     MessagePort(Box<channel::PortData>),
     BroadcastChannel(Box<broadcast::ChannelData>),
     WebSocket(Box<websocket::WsData>),
+    EventSource(Box<eventsource::EventSourceData>),
     IntersectionObserver(Box<intersection::ObserverData>),
     IntersectionObserverEntry(Box<intersection::EntryData>),
     ResizeObserver(Box<resize::ObserverData>),
@@ -1232,6 +1234,7 @@ impl Engine {
             Object::MessagePort(_) => InterfaceId::MessagePort,
             Object::BroadcastChannel(_) => InterfaceId::BroadcastChannel,
             Object::WebSocket(_) => InterfaceId::WebSocket,
+            Object::EventSource(_) => InterfaceId::EventSource,
             Object::IntersectionObserver(_) => InterfaceId::IntersectionObserver,
             Object::IntersectionObserverEntry(_) => InterfaceId::IntersectionObserverEntry,
             Object::ResizeObserver(_) => InterfaceId::ResizeObserver,

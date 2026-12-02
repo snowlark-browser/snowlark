@@ -97,6 +97,8 @@ pub enum JobOwner {
     Xhr(Handle),
     /// A beacon: nothing waits for the response.
     Beacon,
+    /// An `EventSource`'s connection: its body is interpreted as it arrives.
+    EventSource(Handle),
 }
 
 /// A fetch started by script (`fetch()`, `XMLHttpRequest`), polled by the event loop.
@@ -1182,23 +1184,39 @@ impl Engine {
             match event {
                 FetchEvent::Violation(_) => {}
                 FetchEvent::Head(h) => {
-                    let (id, xhr, fetch) = {
+                    let (id, xhr, fetch, source) = {
                         let mut jobs = self.api_jobs.borrow_mut();
                         jobs[i].head = Some(h.clone());
-                        let (xhr, fetch) = match jobs[i].owner {
-                            JobOwner::Xhr(x) => (Some(x), false),
-                            JobOwner::Fetch { .. } => (None, true),
-                            JobOwner::Beacon => (None, false),
+                        let (xhr, fetch, source) = match jobs[i].owner {
+                            JobOwner::Xhr(x) => (Some(x), false, None),
+                            JobOwner::Fetch { .. } => (None, true, None),
+                            JobOwner::Beacon => (None, false, None),
+                            JobOwner::EventSource(s) => (None, false, Some(s)),
                         };
-                        (jobs[i].id, xhr, fetch)
+                        (jobs[i].id, xhr, fetch, source)
                     };
-                    if let Some(x) = xhr {
+                    if let Some(s) = source {
+                        if !self.event_source_head(s, id, &h) {
+                            self.api_jobs.borrow_mut().retain(|j| j.id != id);
+                        }
+                    } else if let Some(x) = xhr {
                         self.xhr_head(cx, x, id, h);
                     } else if fetch {
                         self.fetch_response_head(cx, i, &h);
                     }
                 }
                 FetchEvent::Body(b) => {
+                    let source = {
+                        let jobs = self.api_jobs.borrow();
+                        match jobs[i].owner {
+                            JobOwner::EventSource(s) => Some((s, jobs[i].id)),
+                            _ => None,
+                        }
+                    };
+                    if let Some((s, id)) = source {
+                        self.event_source_body(s, id, &b);
+                        continue;
+                    }
                     let (id, xhr, stream) = {
                         let mut jobs = self.api_jobs.borrow_mut();
                         let stream = self.streaming_job(&jobs[i]);
@@ -1224,10 +1242,18 @@ impl Engine {
                 }
                 FetchEvent::Done => {
                     let job = self.api_jobs.borrow_mut().remove(i);
+                    if let JobOwner::EventSource(s) = job.owner {
+                        self.event_source_end(s, job.id, None);
+                        continue;
+                    }
                     self.api_fetch_done(cx, job, Ok(()));
                 }
                 FetchEvent::Error(e) => {
                     let job = self.api_jobs.borrow_mut().remove(i);
+                    if let JobOwner::EventSource(s) = job.owner {
+                        self.event_source_end(s, job.id, Some(&e));
+                        continue;
+                    }
                     self.api_fetch_done(cx, job, Err(e.to_string()));
                 }
             }
@@ -1258,7 +1284,7 @@ impl Engine {
             return;
         }
         match job.owner {
-            JobOwner::Beacon => {}
+            JobOwner::Beacon | JobOwner::EventSource(_) => {}
             JobOwner::Xhr(x) => self.xhr_done(cx, x, job.id, job.head, job.body, r),
             JobOwner::Fetch {
                 promise,

@@ -635,7 +635,11 @@ impl Engine {
         let l = self.loader.borrow();
         !l.jobs.is_empty()
             || l.docs.values().any(DocLoad::busy)
-            || !self.api_jobs.borrow().is_empty()
+            || self
+                .api_jobs
+                .borrow()
+                .iter()
+                .any(|j| !self.event_source_waits(&j.owner))
             || !self.workers.borrow().is_empty()
     }
 
@@ -697,6 +701,7 @@ impl Engine {
             return;
         };
         self.cancel_document_fetches(id);
+        self.abort_event_sources(window);
         if let Some(doc) = self.document_of_window(window) {
             let active = self.parser_of(doc, |p| {
                 p.map(|p| {

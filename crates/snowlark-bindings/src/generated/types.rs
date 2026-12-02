@@ -20239,6 +20239,65 @@ impl ToJs for EventListenerOptions {
     }
 }
 
+/// `dictionary EventSourceInit` (html.idl).
+#[derive(Clone)]
+pub struct EventSourceInit {
+    /// `boolean withCredentials = false`
+    pub with_credentials: bool,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for EventSourceInit {
+    fn default() -> Self {
+        EventSourceInit {
+            with_credentials: false,
+        }
+    }
+}
+
+impl EventSourceInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "EventSourceInit")?;
+        let m_with_credentials = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("withCredentials");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        Some(EventSourceInit {
+            with_credentials: m_with_credentials,
+        })
+    }
+}
+
+impl ToJs for EventSourceInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.with_credentials.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("withCredentials");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
 /// `dictionary ExtendableEventInit : EventInit` (service-workers.idl).
 #[derive(Clone)]
 pub struct ExtendableEventInit {

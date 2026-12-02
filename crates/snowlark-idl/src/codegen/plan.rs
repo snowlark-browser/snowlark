@@ -311,6 +311,8 @@ pub const SCOPE: &[&str] = &[
     "MessageChannel",
     "MessagePort",
     "BroadcastChannel",
+    // HTML §9.2 server-sent events.
+    "EventSource",
     // WebSockets.
     "WebSocket",
     "CloseEvent",

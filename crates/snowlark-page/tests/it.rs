@@ -47,6 +47,7 @@ mod editing;
 mod element_reflection;
 mod elements_from_point;
 mod eme;
+mod eventsource;
 mod exec_command;
 mod fetch_body;
 mod fetch_streaming;
