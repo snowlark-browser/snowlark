@@ -1327,6 +1327,7 @@ fn start_process(
     let events = context.events.clone();
     let local = LocalServices {
         broadcast: context.broadcast.backend().clone(),
+        locks: context.broadcast.locks().clone(),
         storage: context.web_storage.clone(),
         site_lock: snowlark_tab::services::site_lock::Mode::from_env(),
         code_cache: remote.code_cache,

@@ -324,6 +324,11 @@ pub enum EventExt {
         reason: String,
     },
     /// An `IDBVersionChangeEvent`'s versions (IndexedDB §4.2).
+    /// A `CookieChangeEvent`'s `changed` and `deleted` (Cookie Store API).
+    CookieChange {
+        changed: Vec<snowlark_bindings::generated::CookieListItem>,
+        deleted: Vec<snowlark_bindings::generated::CookieListItem>,
+    },
     VersionChange {
         old: u64,
         new: Option<u64>,
@@ -432,6 +437,8 @@ pub struct AbortSignalData {
     pub fetches: Vec<u32>,
     /// Abort algorithms: scheduler task handles (`scheduler.postTask`, `yield`).
     pub scheduled: Vec<u64>,
+    /// Abort algorithms: Web Locks requests not granted yet ("signal to abort the request").
+    pub locks: Vec<u64>,
     /// A TaskSignal's slots (Prioritized Task Scheduling).
     pub task: Option<Box<super::scheduler::TaskSignalData>>,
 }
@@ -1813,17 +1820,19 @@ impl Engine {
 
     /// "run the abort steps": the abort algorithms, then an `abort` event.
     fn run_abort_steps(&self, cx: &mut Cx, signal: Handle) {
-        let (removals, fetches, scheduled, reason) = match &mut *self.obj_mut(signal) {
+        let (removals, fetches, scheduled, locks, reason) = match &mut *self.obj_mut(signal) {
             Object::AbortSignal(sig) => (
                 std::mem::take(&mut sig.remove_listeners),
                 std::mem::take(&mut sig.fetches),
                 std::mem::take(&mut sig.scheduled),
+                std::mem::take(&mut sig.locks),
                 sig.reason.clone(),
             ),
-            _ => (Vec::new(), Vec::new(), Vec::new(), None),
+            _ => (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None),
         };
         let reason = reason.and_then(|r| r.get(cx.scope()));
         self.abort_scheduler_tasks(cx, scheduled, reason.clone());
+        self.abort_lock_requests(cx, locks, reason.clone());
         for id in fetches {
             self.abort_api_fetch(cx, id, reason.clone());
         }

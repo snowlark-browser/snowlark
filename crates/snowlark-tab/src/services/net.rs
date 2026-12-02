@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use snowlark_ipc::{wire, Bulk, Error, Replier, INLINE_MAX};
 use snowlark_net::blob::BlobData;
-use snowlark_net::cookies::CookieContext;
+use snowlark_net::cookies::{CookieChange, CookieContext, CookieSink, ScriptCookie};
 use snowlark_net::ua::UserAgent;
 use snowlark_net::websocket::{WebSocketConnection, WsCommand, WsEvent, WsEventSender, WsParams};
 use snowlark_net::wire::{with_origins, OriginTable};
@@ -72,6 +72,21 @@ pub enum Up {
     SetDocumentCookie {
         value: String,
         context: CookieContext,
+    },
+    /// The Cookie Store API's query; the answer is the `(name, value)` list.
+    ScriptCookies(CookieContext),
+    SetScriptCookie {
+        cookie: ScriptCookie,
+        context: CookieContext,
+    },
+    /// A watch of a script's cookies under the renderer's `id`: their changes come as
+    /// [`Down::Cookies`] with this id.
+    WatchCookies {
+        id: u64,
+        context: CookieContext,
+    },
+    UnwatchCookies {
+        id: u64,
     },
     /// An `(Origin, BlobData)`, packed with origins; the answer is the `blob:` URL.
     RegisterBlob(Bulk),
@@ -128,6 +143,11 @@ pub enum Down {
         id: u64,
         event: Bulk,
     },
+    /// The changes ([`CookieChange`]s, encoded, as bulk) a cookie watch saw.
+    Cookies {
+        id: u64,
+        changes: Bulk,
+    },
 }
 
 /// `value`, encoded with `origins`, as bulk for the browser.
@@ -172,6 +192,7 @@ struct Socket {
 struct Waiting {
     fetches: HashMap<u64, Fetch>,
     sockets: HashMap<u64, Socket>,
+    cookie_watches: HashMap<u64, CookieSink>,
 }
 
 /// The renderer's [`NetBackend`].
@@ -270,6 +291,23 @@ impl RemoteNet {
         match message {
             Down::Event { id, event } => self.fetch_event(id, event),
             Down::Socket { id, event } => self.socket_event(id, event),
+            Down::Cookies { id, changes } => self.cookie_changes(id, changes),
+        }
+    }
+
+    fn cookie_changes(&self, id: u64, changes: Bulk) {
+        let changes = self
+            .port
+            .open_bulk(changes)
+            .and_then(|bytes| wire::decode::<Vec<CookieChange>>(&bytes));
+        let Ok(changes) = changes else {
+            return;
+        };
+        let sink = lock(&self.waiting).cookie_watches.get(&id).cloned();
+        if let Some(sink) = sink {
+            if !sink(changes) {
+                self.unwatch_cookies(id);
+            }
         }
     }
 
@@ -452,6 +490,35 @@ impl NetBackend for RemoteNet {
         });
     }
 
+    fn script_cookies(&self, context: &CookieContext) -> Vec<(String, String)> {
+        self.ask(Up::ScriptCookies(context.clone()))
+            .unwrap_or_default()
+    }
+
+    fn set_script_cookie(&self, cookie: &ScriptCookie, context: &CookieContext) {
+        self.send(Up::SetScriptCookie {
+            cookie: cookie.clone(),
+            context: context.clone(),
+        });
+    }
+
+    fn watch_cookies(&self, context: &CookieContext, sink: CookieSink) -> u64 {
+        self.open(|id| {
+            lock(&self.waiting).cookie_watches.insert(id, sink);
+            self.send(Up::WatchCookies {
+                id,
+                context: context.clone(),
+            });
+            id
+        })
+    }
+
+    fn unwatch_cookies(&self, id: u64) {
+        if lock(&self.waiting).cookie_watches.remove(&id).is_some() {
+            self.send(Up::UnwatchCookies { id });
+        }
+    }
+
     fn register_blob(&self, origin: &Origin, data: BlobData) -> String {
         let pair = (OriginRef(origin), data);
         pack_with(&self.port, &self.origins, &pair)
@@ -520,13 +587,17 @@ struct Open {
     /// Streams handed over to the renderer and not adopted yet ([`NetHost::hand_over`]).
     handed: HashMap<u64, ResponseStream>,
     sockets: HashMap<u64, WebSocketConnection>,
+    /// The renderer's cookie watches: their ids in the backend.
+    cookie_watches: HashMap<u64, u64>,
 }
 
 /// What the pump looks at.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Ready {
     Fetch(u64),
     Socket(u64),
+    /// Changes a cookie watch saw, to send as they are.
+    Cookies(u64, Vec<CookieChange>),
 }
 
 /// The browser's end of one renderer's network calls.
@@ -627,7 +698,7 @@ impl NetHost {
     fn notify(&self, what: Ready) -> Arc<dyn Fn() + Send + Sync> {
         let ready = Mutex::new(lock(&self.ready).clone());
         Arc::new(move || {
-            let _ = lock(&ready).send(what);
+            let _ = lock(&ready).send(what.clone());
         })
     }
 
@@ -740,6 +811,30 @@ impl NetHost {
                 self.check(cookie_violation(port.policy(), &context))?;
                 self.backend.set_document_cookie(&value, &context)
             }
+            Up::ScriptCookies(context) => {
+                self.check(cookie_violation(port.policy(), &context))?;
+                answer(port, replier, &self.backend.script_cookies(&context))?
+            }
+            Up::SetScriptCookie { cookie, context } => {
+                self.check(cookie_violation(port.policy(), &context))?;
+                self.backend.set_script_cookie(&cookie, &context)
+            }
+            Up::WatchCookies { id, context } => {
+                self.take_id(id)?;
+                self.check(cookie_violation(port.policy(), &context))?;
+                // (the jar calls the sink on the thread that changed it: the pump sends)
+                let ready = Mutex::new(lock(&self.ready).clone());
+                let sink: CookieSink =
+                    Arc::new(move |changes| lock(&ready).send(Ready::Cookies(id, changes)).is_ok());
+                let watch = self.backend.watch_cookies(&context, sink);
+                lock(&self.open).cookie_watches.insert(id, watch);
+            }
+            Up::UnwatchCookies { id } => {
+                let watch = lock(&self.open).cookie_watches.remove(&id);
+                if let Some(watch) = watch {
+                    self.backend.unwatch_cookies(watch);
+                }
+            }
             Up::RegisterBlob(b) => {
                 let (OriginOwned(origin), data): (OriginOwned, BlobData) =
                     unpack_with(port, &self.origins, b)?;
@@ -804,10 +899,17 @@ impl NetHost {
     /// network until their response, at most 30 s ([`NetBackend::start`]: Chromium's
     /// `KeepAliveURLLoader::OnURLLoaderDisconnected`), with nobody to send their events to.
     pub(super) fn gone(&self) {
-        let mut open = lock(&self.open);
-        open.fetches.clear();
-        open.handed.clear();
-        open.sockets.clear();
+        let watches: Vec<u64> = {
+            let mut open = lock(&self.open);
+            open.fetches.clear();
+            open.handed.clear();
+            open.sockets.clear();
+            open.cookie_watches.drain().map(|(_, w)| w).collect()
+        };
+        // (not under the lock: the jar's watch list is locked while it calls the sinks)
+        for watch in watches {
+            self.backend.unwatch_cookies(watch);
+        }
     }
 
     /// How many of the renderer's fetches and connections are open.
@@ -843,6 +945,14 @@ fn pump(port: &BrowserPort, open: &Mutex<Open>, woken: &mpsc::Receiver<Ready>) {
         let going = match what {
             Ready::Fetch(id) => pump_fetch(port, open, id),
             Ready::Socket(id) => pump_socket(port, open, id),
+            Ready::Cookies(id, changes) => {
+                match wire::to_bytes(&changes).and_then(|b| port.bulk(&b)) {
+                    Ok(changes) => {
+                        send_waiting(port, &super::Down::Net(Down::Cookies { id, changes }))
+                    }
+                    Err(_) => true,
+                }
+            }
         };
         if !going {
             return;

@@ -309,6 +309,8 @@ fn refs(o: &Object, r: &mut Refs) {
         }
         Object::FileReader(f) => r.opt(f.error),
         Object::EventSource(s) => r.handle(s.global),
+        Object::CookieStore(s) => r.handle(s.global),
+        Object::LockManager { global } => r.handle(*global),
         Object::Xhr(x) => {
             r.opt(x.window);
             r.handle(x.upload);
@@ -2191,6 +2193,8 @@ impl Engine {
         if windows.is_empty() {
             return;
         }
+        self.unwatch_cookie_stores_of(windows);
+        self.locks_unloaded(windows);
         let mut ended = Vec::new();
         let mut sources = Vec::new();
         {

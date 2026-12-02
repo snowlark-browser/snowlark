@@ -43,6 +43,13 @@ pub trait ServiceWorkerGlobalScopeImpl {
     fn service_worker(&self, this: Handle) -> Handle {
         rt::stub("ServiceWorkerGlobalScope.service_worker")
     }
+    /// [SameObject] readonly attribute CookieStore cookieStore;
+    #[cfg(not(feature = "stubs"))]
+    fn cookie_store(&self, this: Handle) -> Handle;
+    #[cfg(feature = "stubs")]
+    fn cookie_store(&self, this: Handle) -> Handle {
+        rt::stub("ServiceWorkerGlobalScope.cookie_store")
+    }
     /// [NewObject] Promise<undefined> skipWaiting();
     #[cfg(not(feature = "stubs"))]
     fn skip_waiting(&self, cx: &mut Cx, this: Handle) -> Result<JsPromise>;
@@ -707,6 +714,39 @@ pub(crate) fn attr_oncontentdelete_set<D: Dom, const LO: u16, const HI: u16>(
         <D as rt::EventHandlers>::set_event_handler(dom, &mut cx, this, "contentdelete", value)
     };
     rt::check(scope, r);
+}
+
+/// Getter of `[SameObject] readonly attribute CookieStore cookieStore;`.
+pub(crate) fn attr_cookie_store_get<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "get ServiceWorkerGlobalScope.cookieStore");
+    let Some(this) = rt::unwrap(&args.this(), LO, HI) else {
+        return rt::throw_illegal_invocation(scope);
+    };
+    if let Some(v) = rt::same_object_get(scope, args.this(), {
+        static K: rt::Name = rt::Name::new("ServiceWorkerGlobalScope.cookieStore");
+        &K
+    }) {
+        rv.set(v);
+        return;
+    }
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+    let v = <D as ServiceWorkerGlobalScopeImpl>::cookie_store(dom, this);
+    let Some(js) = v.to_js(scope) else { return };
+    rt::same_object_set(
+        scope,
+        args.this(),
+        {
+            static K: rt::Name = rt::Name::new("ServiceWorkerGlobalScope.cookieStore");
+            &K
+        },
+        js,
+    );
+    rv.set(js);
 }
 
 /// Getter of `attribute EventHandler oncookiechange;`.
@@ -1416,6 +1456,18 @@ pub(crate) fn template<'s, D: Dom>(
             Some(sig),
         ));
         rt::accessor(scope, inst, "oncontentdelete", g, s, false);
+    }
+    {
+        let g = rt::getter(
+            scope,
+            rt::builder(super::service_worker_global_scope::attr_cookie_store_get::<D, LO, HI>),
+            "cookieStore",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, inst, "cookieStore", g, s, false);
     }
     {
         let g = rt::getter(

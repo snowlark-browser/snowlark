@@ -26,6 +26,7 @@ pub mod cdm;
 pub mod code_cache;
 pub mod embedder;
 pub mod idb;
+pub mod locks;
 pub mod net;
 pub mod site_lock;
 pub mod storage;
@@ -52,6 +53,7 @@ pub const CALL_WAIT: Duration = Duration::from_secs(30);
 #[allow(clippy::large_enum_variant)]
 pub enum Up {
     Broadcast(broadcast::Up),
+    Locks(locks::Up),
     Storage(storage::Up),
     CodeCache(code_cache::Up),
     Embedder(embedder::Up),
@@ -72,6 +74,7 @@ pub enum Up {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Down {
     Broadcast(broadcast::Down),
+    Locks(locks::Down),
     Storage(storage::Down),
     CodeCache(code_cache::Down),
     Net(net::Down),
@@ -100,6 +103,7 @@ pub type BrowserPort = BrowserEnd<Down, Up>;
 /// The renderer's services, each a client of the browser's.
 pub struct RemoteServices {
     pub broadcast: Arc<broadcast::RemoteBroadcast>,
+    pub locks: Arc<locks::RemoteLocks>,
     pub storage: Arc<storage::RemoteStorage>,
     pub code_cache: Arc<code_cache::RemoteCodeCache>,
     pub clipboard: Arc<embedder::RemoteClipboard>,
@@ -120,6 +124,7 @@ impl RemoteServices {
     pub fn new(port: &RendererPort) -> RemoteServices {
         RemoteServices {
             broadcast: Arc::new(broadcast::RemoteBroadcast::new(port.clone())),
+            locks: Arc::new(locks::RemoteLocks::new(port.clone())),
             storage: Arc::new(storage::RemoteStorage::new(port.clone())),
             code_cache: Arc::new(code_cache::RemoteCodeCache::new(port.clone())),
             clipboard: Arc::new(embedder::RemoteClipboard(port.clone())),
@@ -141,6 +146,7 @@ impl RemoteServices {
     pub fn dispatch(&self, message: Down) {
         match message {
             Down::Broadcast(m) => self.broadcast.dispatch(m),
+            Down::Locks(m) => self.locks.dispatch(m),
             Down::Storage(m) => self.storage.dispatch(m),
             Down::CodeCache(m) => self.code_cache.dispatch(m),
             Down::Net(m) => self.net.dispatch(m),
@@ -185,6 +191,8 @@ impl RemoteServices {
 #[derive(Clone)]
 pub struct LocalServices {
     pub broadcast: Arc<dyn snowlark_page::BroadcastBackend>,
+    /// The lock managers of the renderer's storage keys (Web Locks).
+    pub locks: Arc<dyn snowlark_page::LockBackend>,
     pub storage: Arc<dyn snowlark_page::web_storage::WebStorage>,
     pub code_cache: Arc<dyn snowlark_js::code_cache::CodeCacheStore>,
     pub clipboard: Arc<dyn crate::driver::Clipboard>,
@@ -223,6 +231,7 @@ pub struct LocalServices {
 pub struct ServiceHost {
     port: BrowserPort,
     broadcast: Arc<broadcast::BroadcastHost>,
+    locks: Arc<locks::LockHost>,
     storage: Arc<storage::StorageHost>,
     code_cache: code_cache::CodeCacheHost,
     embedder: embedder::EmbedderHost,
@@ -259,6 +268,7 @@ impl ServiceHost {
                 local.broadcast.clone(),
                 local.site_lock,
             ),
+            locks: locks::LockHost::new(port.clone(), local.locks.clone(), local.site_lock),
             storage: storage::StorageHost::new(
                 port.clone(),
                 local.storage.clone(),
@@ -365,6 +375,7 @@ impl ServiceHost {
             };
             let served = match message {
                 Up::Broadcast(m) => self.broadcast.serve(m, replier),
+                Up::Locks(m) => self.locks.serve(m, replier),
                 Up::Storage(m) => self.storage.serve(m, replier),
                 Up::CodeCache(m) => self.code_cache.serve(m, replier),
                 Up::Embedder(m) => self.embedder.serve(m, replier),

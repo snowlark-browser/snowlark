@@ -1186,6 +1186,10 @@ impl ServiceWorkerImpl for Engine {
 }
 
 impl ServiceWorkerGlobalScopeImpl for Engine {
+    fn cookie_store(&self, this: Handle) -> Handle {
+        self.cookie_store_of(this)
+    }
+
     fn clients(&self, this: Handle) -> Handle {
         self.window_singleton(this, "clients", || Object::Clients { global: this })
     }

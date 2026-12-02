@@ -230,8 +230,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   `decapsulateBits`. The hybrid KEMs MLKEM768-P256 and MLKEM1024-P384 are not there yet (refused with a
   NotSupportedError). AES-OCB takes initialization vectors of 6 to 15 bytes; Argon2 takes at most 1 GiB of memory.
   (ref 762)
-- **Small platform APIs.** `cookieStore` and `navigator.locks` do not exist, so pages that feature-detect them
-  take their fallback. (ref 1086)
+- **Web Locks.** A worker's locks are not released when the page that started it goes, and a lock name with
+  an unpaired surrogate comes back changed. (ref 1091)
 - **Geolocation, Media Session, ReportingObserver.** The APIs exist but nothing is behind them in the browser:
   every location request is denied, no media key or control calls a Media Session handler, and only Content
   Security Policy violations are reported to a `ReportingObserver`. (ref 1087)

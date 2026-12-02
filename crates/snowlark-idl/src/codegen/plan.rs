@@ -313,6 +313,12 @@ pub const SCOPE: &[&str] = &[
     "BroadcastChannel",
     // HTML §9.2 server-sent events.
     "EventSource",
+    // Cookie Store API: `window.cookieStore` and its change events.
+    "CookieStore",
+    "CookieChangeEvent",
+    // Web Locks: `navigator.locks`.
+    "LockManager",
+    "Lock",
     // WebSockets.
     "WebSocket",
     "CloseEvent",

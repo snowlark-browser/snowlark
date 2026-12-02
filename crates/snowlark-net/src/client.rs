@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::blob::{BlobData, BlobStore};
 use crate::config::NetConfig;
-use crate::cookies::{CookieContext, CookieStore};
+use crate::cookies::{CookieContext, CookieSink, CookieStore, ScriptCookie};
 use crate::cors::PreflightCache;
 use crate::csp::Violation;
 use crate::fetch::{NetState, Sink};
@@ -472,6 +472,26 @@ impl NetClient {
         self.backend.set_document_cookie(value, context);
     }
 
+    /// See [`NetBackend::script_cookies`].
+    pub fn script_cookies(&self, context: &CookieContext) -> Vec<(String, String)> {
+        self.backend.script_cookies(context)
+    }
+
+    /// See [`NetBackend::set_script_cookie`].
+    pub fn set_script_cookie(&self, cookie: &ScriptCookie, context: &CookieContext) {
+        self.backend.set_script_cookie(cookie, context);
+    }
+
+    /// See [`NetBackend::watch_cookies`].
+    pub fn watch_cookies(&self, context: &CookieContext, sink: CookieSink) -> u64 {
+        self.backend.watch_cookies(context, sink)
+    }
+
+    /// See [`NetBackend::unwatch_cookies`].
+    pub fn unwatch_cookies(&self, id: u64) {
+        self.backend.unwatch_cookies(id);
+    }
+
     /// Registers `data` under a new `blob:` URL of `origin`, which it returns.
     pub fn register_blob(&self, origin: &url::Origin, data: BlobData) -> String {
         self.backend.register_blob(origin, data)
@@ -622,6 +642,20 @@ pub trait NetBackend: Send + Sync {
     fn document_cookie(&self, context: &CookieContext) -> String;
 
     fn set_document_cookie(&self, value: &str, context: &CookieContext);
+
+    /// The Cookie Store API's "query cookies": the cookies a script of `context` may read, as
+    /// name and value, in the order of the cookie-string.
+    fn script_cookies(&self, context: &CookieContext) -> Vec<(String, String)>;
+
+    /// The Cookie Store API's set() and delete() ([`CookieStore::set_script_cookie`]); one that
+    /// fails its checks changes nothing.
+    fn set_script_cookie(&self, cookie: &ScriptCookie, context: &CookieContext);
+
+    /// Watches the cookies a script of `context` may read ([`CookieStore::watch`]): `sink` gets
+    /// their changes, on any thread. Returns the watch's id.
+    fn watch_cookies(&self, context: &CookieContext, sink: CookieSink) -> u64;
+
+    fn unwatch_cookies(&self, id: u64);
 
     fn register_blob(&self, origin: &url::Origin, data: BlobData) -> String;
 
@@ -831,6 +865,35 @@ impl NetBackend for LocalNet {
 
     fn set_document_cookie(&self, value: &str, context: &CookieContext) {
         self.state.cookies.set_cookie(value, context);
+    }
+
+    fn script_cookies(&self, context: &CookieContext) -> Vec<(String, String)> {
+        let context = CookieContext {
+            http_api: false,
+            ..context.clone()
+        };
+        self.state
+            .cookies
+            .cookies_for(&context)
+            .into_iter()
+            .map(|c| (c.name, c.value))
+            .collect()
+    }
+
+    fn set_script_cookie(&self, cookie: &ScriptCookie, context: &CookieContext) {
+        let _ = self.state.cookies.set_script_cookie(cookie, context);
+    }
+
+    fn watch_cookies(&self, context: &CookieContext, sink: CookieSink) -> u64 {
+        let context = CookieContext {
+            http_api: false,
+            ..context.clone()
+        };
+        self.state.cookies.watch(context, sink)
+    }
+
+    fn unwatch_cookies(&self, id: u64) {
+        self.state.cookies.unwatch(id);
     }
 
     fn register_blob(&self, origin: &url::Origin, data: BlobData) -> String {

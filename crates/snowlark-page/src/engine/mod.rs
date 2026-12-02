@@ -31,6 +31,7 @@ pub(crate) mod channel;
 mod chardata;
 mod close_watcher;
 mod collections;
+pub(crate) mod cookie_store;
 mod credentials;
 pub(crate) mod crypto;
 pub(crate) mod cssom;
@@ -64,6 +65,7 @@ pub(crate) mod img;
 mod inner_text;
 pub(crate) mod internals;
 pub(crate) mod intersection;
+pub mod locks;
 pub(crate) mod matrix;
 mod media;
 pub(crate) mod media_capabilities;
@@ -263,6 +265,12 @@ pub enum Object {
     BroadcastChannel(Box<broadcast::ChannelData>),
     WebSocket(Box<websocket::WsData>),
     EventSource(Box<eventsource::EventSourceData>),
+    CookieStore(Box<cookie_store::StoreData>),
+    /// `navigator.locks` of the global.
+    LockManager {
+        global: Handle,
+    },
+    Lock(Box<locks::LockData>),
     IntersectionObserver(Box<intersection::ObserverData>),
     IntersectionObserverEntry(Box<intersection::EntryData>),
     ResizeObserver(Box<resize::ObserverData>),
@@ -727,6 +735,14 @@ pub struct Engine {
     )>,
     /// The open BroadcastChannels by their hub id.
     pub(crate) broadcasts: RefCell<Vec<(u64, Handle)>>,
+    /// The inbox of the Window CookieStores' watches of the cookie jar ([`cookie_store`]).
+    pub(crate) cookie_inbox: RefCell<Option<std::sync::Arc<cookie_store::CookieInbox>>>,
+    /// The last key given to a CookieStore's watch.
+    pub(crate) cookie_watch_key: RefCell<u64>,
+    /// The CookieStores that watch the jar, by their keys.
+    pub(crate) cookie_stores: RefCell<Vec<(u64, Handle)>>,
+    /// This event loop's Web Locks requests and its inbox for their news ([`locks`]).
+    pub(crate) locks: RefCell<locks::LockState>,
     /// While a message is serialized with a transfer list: each transferred port and the port it
     /// becomes ([`channel`]).
     pub(crate) transferring: RefCell<Vec<(Handle, Handle)>>,
@@ -884,6 +900,10 @@ impl Engine {
             websockets: RefCell::new(Vec::new()),
             broadcast: RefCell::new((None, None)),
             broadcasts: RefCell::new(Vec::new()),
+            cookie_inbox: RefCell::new(None),
+            cookie_watch_key: RefCell::new(0),
+            cookie_stores: RefCell::new(Vec::new()),
+            locks: RefCell::new(locks::LockState::default()),
             transferring: RefCell::new(Vec::new()),
             remote_ports: RefCell::new(Vec::new()),
             ports_in: RefCell::new(None),
@@ -1235,6 +1255,9 @@ impl Engine {
             Object::BroadcastChannel(_) => InterfaceId::BroadcastChannel,
             Object::WebSocket(_) => InterfaceId::WebSocket,
             Object::EventSource(_) => InterfaceId::EventSource,
+            Object::CookieStore(_) => InterfaceId::CookieStore,
+            Object::LockManager { .. } => InterfaceId::LockManager,
+            Object::Lock(_) => InterfaceId::Lock,
             Object::IntersectionObserver(_) => InterfaceId::IntersectionObserver,
             Object::IntersectionObserverEntry(_) => InterfaceId::IntersectionObserverEntry,
             Object::ResizeObserver(_) => InterfaceId::ResizeObserver,

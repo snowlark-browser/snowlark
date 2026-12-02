@@ -88,7 +88,6 @@ Navigator.gpu: interface GPU is not generated
 Navigator.hid: interface HID is not generated
 Navigator.ink: interface Ink is not generated
 Navigator.keyboard: interface Keyboard is not generated
-Navigator.locks: interface LockManager is not generated
 Navigator.login: interface NavigatorLogin is not generated
 Navigator.managed: interface NavigatorManagedData is not generated
 Navigator.ml: interface ML is not generated
@@ -109,7 +108,6 @@ PerformanceNavigationTiming.notRestoredReasons: interface NotRestoredReasons is 
 SVGPathElement.getPointAtLength: not shipped (a later level's proposal)
 SVGPathElement.getTotalLength: not shipped (a later level's proposal)
 SVGPathElement.pathLength: not shipped (a later level's proposal)
-ServiceWorkerGlobalScope.cookieStore: interface CookieStore is not generated
 ServiceWorkerRegistration.backgroundFetch: interface BackgroundFetchManager is not generated
 ServiceWorkerRegistration.cookies: interface CookieStoreManager is not generated
 ServiceWorkerRegistration.index: interface ContentIndex is not generated
@@ -123,7 +121,6 @@ WebGL2RenderingContext.drawingBufferStorage: sized drawing buffer formats are no
 WebGL2RenderingContext.makeXRCompatible: WebXR is not implemented
 WebGLRenderingContext.drawingBufferStorage: sized drawing buffer formats are not implemented
 WebGLRenderingContext.makeXRCompatible: WebXR is not implemented
-Window.cookieStore: interface CookieStore is not generated
 Window.crashReport: interface CrashReportContext is not generated
 Window.documentPictureInPicture: interface DocumentPictureInPicture is not generated
 Window.fence: interface Fence is not generated
@@ -143,7 +140,6 @@ Window.viewport: interface Viewport is not generated
 WorkerNavigator.crossOriginStorage: interface CrossOriginStorageManager is not generated
 WorkerNavigator.gpu: interface GPU is not generated
 WorkerNavigator.hid: interface HID is not generated
-WorkerNavigator.locks: interface LockManager is not generated
 WorkerNavigator.ml: interface ML is not generated
 WorkerNavigator.serial: interface Serial is not generated
 WorkerNavigator.storageBuckets: interface StorageBucketManager is not generated

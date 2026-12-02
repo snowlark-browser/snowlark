@@ -1680,6 +1680,48 @@ impl ToJs for ConnectionType {
     }
 }
 
+/// `enum CookieSameSite` (cookiestore.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CookieSameSite {
+    /// `"strict"`
+    Strict,
+    /// `"lax"`
+    Lax,
+    /// `"none"`
+    None,
+}
+
+impl CookieSameSite {
+    pub const VALUES: &'static [&'static str] = &["strict", "lax", "none"];
+    const ALL: &'static [CookieSameSite] = &[
+        CookieSameSite::Strict,
+        CookieSameSite::Lax,
+        CookieSameSite::None,
+    ];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "CookieSameSite").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for CookieSameSite {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
 /// `enum CredentialMediationRequirement` (credential-management.idl).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CredentialMediationRequirement {
@@ -3202,6 +3244,42 @@ impl LineAlignSetting {
 }
 
 impl ToJs for LineAlignSetting {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.as_str().to_js(scope)
+    }
+}
+
+/// `enum LockMode` (web-locks.idl).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LockMode {
+    /// `"shared"`
+    Shared,
+    /// `"exclusive"`
+    Exclusive,
+}
+
+impl LockMode {
+    pub const VALUES: &'static [&'static str] = &["shared", "exclusive"];
+    const ALL: &'static [LockMode] = &[LockMode::Shared, LockMode::Exclusive];
+    /// The IDL value.
+    pub fn as_str(self) -> &'static str {
+        Self::VALUES[self as usize]
+    }
+
+    /// The variant of an IDL value.
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::VALUES
+            .iter()
+            .position(|v| *v == value)
+            .map(|i| Self::ALL[i])
+    }
+
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        rt::to_enum(scope, v, Self::VALUES, "LockMode").map(|i| Self::ALL[i])
+    }
+}
+
+impl ToJs for LockMode {
     fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
         self.as_str().to_js(scope)
     }
@@ -14906,6 +14984,750 @@ impl ToJs for ConvolverOptions {
                 scope,
                 rt::cached_name(scope, {
                     static K: rt::Name = rt::Name::new("disableNormalization");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary CookieChangeEventInit : EventInit` (cookiestore.idl).
+#[derive(Clone)]
+pub struct CookieChangeEventInit {
+    /// `boolean bubbles = false`
+    pub bubbles: bool,
+    /// `boolean cancelable = false`
+    pub cancelable: bool,
+    /// `boolean composed = false`
+    pub composed: bool,
+    /// `sequence<CookieListItem> changed`
+    pub changed: Option<Vec<CookieListItem>>,
+    /// `sequence<CookieListItem> deleted`
+    pub deleted: Option<Vec<CookieListItem>>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for CookieChangeEventInit {
+    fn default() -> Self {
+        CookieChangeEventInit {
+            bubbles: false,
+            cancelable: false,
+            composed: false,
+            changed: None,
+            deleted: None,
+        }
+    }
+}
+
+impl CookieChangeEventInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "CookieChangeEventInit")?;
+        let m_bubbles = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("bubbles");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_cancelable = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("cancelable");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_composed = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("composed");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_changed = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("changed");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(CookieListItem::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?)
+                }
+            }
+            None => None,
+        };
+        let m_deleted = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("deleted");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(CookieListItem::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?)
+                }
+            }
+            None => None,
+        };
+        Some(CookieChangeEventInit {
+            bubbles: m_bubbles,
+            cancelable: m_cancelable,
+            composed: m_composed,
+            changed: m_changed,
+            deleted: m_deleted,
+        })
+    }
+}
+
+impl ToJs for CookieChangeEventInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.bubbles.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("bubbles");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.cancelable.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("cancelable");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.composed.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("composed");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.changed {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("changed");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.deleted {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("deleted");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary CookieInit` (cookiestore.idl).
+#[derive(Clone)]
+pub struct CookieInit {
+    /// `USVString? domain = null`
+    pub domain: Option<String>,
+    /// `double? expires = null`
+    pub expires: Option<f64>,
+    /// `long long? maxAge = null`
+    pub max_age: Option<i64>,
+    /// `required USVString name`
+    pub name: String,
+    /// `boolean partitioned = false`
+    pub partitioned: bool,
+    /// `USVString path = "/"`
+    pub path: String,
+    /// `CookieSameSite sameSite = "strict"`
+    pub same_site: CookieSameSite,
+    /// `required USVString value`
+    pub value: String,
+}
+
+impl CookieInit {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "CookieInit")?;
+        let m_domain = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("domain");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    {
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (rt::to_usv_string(scope, v)).map(Some)
+                        }
+                    }?
+                }
+            }
+            None => None,
+        };
+        let m_expires = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("expires");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    {
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (rt::to_double(scope, v, true)).map(Some)
+                        }
+                    }?
+                }
+            }
+            None => None,
+        };
+        let m_max_age = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("maxAge");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    {
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (rt::to_long_long(scope, v, rt::IntMode::Wrap)).map(Some)
+                        }
+                    }?
+                }
+            }
+            None => None,
+        };
+        let m_name = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("name"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'name' property from 'CookieInit': Required member is undefined.") } else { rt::to_usv_string(scope, v)? } } None => { return rt::type_error(scope, "Failed to read the 'name' property from 'CookieInit': Required member is undefined.") } };
+        let m_partitioned = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("partitioned");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_path = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("path");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("/")
+                } else {
+                    rt::to_usv_string(scope, v)?
+                }
+            }
+            None => String::from("/"),
+        };
+        let m_same_site = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("sameSite");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    CookieSameSite::Strict
+                } else {
+                    CookieSameSite::from_js(scope, v)?
+                }
+            }
+            None => CookieSameSite::Strict,
+        };
+        let m_value = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("value"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'value' property from 'CookieInit': Required member is undefined.") } else { rt::to_usv_string(scope, v)? } } None => { return rt::type_error(scope, "Failed to read the 'value' property from 'CookieInit': Required member is undefined.") } };
+        Some(CookieInit {
+            domain: m_domain,
+            expires: m_expires,
+            max_age: m_max_age,
+            name: m_name,
+            partitioned: m_partitioned,
+            path: m_path,
+            same_site: m_same_site,
+            value: m_value,
+        })
+    }
+}
+
+impl ToJs for CookieInit {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.domain.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("domain");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.expires.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("expires");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.max_age.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("maxAge");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.name.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.partitioned.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("partitioned");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.path.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("path");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.same_site.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("sameSite");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.value.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("value");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary CookieListItem` (cookiestore.idl).
+#[derive(Clone)]
+pub struct CookieListItem {
+    /// `USVString name`
+    pub name: Option<String>,
+    /// `USVString value`
+    pub value: Option<String>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for CookieListItem {
+    fn default() -> Self {
+        CookieListItem {
+            name: None,
+            value: None,
+        }
+    }
+}
+
+impl CookieListItem {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "CookieListItem")?;
+        let m_name = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_usv_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_value = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("value");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_usv_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        Some(CookieListItem {
+            name: m_name,
+            value: m_value,
+        })
+    }
+}
+
+impl ToJs for CookieListItem {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        if let Some(x) = &self.name {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.value {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("value");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary CookieStoreDeleteOptions` (cookiestore.idl).
+#[derive(Clone)]
+pub struct CookieStoreDeleteOptions {
+    /// `USVString? domain = null`
+    pub domain: Option<String>,
+    /// `required USVString name`
+    pub name: String,
+    /// `boolean partitioned = false`
+    pub partitioned: bool,
+    /// `USVString path = "/"`
+    pub path: String,
+}
+
+impl CookieStoreDeleteOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "CookieStoreDeleteOptions")?;
+        let m_domain = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("domain");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    {
+                        if v.is_null_or_undefined() {
+                            Some(None)
+                        } else {
+                            (rt::to_usv_string(scope, v)).map(Some)
+                        }
+                    }?
+                }
+            }
+            None => None,
+        };
+        let m_name = match obj { Some(o) => { let v = rt::get_named_member(scope, o, { static K: rt::Name = rt::Name::new("name"); &K })?; if v.is_undefined() { return rt::type_error(scope, "Failed to read the 'name' property from 'CookieStoreDeleteOptions': Required member is undefined.") } else { rt::to_usv_string(scope, v)? } } None => { return rt::type_error(scope, "Failed to read the 'name' property from 'CookieStoreDeleteOptions': Required member is undefined.") } };
+        let m_partitioned = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("partitioned");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_path = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("path");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    String::from("/")
+                } else {
+                    rt::to_usv_string(scope, v)?
+                }
+            }
+            None => String::from("/"),
+        };
+        Some(CookieStoreDeleteOptions {
+            domain: m_domain,
+            name: m_name,
+            partitioned: m_partitioned,
+            path: m_path,
+        })
+    }
+}
+
+impl ToJs for CookieStoreDeleteOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.domain.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("domain");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.name.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.partitioned.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("partitioned");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.path.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("path");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary CookieStoreGetOptions` (cookiestore.idl).
+#[derive(Clone)]
+pub struct CookieStoreGetOptions {
+    /// `USVString name`
+    pub name: Option<String>,
+    /// `USVString url`
+    pub url: Option<String>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for CookieStoreGetOptions {
+    fn default() -> Self {
+        CookieStoreGetOptions {
+            name: None,
+            url: None,
+        }
+    }
+}
+
+impl CookieStoreGetOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "CookieStoreGetOptions")?;
+        let m_name = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_usv_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_url = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("url");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_usv_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        Some(CookieStoreGetOptions {
+            name: m_name,
+            url: m_url,
+        })
+    }
+}
+
+impl ToJs for CookieStoreGetOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        if let Some(x) = &self.name {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.url {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("url");
                     &K
                 })
                 .into(),
@@ -28746,6 +29568,384 @@ impl ToJs for KeyframeEffectOptions {
                 scope,
                 rt::cached_name(scope, {
                     static K: rt::Name = rt::Name::new("pseudoElement");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary LockInfo` (web-locks.idl).
+#[derive(Clone)]
+pub struct LockInfo {
+    /// `DOMString clientId`
+    pub client_id: Option<String>,
+    /// `LockMode mode`
+    pub mode: Option<LockMode>,
+    /// `DOMString name`
+    pub name: Option<String>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for LockInfo {
+    fn default() -> Self {
+        LockInfo {
+            client_id: None,
+            mode: None,
+            name: None,
+        }
+    }
+}
+
+impl LockInfo {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "LockInfo")?;
+        let m_client_id = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("clientId");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_dom_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_mode = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("mode");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(LockMode::from_js(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        let m_name = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_dom_string(scope, v)?)
+                }
+            }
+            None => None,
+        };
+        Some(LockInfo {
+            client_id: m_client_id,
+            mode: m_mode,
+            name: m_name,
+        })
+    }
+}
+
+impl ToJs for LockInfo {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        if let Some(x) = &self.client_id {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("clientId");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.mode {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("mode");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.name {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("name");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary LockManagerSnapshot` (web-locks.idl).
+#[derive(Clone)]
+pub struct LockManagerSnapshot {
+    /// `sequence<LockInfo> held`
+    pub held: Option<Vec<LockInfo>>,
+    /// `sequence<LockInfo> pending`
+    pub pending: Option<Vec<LockInfo>>,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for LockManagerSnapshot {
+    fn default() -> Self {
+        LockManagerSnapshot {
+            held: None,
+            pending: None,
+        }
+    }
+}
+
+impl LockManagerSnapshot {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "LockManagerSnapshot")?;
+        let m_held = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("held");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(LockInfo::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?)
+                }
+            }
+            None => None,
+        };
+        let m_pending = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("pending");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some({
+                        let mut out = Vec::new();
+                        rt::iterate(scope, v, |scope, item| {
+                            out.push(LockInfo::from_js(scope, item)?);
+                            Some(())
+                        })
+                        .map(|_| out)
+                    }?)
+                }
+            }
+            None => None,
+        };
+        Some(LockManagerSnapshot {
+            held: m_held,
+            pending: m_pending,
+        })
+    }
+}
+
+impl ToJs for LockManagerSnapshot {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        if let Some(x) = &self.held {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("held");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.pending {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("pending");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        Some(o.into())
+    }
+}
+
+/// `dictionary LockOptions` (web-locks.idl).
+#[derive(Clone)]
+pub struct LockOptions {
+    /// `boolean ifAvailable = false`
+    pub if_available: bool,
+    /// `LockMode mode = "exclusive"`
+    pub mode: LockMode,
+    /// `AbortSignal signal`
+    pub signal: Option<Handle>,
+    /// `boolean steal = false`
+    pub steal: bool,
+}
+
+// The member defaults, written out (some equal the types' defaults).
+#[allow(clippy::derivable_impls)]
+impl Default for LockOptions {
+    fn default() -> Self {
+        LockOptions {
+            if_available: false,
+            mode: LockMode::Exclusive,
+            signal: None,
+            steal: false,
+        }
+    }
+}
+
+impl LockOptions {
+    pub(crate) fn from_js(scope: &v8::PinScope<'_, '_>, v: v8::Local<v8::Value>) -> Option<Self> {
+        let obj = rt::dictionary_object(scope, v, "LockOptions")?;
+        let m_if_available = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("ifAvailable");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        let m_mode = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("mode");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    LockMode::Exclusive
+                } else {
+                    LockMode::from_js(scope, v)?
+                }
+            }
+            None => LockMode::Exclusive,
+        };
+        let m_signal = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("signal");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    None
+                } else {
+                    Some(rt::to_interface(
+                        scope,
+                        v,
+                        ids::ABORT_SIGNAL,
+                        ids::ABORT_SIGNAL_END,
+                        "LockOptions.signal",
+                        "AbortSignal",
+                    )?)
+                }
+            }
+            None => None,
+        };
+        let m_steal = match obj {
+            Some(o) => {
+                let v = rt::get_named_member(scope, o, {
+                    static K: rt::Name = rt::Name::new("steal");
+                    &K
+                })?;
+                if v.is_undefined() {
+                    false
+                } else {
+                    Some(rt::to_boolean(scope, v))?
+                }
+            }
+            None => false,
+        };
+        Some(LockOptions {
+            if_available: m_if_available,
+            mode: m_mode,
+            signal: m_signal,
+            steal: m_steal,
+        })
+    }
+}
+
+impl ToJs for LockOptions {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        let o = v8::Object::new(scope);
+        {
+            let v = self.if_available.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("ifAvailable");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.mode.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("mode");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        if let Some(x) = &self.signal {
+            let v = x.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("signal");
+                    &K
+                })
+                .into(),
+                v,
+            )?;
+        }
+        {
+            let v = self.steal.to_js(scope)?;
+            o.create_data_property(
+                scope,
+                rt::cached_name(scope, {
+                    static K: rt::Name = rt::Name::new("steal");
                     &K
                 })
                 .into(),
@@ -63031,6 +64231,40 @@ impl IntersectionObserverCallback {
 }
 
 impl ToJs for IntersectionObserverCallback {
+    fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        self.0.to_js(scope)
+    }
+}
+
+/// `callback LockGrantedCallback = Promise<any> (Lock? lock);` (web-locks.idl).
+#[derive(Clone)]
+pub struct LockGrantedCallback(pub JsObject);
+
+impl LockGrantedCallback {
+    /// Invokes the callback (Web IDL §3.12 "invoke a callback function"). A pending JS exception is
+    /// `Err(Error::Pending)`.
+    pub fn invoke(
+        &self,
+        cx: &mut Cx,
+        this_arg: Option<&dyn ToJs>,
+        lock: Option<Handle>,
+    ) -> Result<JsObject> {
+        rt::in_callback_realm(cx, &self.0, None, |cx| {
+            let scope: &v8::PinScope = cx.scope;
+            let callee: v8::Local<v8::Value> = v8::Local::new(scope, &self.0 .0).into();
+            let recv = rt::callback_this(scope, this_arg);
+            let Ok(f) = v8::Local::<v8::Function>::try_from(callee) else {
+                let r: v8::Local<v8::Value> = v8::undefined(scope).into();
+                return (rt::to_promise(scope, r)).ok_or(rt::Error::Pending);
+            };
+            let argv: [v8::Local<v8::Value>; 1] = [lock.to_js(scope).ok_or(rt::Error::Pending)?];
+            let r = f.call(scope, recv, &argv).ok_or(rt::Error::Pending)?;
+            (rt::to_promise(scope, r)).ok_or(rt::Error::Pending)
+        })
+    }
+}
+
+impl ToJs for LockGrantedCallback {
     fn to_js<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
         self.0.to_js(scope)
     }

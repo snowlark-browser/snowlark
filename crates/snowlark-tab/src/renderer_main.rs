@@ -223,7 +223,8 @@ pub(crate) fn run_with(port: RendererPort, factory: fn() -> crate::driver::Drive
         content_filter: Some(services.content_filter.clone()),
         audio: Some(services.audio.group().clone()),
         audio_out: Some(services.audio_out.clone()),
-        broadcast: snowlark_page::BroadcastHub::with_backend(services.broadcast.clone()),
+        broadcast: snowlark_page::BroadcastHub::with_backend(services.broadcast.clone())
+            .with_locks(services.locks.clone()),
         web_storage: services.storage.clone(),
         idb: snowlark_page::IdbBackend::new(services.idb.clone()),
         caches: snowlark_page::CacheBackend::new(services.caches.clone()),

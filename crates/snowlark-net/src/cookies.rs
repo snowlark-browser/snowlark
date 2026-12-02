@@ -183,6 +183,168 @@ impl SetCookie {
     }
 }
 
+/// The Cookie Store API's "normalize a cookie name or value": without leading and trailing tabs and
+/// spaces.
+pub fn normalize_script_cookie_part(s: &str) -> &str {
+    s.trim_matches(is_wsp)
+}
+
+/// What a script's `cookieStore.set()` or `delete()` asks for (Cookie Store API "set a cookie" and
+/// "delete a cookie").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScriptCookie {
+    pub name: String,
+    pub value: String,
+    /// Milliseconds since the epoch.
+    pub expires: Option<f64>,
+    /// Seconds.
+    pub max_age: Option<i64>,
+    pub domain: Option<String>,
+    /// The empty string is the URL's default path.
+    pub path: String,
+    pub same_site: SameSite,
+    /// A deletion: "delete a cookie", whose empty value an empty name may have.
+    pub delete: bool,
+}
+
+/// The largest name and value together, and the largest attribute value (Cookie Store API "cookie
+/// maximum name/value pair size", "cookie maximum attribute value size").
+const MAX_PAIR: usize = 4096;
+const MAX_ATTRIBUTE: usize = 1024;
+
+impl ScriptCookie {
+    /// `delete(name)` or `delete(options)`: the cookie, expired.
+    pub fn deletion(name: &str, domain: Option<String>, path: String) -> ScriptCookie {
+        ScriptCookie {
+            name: name.to_owned(),
+            value: String::new(),
+            expires: None,
+            max_age: None,
+            domain,
+            path,
+            same_site: SameSite::Strict,
+            delete: true,
+        }
+    }
+
+    /// "Set a cookie" (and "delete a cookie") for `url`, up to the storage model: the cookie as it
+    /// receives it, or why the script's call fails (a TypeError). Always Secure; a deletion
+    /// expires at once.
+    pub fn to_set_cookie(&self, url: &Url, now: i64) -> Result<SetCookie, &'static str> {
+        let name = normalize_script_cookie_part(&self.name);
+        let value = normalize_script_cookie_part(&self.value);
+        let forbidden = |s: &str| {
+            s.chars()
+                .any(|c| c == ';' || c == '\x7F' || (c < ' ' && c != '\t'))
+        };
+        if forbidden(name) || forbidden(value) {
+            return Err("The cookie's name or value has a forbidden character");
+        }
+        if name.contains('=') {
+            return Err("The cookie's name contains '='");
+        }
+        let lower_name = name.to_ascii_lowercase();
+        if name.is_empty() && !self.delete {
+            if value.contains('=') {
+                return Err("A cookie with no name has '=' in its value");
+            }
+            if value.is_empty() {
+                return Err("The cookie has neither a name nor a value");
+            }
+            let lower_value = value.to_ascii_lowercase();
+            if ["__host-", "__host-http-", "__http-", "__secure-"]
+                .iter()
+                .any(|p| lower_value.starts_with(p))
+            {
+                return Err("A cookie with no name has a prefix in its value");
+            }
+        }
+        if lower_name.starts_with("__host-http-") || lower_name.starts_with("__http-") {
+            return Err("A script cannot set an HTTP-only prefixed cookie");
+        }
+        if name.len() + value.len() > MAX_PAIR {
+            return Err("The cookie's name and value are too long");
+        }
+        let host = canonical_host(url).ok_or("The URL has no host")?;
+        let domain = match &self.domain {
+            None => None,
+            Some(d) => {
+                if d.starts_with('.') {
+                    return Err("The cookie's domain starts with '.'");
+                }
+                if lower_name.starts_with("__host-") {
+                    return Err("A __Host- cookie cannot have a domain");
+                }
+                let parsed = match Host::parse(d) {
+                    Ok(Host::Domain(d)) => d.trim_end_matches('.').to_owned(),
+                    Ok(other) => crate::origin::host_string(&other),
+                    Err(_) => return Err("The cookie's domain is not a host"),
+                };
+                // (HTML "is a registrable domain suffix of": not for an IP address, and never a
+                // public suffix, a single label of an unlisted top-level domain included, as the
+                // list's implicit "*" rule has it)
+                let is_ip = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
+                let suffix = !is_ip
+                    && host.len() > parsed.len()
+                    && host.ends_with(&parsed)
+                    && host.as_bytes()[host.len() - parsed.len() - 1] == b'.'
+                    && parsed.contains('.')
+                    && !is_public_suffix(&parsed);
+                if parsed != host && !suffix {
+                    return Err("The cookie's domain is not the page's host or a suffix of it");
+                }
+                if parsed.len() > MAX_ATTRIBUTE {
+                    return Err("The cookie's domain is too long");
+                }
+                Some(parsed)
+            }
+        };
+        let path = if self.path.is_empty() {
+            default_path(url)
+        } else {
+            self.path.clone()
+        };
+        if !path.starts_with('/') {
+            return Err("The cookie's path does not start with '/'");
+        }
+        if path != "/" && lower_name.starts_with("__host-") {
+            return Err("A __Host- cookie's path must be '/'");
+        }
+        if path.len() > MAX_ATTRIBUTE {
+            return Err("The cookie's path is too long");
+        }
+        let (expires, max_age) = if self.delete {
+            (None, Some(0))
+        } else {
+            if self.expires.is_some() && self.max_age.is_some() {
+                return Err("A cookie cannot have both expires and maxAge");
+            }
+            let expires = self
+                .expires
+                .map(|t| (t.floor() as i64).min(now.saturating_add(MAX_AGE_LIMIT_MS)));
+            let max_age = self.max_age.map(|delta| {
+                if delta <= 0 {
+                    0
+                } else {
+                    now.saturating_add(delta.saturating_mul(1000).min(MAX_AGE_LIMIT_MS))
+                }
+            });
+            (expires, max_age)
+        };
+        Ok(SetCookie {
+            name: name.to_owned(),
+            value: value.to_owned(),
+            expires,
+            max_age,
+            domain,
+            path: Some(path),
+            secure: true,
+            http_only: false,
+            same_site: Some(self.same_site),
+        })
+    }
+}
+
 /// §5.1.1 the cookie-date algorithm. Milliseconds since the epoch, or `None`.
 pub fn parse_cookie_date(input: &str) -> Option<i64> {
     fn is_delimiter(b: u8) -> bool {
@@ -374,12 +536,68 @@ fn is_secure_request(url: &Url) -> bool {
     matches!(url.scheme(), "https" | "wss") || is_url_potentially_trustworthy(url)
 }
 
+/// Whether `c` is in the cookie-list a request of `ctx` for `host` and `path` builds (§5.8.3 steps
+/// 1-2), apart from its expiry.
+fn retrievable(c: &Cookie, host: &str, path: &str, secure: bool, ctx: &CookieContext) -> bool {
+    let host_ok = if c.host_only {
+        c.domain == host
+    } else {
+        domain_match(host, &c.domain)
+    };
+    if !host_ok || !path_match(path, &c.path) {
+        return false;
+    }
+    if c.secure_only && !secure {
+        return false;
+    }
+    if c.http_only && !ctx.http_api {
+        return false;
+    }
+    if !ctx.same_site && c.same_site != SameSite::None {
+        let lax_ok = ctx.top_level_navigation && ctx.safe_method;
+        if c.same_site == SameSite::Strict || !lax_ok {
+            return false;
+        }
+    }
+    true
+}
+
+/// A change to the jar (the Cookie Store API's "cookie change"): a cookie stored, new or replacing
+/// one it differs from, or a cookie removed (by an expired cookie of the same name, domain and path,
+/// by expiring, by eviction, or by clearing). A cookie replaced by an identical one is no change, and
+/// neither is an expired cookie with none to replace.
+#[derive(Clone, Debug)]
+struct JarChange {
+    cookie: Cookie,
+    deleted: bool,
+}
+
+/// A cookie change as a watcher sees it ([`CookieStore::watch`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookieChange {
+    pub name: String,
+    /// The new value; empty for a deleted cookie.
+    pub value: String,
+    pub deleted: bool,
+}
+
+/// Where a watcher's changes go: false once the watcher is gone, which ends the watch.
+pub type CookieSink = std::sync::Arc<dyn Fn(Vec<CookieChange>) -> bool + Send + Sync>;
+
+struct Watcher {
+    id: u64,
+    context: CookieContext,
+    sink: CookieSink,
+}
+
 #[derive(Default)]
 struct Jar {
     by_domain: HashMap<String, Vec<Cookie>>,
     count: usize,
     last_creation: i64,
     dirty: bool,
+    /// Changes not yet given to the watchers.
+    changes: Vec<JarChange>,
 }
 
 impl Jar {
@@ -404,12 +622,17 @@ impl Jar {
     fn remove_expired(&mut self, now: i64) {
         let mut removed = 0;
         let mut dirty = false;
+        let changes = &mut self.changes;
         for list in self.by_domain.values_mut() {
             list.retain(|c| {
                 let keep = c.expiry > now;
                 if !keep {
                     removed += 1;
                     dirty |= c.persistent;
+                    changes.push(JarChange {
+                        cookie: c.clone(),
+                        deleted: true,
+                    });
                 }
                 keep
             });
@@ -434,7 +657,7 @@ impl Jar {
             site_cookies.sort_by_key(|(_, access, _)| *access);
             let excess = site_cookies.len() - PER_DOMAIN_LIMIT;
             for (domain, _, creation) in site_cookies.into_iter().take(excess) {
-                self.remove_where(&domain, |c| c.creation == creation);
+                self.remove_where(&domain, true, |c| c.creation == creation);
             }
         }
         if self.count > TOTAL_LIMIT {
@@ -449,18 +672,26 @@ impl Jar {
             all.sort_by_key(|(_, access, _)| *access);
             let excess = self.count - TOTAL_LIMIT;
             for (domain, _, creation) in all.into_iter().take(excess) {
-                self.remove_where(&domain, |c| c.creation == creation);
+                self.remove_where(&domain, true, |c| c.creation == creation);
             }
         }
     }
 
-    fn remove_where(&mut self, domain: &str, pred: impl Fn(&Cookie) -> bool) {
+    /// Removes the cookies of `domain` that `pred` picks; `report`: as deleted, for the watchers.
+    fn remove_where(&mut self, domain: &str, report: bool, pred: impl Fn(&Cookie) -> bool) {
+        let changes = &mut self.changes;
         if let Some(list) = self.by_domain.get_mut(domain) {
             let before = list.len();
             let mut dirty = false;
             list.retain(|c| {
                 let hit = pred(c);
                 dirty |= hit && c.persistent;
+                if hit && report {
+                    changes.push(JarChange {
+                        cookie: c.clone(),
+                        deleted: true,
+                    });
+                }
                 !hit
             });
             self.count -= before - list.len();
@@ -496,6 +727,8 @@ fn registrable_or_self(domain: &str) -> String {
 pub struct CookieStore {
     jar: Mutex<Jar>,
     file: Option<PathBuf>,
+    watchers: Mutex<Vec<Watcher>>,
+    next_watch: std::sync::atomic::AtomicU64,
 }
 
 impl Default for CookieStore {
@@ -519,6 +752,8 @@ impl CookieStore {
         CookieStore {
             jar: Mutex::new(Jar::default()),
             file: None,
+            watchers: Mutex::default(),
+            next_watch: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -526,8 +761,8 @@ impl CookieStore {
     /// A damaged file starts the jar empty.
     pub fn open(file: &Path) -> Self {
         let store = CookieStore {
-            jar: Mutex::new(Jar::default()),
             file: Some(file.to_path_buf()),
+            ..CookieStore::in_memory()
         };
         if let Ok(text) = std::fs::read_to_string(file) {
             if let Ok(cookies) = serde_json::from_str::<Vec<Cookie>>(&text) {
@@ -571,8 +806,84 @@ impl CookieStore {
         }
     }
 
+    /// Watches the cookies a script of `context` (the non-HTTP API) can read: `sink` gets the changes
+    /// to them, in order, on the thread that made them, until [`Self::unwatch`] or until it returns
+    /// false. Returns the watch's id.
+    pub fn watch(&self, context: CookieContext, sink: CookieSink) -> u64 {
+        let id = self
+            .next_watch
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Watcher { id, context, sink });
+        id
+    }
+
+    pub fn unwatch(&self, id: u64) {
+        self.watchers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|w| w.id != id);
+    }
+
+    /// Gives the changes the jar collected to the watchers, each the ones it can see.
+    fn notify(&self) {
+        let changes = std::mem::take(&mut self.jar.lock().unwrap().changes);
+        if changes.is_empty() {
+            return;
+        }
+        // (held while the sinks run, so that the changes of two threads reach a sink in the
+        // order of the jar)
+        let mut watchers = self.watchers.lock().unwrap_or_else(|e| e.into_inner());
+        watchers.retain(|w| {
+            let Some(host) = canonical_host(&w.context.url) else {
+                return true;
+            };
+            let secure = is_secure_request(&w.context.url);
+            let path = w.context.url.path();
+            let seen: Vec<CookieChange> = changes
+                .iter()
+                .filter(|c| retrievable(&c.cookie, &host, path, secure, &w.context))
+                .map(|c| CookieChange {
+                    name: c.cookie.name.clone(),
+                    value: if c.deleted {
+                        String::new()
+                    } else {
+                        c.cookie.value.clone()
+                    },
+                    deleted: c.deleted,
+                })
+                .collect();
+            seen.is_empty() || (w.sink)(seen)
+        });
+    }
+
+    /// The Cookie Store API's set() and delete(): `cookie`, checked ([`ScriptCookie::to_set_cookie`]),
+    /// stored as a script's cookie for `ctx` (the non-HTTP API). Err: why the call fails.
+    pub fn set_script_cookie(
+        &self,
+        cookie: &ScriptCookie,
+        ctx: &CookieContext,
+    ) -> Result<(), &'static str> {
+        let now = now_ms();
+        let parsed = cookie.to_set_cookie(&ctx.url, now)?;
+        let ctx = CookieContext {
+            http_api: false,
+            ..ctx.clone()
+        };
+        self.store_at(parsed, &ctx, now);
+        Ok(())
+    }
+
     /// §5.7 the storage model.
     pub fn store_at(&self, parsed: SetCookie, ctx: &CookieContext, now: i64) -> bool {
+        let stored = self.store_locked(parsed, ctx, now);
+        self.notify();
+        stored
+    }
+
+    fn store_locked(&self, parsed: SetCookie, ctx: &CookieContext, now: i64) -> bool {
         let Some(request_host) = canonical_host(&ctx.url) else {
             return false;
         };
@@ -585,6 +896,8 @@ impl CookieStore {
             (None, None) => (false, i64::MAX),
         };
         let mut domain_attribute = match &parsed.domain {
+            // (RFC 6265bis §5.7 step 5: a domain attribute that is not ASCII ignores the cookie)
+            Some(d) if !d.is_ascii() => return false,
             Some(d) => match Host::parse(d) {
                 Ok(Host::Domain(d)) => d.trim_end_matches('.').to_string(),
                 Ok(other) => crate::origin::host_string(&other),
@@ -666,27 +979,27 @@ impl CookieStore {
                 return false;
             }
         }
-        let mut creation = None;
+        let mut old = None;
         if let Some(list) = jar.by_domain.get(&domain) {
-            if let Some(old) = list
+            if let Some(found) = list
                 .iter()
                 .find(|c| c.name == parsed.name && c.host_only == host_only && c.path == path)
             {
-                if !ctx.http_api && old.http_only {
+                if !ctx.http_api && found.http_only {
                     return false;
                 }
-                creation = Some(old.creation);
+                old = Some(found.clone());
             }
         }
-        if creation.is_some() {
+        if old.is_some() {
             let name = parsed.name.clone();
             let p = path.clone();
-            jar.remove_where(&domain, |c| {
+            jar.remove_where(&domain, false, |c| {
                 c.name == name && c.host_only == host_only && c.path == p
             });
         }
-        let creation = match creation {
-            Some(c) => c,
+        let creation = match &old {
+            Some(c) => c.creation,
             None => jar.next_creation(now),
         };
         let cookie = Cookie {
@@ -705,7 +1018,26 @@ impl CookieStore {
         };
         let stored = cookie.expiry > now;
         if stored {
+            let same = old.as_ref().is_some_and(|o| {
+                o.value == cookie.value
+                    && o.expiry == cookie.expiry
+                    && o.persistent == cookie.persistent
+                    && o.secure_only == cookie.secure_only
+                    && o.http_only == cookie.http_only
+                    && o.same_site == cookie.same_site
+            });
+            if !same {
+                jar.changes.push(JarChange {
+                    cookie: cookie.clone(),
+                    deleted: false,
+                });
+            }
             jar.insert(cookie);
+        } else if let Some(old) = old {
+            jar.changes.push(JarChange {
+                cookie: old,
+                deleted: true,
+            });
         }
         jar.remove_expired(now);
         if stored {
@@ -737,29 +1069,17 @@ impl CookieStore {
                 continue;
             };
             for c in list.iter_mut() {
-                let host_ok = if c.host_only {
-                    c.domain == host
-                } else {
-                    domain_match(&host, &c.domain)
-                };
-                if !host_ok || !path_match(&path, &c.path) {
+                if !retrievable(c, &host, &path, secure, ctx) {
                     continue;
-                }
-                if c.secure_only && !secure {
-                    continue;
-                }
-                if c.http_only && !ctx.http_api {
-                    continue;
-                }
-                if !ctx.same_site && c.same_site != SameSite::None {
-                    let lax_ok = ctx.top_level_navigation && ctx.safe_method;
-                    if c.same_site == SameSite::Strict || !lax_ok {
-                        continue;
-                    }
                 }
                 c.last_access = now;
                 out.push(c.clone());
             }
+        }
+        let expired = !jar.changes.is_empty();
+        drop(jar);
+        if expired {
+            self.notify();
         }
         out.sort_by(|a, b| {
             b.path
@@ -822,8 +1142,10 @@ impl CookieStore {
             .cloned()
             .collect();
         for d in domains {
-            jar.remove_where(&d, |_| true);
+            jar.remove_where(&d, true, |_| true);
         }
+        drop(jar);
+        self.notify();
     }
 
     /// Deletes the cookies created from `begin` (inclusive) to `end` (exclusive), in milliseconds
@@ -834,16 +1156,20 @@ impl CookieStore {
         let mut jar = self.jar.lock().unwrap();
         let domains: Vec<String> = jar.by_domain.keys().cloned().collect();
         for d in domains {
-            jar.remove_where(&d, |c| (begin..end).contains(&c.creation));
+            jar.remove_where(&d, true, |c| (begin..end).contains(&c.creation));
         }
+        drop(jar);
+        self.notify();
     }
 
     pub fn clear(&self) {
         let mut jar = self.jar.lock().unwrap();
-        let had_persistent = jar.by_domain.values().flatten().any(|c| c.persistent);
-        jar.by_domain.clear();
-        jar.count = 0;
-        jar.dirty |= had_persistent;
+        let domains: Vec<String> = jar.by_domain.keys().cloned().collect();
+        for d in domains {
+            jar.remove_where(&d, true, |_| true);
+        }
+        drop(jar);
+        self.notify();
     }
 
     /// Write the persistent cookies if anything changed: to a temporary file first, then renamed over the
@@ -935,6 +1261,15 @@ mod tests {
         assert_eq!(store.len(), 1);
         store.delete_created_between(0, NOW - 2 * hour + 1);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_domain_attribute_that_is_not_ascii_ignores_the_cookie() {
+        let s = CookieStore::in_memory();
+        let host = "https://sub.xn--lve-6lad.example/";
+        assert!(!set(&s, host, "utf8=1; Domain=\u{e9}l\u{e8}ve.example"));
+        assert!(set(&s, host, "puny=1; Domain=xn--lve-6lad.example"));
+        assert_eq!(s.cookie_string(&ctx(host)), "puny=1");
     }
 
     #[test]
@@ -1237,5 +1572,162 @@ mod tests {
         }
         assert_eq!(store.len(), PER_DOMAIN_LIMIT);
         assert!(!get(&store, "https://a.example/").contains("c0="));
+    }
+
+    /// Watches `url` as a script; returns what it saw, as "name=value" or "-name".
+    fn watching(store: &CookieStore, url: &str) -> std::sync::Arc<Mutex<Vec<String>>> {
+        let seen: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let sink = seen.clone();
+        let mut context = ctx(url);
+        context.http_api = false;
+        store.watch(
+            context,
+            std::sync::Arc::new(move |changes| {
+                for c in changes {
+                    sink.lock().unwrap().push(if c.deleted {
+                        format!("-{}", c.name)
+                    } else {
+                        format!("{}={}", c.name, c.value)
+                    });
+                }
+                true
+            }),
+        );
+        seen
+    }
+
+    #[test]
+    fn changes_are_what_the_cookie_store_api_reports() {
+        let store = CookieStore::in_memory();
+        let seen = watching(&store, "https://a.example/dir/");
+        let u = "https://a.example/";
+        set(&store, u, "a=1");
+        // An identical cookie is no change; a new value or attribute is one.
+        set(&store, u, "a=1");
+        set(&store, u, "a=2");
+        set(&store, u, "a=2; Secure");
+        // An expired cookie deletes the one it replaces, and is nothing with none to replace.
+        set(&store, u, "a=x; Secure; Max-Age=0");
+        set(&store, u, "never=x; Max-Age=0");
+        // Only what a script of the watched URL can read: no HttpOnly cookie, no other path or
+        // host.
+        set(&store, u, "h=1; HttpOnly");
+        set(&store, u, "p=1; Path=/other");
+        set(&store, "https://b.example/", "b=1");
+        // One that expires is deleted when the jar next looks.
+        set(&store, u, "e=1; Max-Age=1");
+        store.cookies_for_at(&ctx(u), NOW + 2000);
+        store.clear();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            ["a=1", "a=2", "a=2", "-a", "e=1", "-e"]
+        );
+    }
+
+    #[test]
+    fn a_watch_ends_with_its_sink() {
+        let store = CookieStore::in_memory();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        store.watch(
+            ctx("https://a.example/"),
+            std::sync::Arc::new(move |_| {
+                counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        );
+        set(&store, "https://a.example/", "a=1");
+        set(&store, "https://a.example/", "b=1");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    fn script(name: &str, value: &str) -> ScriptCookie {
+        ScriptCookie {
+            name: name.into(),
+            value: value.into(),
+            expires: None,
+            max_age: None,
+            domain: None,
+            path: "/".into(),
+            same_site: SameSite::Strict,
+            delete: false,
+        }
+    }
+
+    #[test]
+    fn script_cookie_checks() {
+        let url = Url::parse("https://www.a.example/dir/page").unwrap();
+        let check = |c: ScriptCookie| c.to_set_cookie(&url, NOW);
+        let ok = check(script(" a\t", " x ")).unwrap();
+        assert_eq!((ok.name.as_str(), ok.value.as_str()), ("a", "x"));
+        assert!(ok.secure && !ok.http_only);
+        assert_eq!(ok.same_site, Some(SameSite::Strict));
+        for (name, value) in [
+            ("a;b", "1"),
+            ("a", "1\n"),
+            ("a", "\x7F"),
+            ("a=b", "1"),
+            ("", "a=b"),
+            ("", ""),
+            (" ", "\t"),
+            ("", "__Secure-x"),
+            ("__Http-a", "1"),
+            ("__Host-Http-a", "1"),
+        ] {
+            assert!(check(script(name, value)).is_err(), "{name:?}={value:?}");
+        }
+        assert!(check(script("a", "\tb c")).is_ok());
+        assert!(check(script(&"n".repeat(4000), &"v".repeat(96))).is_ok());
+        assert!(check(script(&"n".repeat(4000), &"v".repeat(97))).is_err());
+        // The domain: the host or a suffix of it after a '.', not a public suffix.
+        let with_domain = |d: &str| {
+            check(ScriptCookie {
+                domain: Some(d.into()),
+                ..script("a", "1")
+            })
+        };
+        assert_eq!(
+            with_domain("WWW.A.Example").unwrap().domain.as_deref(),
+            Some("www.a.example")
+        );
+        assert!(with_domain("a.example").is_ok());
+        assert!(with_domain(".a.example").is_err());
+        assert!(with_domain("w.a.example").is_err());
+        assert!(with_domain("ww.a.example").is_err());
+        assert!(with_domain("example").is_err());
+        assert!(check(ScriptCookie {
+            domain: Some("www.a.example".into()),
+            ..script("__Host-a", "1")
+        })
+        .is_err());
+        // The path: '/'-led; empty is the default path; a __Host- cookie's is '/'.
+        let with_path = |name: &str, p: &str| {
+            check(ScriptCookie {
+                path: p.into(),
+                ..script(name, "1")
+            })
+        };
+        assert_eq!(with_path("a", "").unwrap().path.as_deref(), Some("/dir"));
+        assert_eq!(with_path("a", "/x").unwrap().path.as_deref(), Some("/x"));
+        assert!(with_path("a", "x").is_err());
+        assert!(with_path("__Host-a", "").is_err());
+        assert!(with_path("a", &format!("/{}", "p".repeat(1024))).is_err());
+        // Expiry: one of expires and maxAge.
+        let timed = |expires: Option<f64>, max_age: Option<i64>| {
+            check(ScriptCookie {
+                expires,
+                max_age,
+                ..script("a", "1")
+            })
+        };
+        assert!(timed(Some(1.0), Some(1)).is_err());
+        assert_eq!(timed(None, Some(-5)).unwrap().max_age, Some(0));
+        assert_eq!(timed(None, Some(60)).unwrap().max_age, Some(NOW + 60_000));
+        assert_eq!(timed(Some(1234.5), None).unwrap().expires, Some(1234));
+        // A deletion may have an empty name, and expires.
+        let gone = ScriptCookie::deletion("", None, "/".into())
+            .to_set_cookie(&url, NOW)
+            .unwrap();
+        assert_eq!(gone.max_age, Some(0));
     }
 }

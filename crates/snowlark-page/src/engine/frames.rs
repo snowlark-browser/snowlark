@@ -808,6 +808,7 @@ impl Engine {
             self.audio_window_unloaded(old_window);
             self.eme_document_unloaded(old_doc);
             self.shared_workers_unloaded(old_doc);
+            self.locks_unloaded(&[old_window]);
             if !reuse {
                 // (the old Window's IndexedDB connections close with its execution context)
                 self.idb_global_destroyed(old_window);
@@ -1803,6 +1804,7 @@ impl Engine {
             self.cancel_document_fetches(id);
         }
         self.gc.borrow_mut().discarded.extend(ids);
+        self.locks_unloaded(&windows);
         for w in windows {
             self.idb_global_destroyed(w);
             self.audio_window_unloaded(w);

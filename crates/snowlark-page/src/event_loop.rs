@@ -46,6 +46,8 @@ pub enum TaskSource {
     Scheduler,
     /// The Storage Standard's "storage task source".
     Storage,
+    /// Web Locks' "web locks tasks source".
+    WebLocks,
 }
 
 /// A task's steps.

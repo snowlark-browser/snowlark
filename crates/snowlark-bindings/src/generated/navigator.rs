@@ -1938,6 +1938,18 @@ pub(crate) fn template<'s, D: Dom>(
         let s = None;
         rt::accessor(scope, proto, "userAgentData", g, s, false);
     }
+    if options.secure_context {
+        let g = rt::getter(
+            scope,
+            rt::light_builder(super::navigator_locks::attr_locks_get::<D, LO, HI>),
+            "locks",
+            Some(sig),
+            None,
+            options,
+        );
+        let s = None;
+        rt::accessor(scope, proto, "locks", g, s, false);
+    }
     {
         let g = rt::getter(
             scope,

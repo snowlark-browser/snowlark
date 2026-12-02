@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use snowlark_net::blob::BlobData;
-use snowlark_net::cookies::CookieContext;
+use snowlark_net::cookies::{CookieChange, CookieContext, CookieSink, SameSite, ScriptCookie};
 use snowlark_net::filter::RequestFilter;
 use snowlark_net::ua::UserAgent;
 use snowlark_net::websocket::{WebSocketConnection, WsParams};
@@ -101,6 +101,19 @@ impl NetBackend for Recorder {
     fn set_document_cookie(&self, value: &str, _: &CookieContext) {
         self.call(format!("cookie {value}"));
     }
+    fn script_cookies(&self, _: &CookieContext) -> Vec<(String, String)> {
+        vec![("from".into(), "backend".into())]
+    }
+    fn set_script_cookie(&self, cookie: &ScriptCookie, _: &CookieContext) {
+        self.call(format!("script cookie {}={}", cookie.name, cookie.value));
+    }
+    fn watch_cookies(&self, _: &CookieContext, _: CookieSink) -> u64 {
+        self.call("watch");
+        7
+    }
+    fn unwatch_cookies(&self, id: u64) {
+        self.call(format!("unwatch {id}"));
+    }
     fn register_blob(&self, _: &url::Origin, _: BlobData) -> String {
         "blob:made-by-backend".to_owned()
     }
@@ -132,6 +145,13 @@ fn a_client_does_what_its_backend_says() {
     assert_eq!(net.document_cookie(&context(&url)), "from=backend");
     net.set_document_cookie("a=1", &context(&url));
     assert_eq!(
+        net.script_cookies(&context(&url)),
+        [("from".to_owned(), "backend".to_owned())]
+    );
+    net.set_script_cookie(&script_cookie("b", "2"), &context(&url));
+    assert_eq!(net.watch_cookies(&context(&url), Arc::new(|_| true)), 7);
+    net.unwatch_cookies(7);
+    assert_eq!(
         net.register_blob(&url.origin(), BlobData::new(Default::default(), "")),
         "blob:made-by-backend"
     );
@@ -144,6 +164,9 @@ fn a_client_does_what_its_backend_says() {
         *backend.calls.lock().unwrap(),
         [
             "cookie a=1",
+            "script cookie b=2",
+            "watch",
+            "unwatch 7",
             "revoke https://example.test/",
             "preconnect https://example.test/",
             "dns example.test:443",
@@ -167,6 +190,68 @@ fn the_local_network_keeps_document_cookies_in_its_store() {
     net.set_document_cookie("a=1", &context(&url));
     assert_eq!(net.document_cookie(&context(&url)), "a=1");
     assert_eq!(net.cookies().cookie_string(&context(&url)), "a=1");
+}
+
+fn script_cookie(name: &str, value: &str) -> ScriptCookie {
+    ScriptCookie {
+        name: name.into(),
+        value: value.into(),
+        expires: None,
+        max_age: None,
+        domain: None,
+        path: "/".into(),
+        same_site: SameSite::Strict,
+        delete: false,
+    }
+}
+
+/// The Cookie Store API's calls on the network's own jar: a script's cookie is Secure and readable,
+/// a watch sees changes from either API, and a deletion is one with no value.
+#[test]
+fn the_local_network_keeps_script_cookies_and_reports_their_changes() {
+    let thread = NetThread::start(NetConfig::default()).unwrap();
+    let net = thread.client();
+    let url = url::Url::parse("https://example.test/dir/page").unwrap();
+    let seen: Arc<Mutex<Vec<CookieChange>>> = Arc::default();
+    let sink = seen.clone();
+    let id = net.watch_cookies(
+        &context(&url),
+        Arc::new(move |changes| {
+            sink.lock().unwrap().extend(changes);
+            true
+        }),
+    );
+
+    net.set_script_cookie(&script_cookie(" a ", "1"), &context(&url));
+    net.set_document_cookie("b=2", &context(&url));
+    // (an identical cookie again is no change)
+    net.set_script_cookie(&script_cookie("a", "1"), &context(&url));
+    net.set_script_cookie(
+        &ScriptCookie::deletion("a", None, "/".into()),
+        &context(&url),
+    );
+    let http = url::Url::parse("http://example.test/dir/page").unwrap();
+    assert_eq!(
+        net.script_cookies(&context(&url)),
+        [("b".to_owned(), "2".to_owned())]
+    );
+    assert_eq!(net.document_cookie(&context(&http)), "b=2");
+    net.unwatch_cookies(id);
+    net.set_document_cookie("c=3", &context(&url));
+
+    let change = |name: &str, value: &str, deleted| CookieChange {
+        name: name.into(),
+        value: value.into(),
+        deleted,
+    };
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            change("a", "1", false),
+            change("b", "2", false),
+            change("a", "", true)
+        ]
+    );
 }
 
 fn fetching(events: Vec<FetchEvent>) -> (Arc<Recorder>, NetClient, Request) {

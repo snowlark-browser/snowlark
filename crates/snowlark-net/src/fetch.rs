@@ -1534,7 +1534,12 @@ impl NetState {
         if cookies_ok {
             let cookie = self.cookies.cookie_string(&ctx);
             if !cookie.is_empty() {
-                headers.set("Cookie", &cookie);
+                // (the jar's cookies are text; on the wire they are its UTF-8 bytes, and header
+                // values are kept one char per byte)
+                headers.set(
+                    "Cookie",
+                    &crate::headers::isomorphic_decode(cookie.as_bytes()),
+                );
             }
         }
         let mut url = request.url().clone();
@@ -1649,7 +1654,10 @@ impl NetState {
         });
         if cookies_ok {
             for value in response.headers.get_all("set-cookie") {
-                self.cookies.set_cookie(value, &ctx);
+                // (the header's bytes as UTF-8, as scripts read and write cookies)
+                let bytes = crate::headers::isomorphic_encode(value);
+                self.cookies
+                    .set_cookie(&String::from_utf8_lossy(&bytes), &ctx);
             }
         }
         self.hsts.observe(&url, &response.headers);

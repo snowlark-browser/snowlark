@@ -49,6 +49,7 @@ impl Remote {
             .map_err(|e| format!("cannot open {path}: {e}"))?;
         let local = LocalServices {
             broadcast: Arc::new(snowlark_page::LocalBroadcast::default()),
+            locks: Arc::new(snowlark_page::LocalLocks::default()),
             storage: snowlark_page::web_storage::WebStorageHost::new(),
             code_cache: Arc::new(snowlark_shell::tab_host::NoCodeCache),
             clipboard: Arc::new(snowlark_tab::driver::MemoryClipboard::default()),
@@ -117,9 +118,10 @@ impl Session {
     /// Gives the page its services through this connection.
     pub fn connect(&self, browser: &NetClient, options: &mut snowlark_page::PageOptions) {
         options.net = Some(self.net(browser));
-        options.broadcast = Some(snowlark_page::BroadcastHub::with_backend(
-            self.services.broadcast.clone(),
-        ));
+        options.broadcast = Some(
+            snowlark_page::BroadcastHub::with_backend(self.services.broadcast.clone())
+                .with_locks(self.services.locks.clone()),
+        );
         options.web_storage = Some(self.services.storage.clone() as Arc<_>);
         options.idb = Some(snowlark_page::IdbBackend::new(self.services.idb.clone()));
         options.caches = Some(snowlark_page::CacheBackend::new(
@@ -226,6 +228,30 @@ impl NetBackend for Split {
 
     fn set_document_cookie(&self, value: &str, context: &snowlark_net::cookies::CookieContext) {
         self.renderer.set_document_cookie(value, context)
+    }
+
+    fn script_cookies(&self, context: &snowlark_net::cookies::CookieContext) -> Vec<(String, String)> {
+        self.renderer.script_cookies(context)
+    }
+
+    fn set_script_cookie(
+        &self,
+        cookie: &snowlark_net::cookies::ScriptCookie,
+        context: &snowlark_net::cookies::CookieContext,
+    ) {
+        self.renderer.set_script_cookie(cookie, context)
+    }
+
+    fn watch_cookies(
+        &self,
+        context: &snowlark_net::cookies::CookieContext,
+        sink: snowlark_net::cookies::CookieSink,
+    ) -> u64 {
+        self.renderer.watch_cookies(context, sink)
+    }
+
+    fn unwatch_cookies(&self, id: u64) {
+        self.renderer.unwatch_cookies(id)
     }
 
     fn register_blob(&self, origin: &url::Origin, data: snowlark_net::blob::BlobData) -> String {

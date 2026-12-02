@@ -253,14 +253,42 @@ impl Engine {
         self.parsed_document_url(&dom, doc)
     }
 
+    /// The URL whose cookies a document's scripts read and write (`document.cookie`,
+    /// `cookieStore`): its own URL when it is an HTTP(S) one; for an `about:blank` or
+    /// `about:srcdoc` document of an HTTP(S) origin, which took its origin from its creator, the
+    /// creator's URL (the document's referrer from its creation), or else its origin's. `None`:
+    /// the document has no cookies.
+    pub(crate) fn cookie_url(&self, doc: NodeId) -> Option<url::Url> {
+        let url = url::Url::parse(self.dom().document_url(doc)).ok()?;
+        match url.scheme() {
+            "http" | "https" => return Some(url),
+            "about" => {}
+            _ => return None,
+        }
+        let origin = self.origin_of_document(doc);
+        if !(origin.starts_with("http://") || origin.starts_with("https://")) {
+            return None;
+        }
+        let creator = self
+            .doc_state(doc, |s| url::Url::parse(&s.referrer).ok())
+            .filter(|u| u.origin().ascii_serialization() == origin);
+        creator.or_else(|| url::Url::parse(&format!("{origin}/")).ok())
+    }
+
+    /// The URL of `document.cookie`: none for a cookie-averse document (HTML §3.1.2: one whose
+    /// browsing context is null, as `createHTMLDocument()`'s, or whose URL has no cookies).
+    fn document_cookie_url(&self, doc: NodeId) -> Option<url::Url> {
+        if !self.doc_state(doc, |s| s.has_browsing_context) {
+            return None;
+        }
+        self.cookie_url(doc)
+    }
+
     /// `document.cookie` (HTML §3.1.2 / RFC 6265bis "cookie-string" for a non-HTTP API).
     pub(crate) fn document_cookie(&self, doc: NodeId) -> String {
-        let Ok(url) = url::Url::parse(self.dom().document_url(doc)) else {
+        let Some(url) = self.document_cookie_url(doc) else {
             return String::new();
         };
-        if !matches!(url.scheme(), "http" | "https") {
-            return String::new();
-        }
         let hooks = self.hooks.borrow();
         match &hooks.net {
             Some(net) => net.document_cookie(&script_cookie_context(url)),
@@ -269,12 +297,9 @@ impl Engine {
     }
 
     pub(crate) fn set_document_cookie(&self, doc: NodeId, value: &str) {
-        let Ok(url) = url::Url::parse(self.dom().document_url(doc)) else {
+        let Some(url) = self.document_cookie_url(doc) else {
             return;
         };
-        if !matches!(url.scheme(), "http" | "https") {
-            return;
-        }
         let hooks = self.hooks.borrow();
         if let Some(net) = &hooks.net {
             net.set_document_cookie(value, &script_cookie_context(url));
@@ -404,8 +429,9 @@ impl Engine {
     }
 }
 
-/// The cookie context of `document.cookie` (a non-HTTP API, same-site with itself).
-fn script_cookie_context(url: url::Url) -> snowlark_net::cookies::CookieContext {
+/// The cookie context of `document.cookie` and `cookieStore` (a non-HTTP API, same-site with
+/// itself).
+pub(crate) fn script_cookie_context(url: url::Url) -> snowlark_net::cookies::CookieContext {
     snowlark_net::cookies::CookieContext {
         url,
         http_api: false,
@@ -912,6 +938,11 @@ impl Engine {
 }
 
 impl WindowImpl for Engine {
+    /// Cookie Store API: the window's `CookieStore`.
+    fn cookie_store(&self, this: Handle) -> Handle {
+        self.cookie_store_of(this)
+    }
+
     /// HTML §7.2.2.3 named access on the Window object: a child navigable's WindowProxy, the one
     /// named element, or an HTMLCollection of them.
     fn named_getter(&self, this: Handle, name: &str) -> Option<Handle> {

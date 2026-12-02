@@ -143,13 +143,20 @@ impl BroadcastBackend for LocalBroadcast {
     }
 }
 
-/// What event loops share to reach each other's channels (one per browser).
+/// What event loops share to reach each other's channels (one per browser), and the lock managers
+/// of their storage keys ([`super::locks`]), which are shared the same way.
 #[derive(Clone)]
-pub struct BroadcastHub(Arc<dyn BroadcastBackend>);
+pub struct BroadcastHub(
+    Arc<dyn BroadcastBackend>,
+    Arc<dyn super::locks::LockBackend>,
+);
 
 impl Default for BroadcastHub {
     fn default() -> Self {
-        BroadcastHub(Arc::new(LocalBroadcast::default()))
+        BroadcastHub(
+            Arc::new(LocalBroadcast::default()),
+            Arc::new(super::locks::LocalLocks::default()),
+        )
     }
 }
 
@@ -160,14 +167,25 @@ impl std::fmt::Debug for BroadcastHub {
 }
 
 impl BroadcastHub {
-    /// A hub of `backend`: what a renderer process makes of its pipe to the browser.
+    /// A hub of `backend` (and lock managers of its own): what a renderer process makes of its pipe
+    /// to the browser, with [`BroadcastHub::with_locks`].
     pub fn with_backend(backend: Arc<dyn BroadcastBackend>) -> Self {
-        BroadcastHub(backend)
+        BroadcastHub(backend, Arc::new(super::locks::LocalLocks::default()))
+    }
+
+    /// The hub with `locks` as its lock managers.
+    pub fn with_locks(self, locks: Arc<dyn super::locks::LockBackend>) -> Self {
+        BroadcastHub(self.0, locks)
     }
 
     /// The registry behind the hub (what the browser serves a renderer process from).
     pub fn backend(&self) -> &Arc<dyn BroadcastBackend> {
         &self.0
+    }
+
+    /// The lock managers behind the hub (what the browser serves a renderer process from).
+    pub fn locks(&self) -> &Arc<dyn super::locks::LockBackend> {
+        &self.1
     }
 
     fn subscribe(&self, key: &str, name: &str, inbox: &Arc<Inbox>) -> u64 {

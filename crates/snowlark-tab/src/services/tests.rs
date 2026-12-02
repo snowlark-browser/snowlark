@@ -111,6 +111,7 @@ fn child_main() {
     let port: RendererPort = connect_to_browser(WAIT).unwrap();
     let code = match role.as_str() {
         "broadcast-echo" => broadcast_echo(&port),
+        "locks" => locks_child(&port),
         "storage" => storage_child(&port),
         "code-cache" => code_cache_child(&port),
         "forge-storage-client" => {
@@ -474,6 +475,7 @@ pub(crate) fn local() -> Local {
     Local {
         services: LocalServices {
             broadcast: broadcast.clone(),
+            locks: Arc::new(snowlark_page::LocalLocks::default()),
             storage: storage.clone(),
             code_cache: code_cache.clone(),
             clipboard: clipboard.clone(),
@@ -572,6 +574,105 @@ impl snowlark_page::ContentFilter for TestFilter {
             .filter(|s| !filters.exceptions.contains(s))
             .collect()
     }
+}
+
+fn lock_inbox() -> (Arc<snowlark_page::LockInbox>, mpsc::Receiver<()>) {
+    let (tx, rx) = mpsc::channel();
+    let inbox = Arc::new(snowlark_page::LockInbox::new(Arc::new(move || {
+        let _ = tx.send(());
+    })));
+    (inbox, rx)
+}
+
+fn lock_request(name: &str, client: &str) -> snowlark_page::LockRequest {
+    snowlark_page::LockRequest {
+        name: name.into(),
+        exclusive: true,
+        if_available: false,
+        steal: false,
+        client: client.into(),
+    }
+}
+
+const LOCK_KEY: &str = "https://a.test";
+
+/// Takes lock `r` (and then asks for it again, if available: it is not), checks the browser's
+/// managers see it, takes lock `q`, and waits until `r` is stolen: its exit code is then 11. Each
+/// step that goes wrong has a code of its own.
+fn locks_child(port: &RendererPort) -> i32 {
+    use snowlark_page::{LockBackend, LockNews};
+    let services = Arc::new(RemoteServices::new(port));
+    {
+        let services = services.clone();
+        let port = port.clone();
+        thread::spawn(move || services.run(&port));
+    }
+    let l = &services.locks;
+    let (inbox, woken) = lock_inbox();
+    let next = || -> Option<Vec<(u64, LockNews)>> {
+        woken.recv_timeout(WAIT).ok()?;
+        Some(inbox.take())
+    };
+    let r = l.request(LOCK_KEY, lock_request("r", "child"), &inbox);
+    if next() != Some(vec![(r, LockNews::Granted)]) {
+        return 4;
+    }
+    let again = snowlark_page::LockRequest {
+        if_available: true,
+        ..lock_request("r", "child")
+    };
+    let b = l.request(LOCK_KEY, again, &inbox);
+    if next() != Some(vec![(b, LockNews::NotAvailable)]) {
+        return 5;
+    }
+    let (held, pending) = l.query(LOCK_KEY);
+    if held.len() != 1 || held[0].client != "child" || !pending.is_empty() {
+        return 6;
+    }
+    let q = l.request(LOCK_KEY, lock_request("q", "child"), &inbox);
+    if next() != Some(vec![(q, LockNews::Granted)]) {
+        return 7;
+    }
+    if next() != Some(vec![(r, LockNews::Stolen)]) {
+        return 8;
+    }
+    port.flush(WAIT).unwrap();
+    11
+}
+
+/// A renderer's lock requests are in the browser's managers: granted, refused, queried and stolen
+/// across the pipe, and released when the renderer goes.
+#[test]
+fn locks_reach_a_renderer_and_go_with_it() {
+    use snowlark_page::{LockBackend, LockNews};
+    let local = Arc::new(snowlark_page::LocalLocks::default());
+    let mut services = local_services();
+    services.locks = local.clone();
+    let child = start("locks", &services);
+    until("the child's locks", || local.query(LOCK_KEY).0.len() == 2);
+    let (inbox, woken) = lock_inbox();
+    let steal = snowlark_page::LockRequest {
+        steal: true,
+        ..lock_request("r", "tab")
+    };
+    let r = local.request(LOCK_KEY, steal, &inbox);
+    woken.recv_timeout(WAIT).unwrap();
+    assert_eq!(inbox.take(), [(r, LockNews::Granted)]);
+    assert_eq!(child.process.wait(WAIT), Some(11));
+    assert!(matches!(child.served.join().unwrap(), Error::Closed));
+    // The renderer's lock `q` leaves the managers with it.
+    let q = local.request(LOCK_KEY, lock_request("q", "tab"), &inbox);
+    assert!(inbox.take().is_empty());
+    drop(Arc::into_inner(child.host).expect("only the test holds the host"));
+    woken.recv_timeout(WAIT).unwrap();
+    assert_eq!(inbox.take(), [(q, LockNews::Granted)]);
+    let (held, pending) = local.query(LOCK_KEY);
+    assert_eq!((held.len(), pending.len()), (2, 0));
+    assert!(held.iter().all(|l| l.client == "tab"));
+}
+
+fn local_services() -> LocalServices {
+    local().services
 }
 
 fn broadcast_local() -> (Arc<LocalBroadcast>, LocalServices) {
@@ -1053,6 +1154,30 @@ fn net_child(port: &RendererPort, hang: &str) -> i32 {
     }
     if net.user_agent().value.is_empty() {
         return 56;
+    }
+
+    // The Cookie Store API: a watch's changes are pushed down the pipe, and a query reads the jar.
+    let (changed, changes) = mpsc::channel();
+    let changed = std::sync::Mutex::new(changed);
+    let watch = net.watch_cookies(
+        &context,
+        Arc::new(move |c| changed.lock().unwrap().send(c).is_ok()),
+    );
+    net.set_document_cookie("b=2", &context);
+    match changes.recv_timeout(Duration::from_secs(10)) {
+        Ok(c) if c.len() == 1 && c[0].name == "b" && c[0].value == "2" && !c[0].deleted => {}
+        _ => return 57,
+    }
+    let pairs = [("a", "1"), ("b", "2")].map(|(a, b)| (a.to_owned(), b.to_owned()));
+    if net.script_cookies(&context) != pairs {
+        return 58;
+    }
+    net.unwatch_cookies(watch);
+    net.set_document_cookie("c=3", &context);
+    // (the query is answered after the unwatch is served: nothing more comes)
+    let _ = net.script_cookies(&context);
+    if changes.recv_timeout(Duration::from_millis(200)).is_ok() {
+        return 59;
     }
 
     // A WebSocket connection to nothing fails, and says so through the pipe.
