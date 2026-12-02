@@ -487,6 +487,17 @@ every_variant!(tab_command: TabCommand, [
     TabCommand::ColorScheme(_) => TabCommand::ColorScheme(true),
     TabCommand::Shown(_) => TabCommand::Shown(false),
     TabCommand::Fullscreen(_) => TabCommand::Fullscreen(true),
+    TabCommand::Geolocation { .. } => TabCommand::Geolocation {
+        id: 3,
+        news: snowlark_page::GeolocationNews::Position(snowlark_page::GeolocationFix {
+            latitude: 59.3,
+            longitude: 18.1,
+            accuracy: 12.0,
+            altitude: Some(20.0),
+            heading: None,
+            ..Default::default()
+        }),
+    },
     TabCommand::FillPassword(_) => TabCommand::FillPassword(snowlark_page::passwords::PasswordFill {
         origin: "https://a.example".into(),
         username_field: Some(1),
@@ -572,6 +583,12 @@ every_variant!(tab_event: TabEvent, [
     TabEvent::Passwords(_) => TabEvent::Passwords(snowlark_page::passwords::PasswordEvent::Rendered(vec![
         snowlark_page::passwords::FormData::default(),
     ])),
+    TabEvent::Geolocation(_) => TabEvent::Geolocation(snowlark_page::GeolocationAsk::Start {
+        id: 4,
+        origin: "https://a.example".into(),
+        high_accuracy: true,
+        watch: true,
+    }),
     TabEvent::NavigationReady(_) => TabEvent::NavigationReady(9),
     TabEvent::Hover { .. } => TabEvent::Hover {
         cursor: Cursor::Hand,

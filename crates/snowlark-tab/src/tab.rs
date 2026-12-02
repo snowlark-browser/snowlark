@@ -110,6 +110,12 @@ pub enum TabCommand {
     /// The browser's password manager fills a saved login into the page (its values hidden from
     /// script until the user activates the page).
     FillPassword(snowlark_page::passwords::PasswordFill),
+    /// The browser's answer to a [`TabEvent::Geolocation`] ask `id` (the permission, then
+    /// positions or a failure), or under `id` 0 a change of the permission's state.
+    Geolocation {
+        id: u64,
+        news: snowlark_page::GeolocationNews,
+    },
     /// The browser's answer to [`TabEvent::OpenWindow`]: it shows the page's window `window` as
     /// its tab `tab`, laid out in `device`. The renderer serves that tab as a view of this tab's
     /// page (its events go up as `tab`'s), and the browser sends the tab's commands here as
@@ -273,6 +279,9 @@ pub enum TabEvent {
     Fullscreen(bool),
     /// The top-level document's login forms, for the browser's password manager (`docs/password-manager.md`).
     Passwords(snowlark_page::passwords::PasswordEvent),
+    /// The page asks for the user's location (its permission, then positions), or stops asking;
+    /// the browser answers with [`TabCommand::Geolocation`].
+    Geolocation(snowlark_page::GeolocationAsk),
     /// The browser's own: the response of the navigation numbered so has its head (or failed),
     /// for the tab's host to decide on. Never a renderer's: one that sends it dies.
     NavigationReady(u64),
@@ -1685,6 +1694,7 @@ impl TabRenderer {
             TabCommand::ContextMenu(at) => self.driver.context_menu_at(at),
             TabCommand::Fullscreen(on) => self.driver.fullscreen(on),
             TabCommand::FillPassword(fill) => self.driver.fill_password(&fill),
+            TabCommand::Geolocation { id, news } => self.driver.geolocation_news(id, news),
             TabCommand::ColorScheme(dark) => {
                 self.driver.set_color_scheme(dark);
                 self.needs_paint = true;
@@ -1813,6 +1823,7 @@ impl TabRenderer {
             | TabCommand::Devtools(_)
             | TabCommand::Fullscreen(_)
             | TabCommand::FillPassword(_)
+            | TabCommand::Geolocation { .. }
             | TabCommand::ClearSiteData(_)
             | TabCommand::ColorScheme(_)
             | TabCommand::Wake
@@ -1985,6 +1996,9 @@ impl TabRenderer {
         // the login as the document that submitted it, before any response can commit)
         for e in self.driver.take_password_events() {
             self.event(TabEvent::Passwords(e));
+        }
+        for ask in self.driver.take_geolocation_asks() {
+            self.event(TabEvent::Geolocation(ask));
         }
         for begin in self.driver.take_begun_navigations() {
             self.event(TabEvent::BeginNavigation(Box::new(begin)));

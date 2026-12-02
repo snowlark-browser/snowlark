@@ -700,6 +700,14 @@ pub trait TabDriver {
     /// Fills a saved login the browser's password manager chose.
     fn fill_password(&mut self, _fill: &snowlark_page::passwords::PasswordFill) {}
 
+    /// What the page asked of the browser's location service since the last call.
+    fn take_geolocation_asks(&mut self) -> Vec<snowlark_page::GeolocationAsk> {
+        Vec::new()
+    }
+
+    /// The browser's answer to a location ask (`id` 0: the permission changed).
+    fn geolocation_news(&mut self, _id: u64, _news: snowlark_page::GeolocationNews) {}
+
     /// Scrolls a scroll container by `delta`; whether it moved.
     fn scroll_container(&mut self, node: NodeId, delta: Point) -> bool;
 

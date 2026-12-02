@@ -27,6 +27,7 @@ mod fullscreen;
 mod hang_ui;
 mod history_ui;
 pub mod incognito;
+mod location_ui;
 pub(crate) mod node_menu;
 mod passwords_page_ui;
 mod passwords_ui;
@@ -399,6 +400,9 @@ pub struct Browser {
     )>,
     /// Submitted logins waiting for the next page of their tab.
     pending_logins: crate::passwords::PendingLogins,
+    /// The pages' location requests, the location prompt and the system's locator
+    /// (`location_ui`).
+    location: location_ui::Location,
     /// The saved passwords (`None` in an Incognito window: it neither saves nor fills).
     passwords: Option<Arc<std::sync::Mutex<crate::passwords::PasswordStore>>>,
     /// The updates' prompt (`update_ui`).
@@ -469,7 +473,12 @@ impl Browser {
             partition.cdm.pictures(),
         ));
         let (events_tx, events) = snowlark_ipc::channel();
-        let settings = profile.settings();
+        let mut settings = profile.settings();
+        if partition.is_off_the_record() {
+            // (an Incognito window keeps the sites blocked from knowing the location, not the
+            // ones allowed: they ask again)
+            settings.location_sites.retain(|_, allowed| !*allowed);
+        }
         let dark = settings.theme.is_dark(window::system_uses_dark_theme());
         let internal = Arc::new(std::sync::Mutex::new(settings_ui::InternalState {
             settings: settings.clone(),
@@ -653,6 +662,7 @@ impl Browser {
             restore_bubble: None,
             password_bubble: None,
             pending_logins: Default::default(),
+            location: Default::default(),
             passwords,
             update_bubble: None,
             seen_update_generation: 0,
@@ -1355,6 +1365,7 @@ impl Browser {
             b.place(area);
         }
         self.place_password_bubble(area);
+        self.place_location_bubble(area);
         if let Some(b) = &mut self.update_bubble {
             b.place(area, &self.fonts);
         }
@@ -1492,6 +1503,7 @@ impl Browser {
                 }
                 TabEvent::Fullscreen(on) => self.tab_asks_fullscreen(window, id, on),
                 TabEvent::Passwords(e) => self.tab_passwords(i, id, e),
+                TabEvent::Geolocation(ask) => self.tab_geolocation(id, ask),
                 TabEvent::Traverse(steps) => {
                     let tab = &mut self.tabs.get_mut(i).unwrap().tab;
                     tab.go(steps);
@@ -1878,6 +1890,7 @@ impl Browser {
         }
         self.paint_restore_bubble(&mut b, &theme);
         self.paint_password_bubble(&mut b, &theme);
+        self.paint_location_bubble(&mut b, &theme);
         self.paint_update_bubble(&mut b, &theme);
         self.paint_fullscreen_bubble(&mut b);
         if let Some(c) = &self.tab_card {
@@ -1971,6 +1984,7 @@ impl Browser {
             || self.blocker_panel_move(p)
             || self.restore_bubble_move(p)
             || self.password_bubble_move(p)
+            || self.location_bubble_move(p)
             || self.update_bubble_move(p)
             || self.task_manager_move(p)
         {
@@ -2191,6 +2205,9 @@ impl Browser {
             return;
         }
         if self.password_bubble_press(cp) {
+            return;
+        }
+        if self.location_bubble_press(cp) {
             return;
         }
         if self.update_bubble_press(window, cp) {
@@ -3104,6 +3121,7 @@ impl WindowHandler for Browser {
                 self.take_shared(window);
                 self.take_picked_download_dir();
                 self.take_password_verification();
+                self.take_location_readings();
                 self.drain_tab_events(window);
                 if self.current.is_none() {
                     // (chosen in the tools' window's menus)

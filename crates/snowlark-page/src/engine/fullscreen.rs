@@ -17,8 +17,7 @@
 //! viewport is no longer fullscreen and the engine fully exits fullscreen. Without an embedder that
 //! answers (the headless modes) the engine answers itself, in a task.
 //!
-//! Not implemented: popovers (the "hide all popovers" steps), the `Permissions-Policy` header,
-//! screen orientation locks.
+//! Not implemented: popovers (the "hide all popovers" steps), screen orientation locks.
 
 use rustc_hash::FxHashSet;
 use snowlark_bindings::rt::{self, Cx, Handle, JsPromise};

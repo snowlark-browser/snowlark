@@ -60,6 +60,8 @@ pub const MAX_ICON: u32 = 4096;
 /// The most login forms, and fields in one, a password form report may hold.
 pub const MAX_PASSWORD_FORMS: usize = 64;
 pub const MAX_PASSWORD_FIELDS: usize = 512;
+/// The longest origin a location ask may name (bytes).
+pub const MAX_ORIGIN: usize = 2048;
 
 /// The tab's messages from the browser to its renderer.
 #[derive(Debug, Serialize, Deserialize)]
@@ -791,6 +793,7 @@ pub(crate) fn check_event(
         | TabEvent::Traverse(_)
         | TabEvent::Fullscreen(_)
         | TabEvent::Passwords(_)
+        | TabEvent::Geolocation(_)
         | TabEvent::Devtools(_) = event
         {
             return Err(format!("a page's own event from view tab {of}"));
@@ -800,6 +803,20 @@ pub(crate) fn check_event(
         let side = |v: f32| v.is_finite() && (0.0..=crate::tab::MAX_WINDOW_SIDE).contains(&v);
         if !side(size.0) || !side(size.1) {
             return Err(format!("a window of {size:?}"));
+        }
+    }
+    if let TabEvent::Geolocation(
+        snowlark_page::GeolocationAsk::Start { origin, .. }
+        | snowlark_page::GeolocationAsk::Query { origin, .. },
+    ) = event
+    {
+        // (the browser compares it with the tab's own origin: one longer than a URL can be is
+        // not a page's)
+        if origin.len() > MAX_ORIGIN {
+            return Err(format!(
+                "a location ask for an origin of {} bytes",
+                origin.len()
+            ));
         }
     }
     if let TabEvent::Passwords(p) = event {

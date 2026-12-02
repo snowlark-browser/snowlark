@@ -74,6 +74,29 @@ pub struct PageDriver {
         std::sync::Weak<snowlark_layout::Fragment<snowlark_render::RenderStyle>>,
         bool,
     )>,
+    /// The page's location asks, for the browser (its permission prompt and location service).
+    geolocation: Arc<GeolocationAsks>,
+}
+
+/// The page's [`snowlark_page::GeolocationSource`]: its asks go up to the browser as tab events
+/// ([`TabDriver::take_geolocation_asks`]), and the browser's answers come back as tab commands.
+#[derive(Default)]
+struct GeolocationAsks(std::sync::Mutex<Vec<snowlark_page::GeolocationAsk>>);
+
+impl GeolocationAsks {
+    fn take(&self) -> Vec<snowlark_page::GeolocationAsk> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl snowlark_page::GeolocationSource for GeolocationAsks {
+    fn ask(
+        &self,
+        ask: snowlark_page::GeolocationAsk,
+        _inbox: &Arc<snowlark_page::GeolocationInbox>,
+    ) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(ask);
+    }
 }
 
 /// The driver's state of one top-level document shown: the page's own or a hosted window's.
@@ -287,6 +310,9 @@ impl PageDriver {
         // (the async Clipboard API reaches the window's clipboard)
         page.engine()
             .set_clipboard(Some(Arc::new(PageClipboard(ctx.clipboard.clone()))));
+        // (the user's location is the browser's to give: it asks the user, then the system)
+        let geolocation = Arc::new(GeolocationAsks::default());
+        page.engine().set_geolocation(Some(geolocation.clone()));
         let intercepted: Rc<RefCell<Vec<(usize, Url)>>> = Rc::default();
         let sink = intercepted.clone();
         page.engine().set_navigation_filter(
@@ -332,6 +358,7 @@ impl PageDriver {
             begun: Vec::new(),
             find: None,
             find_sent: None,
+            geolocation,
             views: std::collections::HashMap::new(),
             in_view: None,
             scanned: None,
@@ -1092,6 +1119,14 @@ impl TabDriver for PageDriver {
 
     fn fill_password(&mut self, fill: &snowlark_page::passwords::PasswordFill) {
         self.page.engine().fill_password(fill);
+    }
+
+    fn take_geolocation_asks(&mut self) -> Vec<snowlark_page::GeolocationAsk> {
+        self.geolocation.take()
+    }
+
+    fn geolocation_news(&mut self, id: u64, news: snowlark_page::GeolocationNews) {
+        self.page.engine().geolocation_news(id, news);
     }
 
     fn reload(&mut self, url: Url) {

@@ -78,6 +78,10 @@ fn class(o: &Object) -> Class {
             None => Class::Weak,
         },
         Object::DomImplementation { document } => Class::Owned(*document),
+        Object::PermissionStatus(s) => match s.doc {
+            Some(doc) => Class::Owned(doc),
+            None => Class::Weak,
+        },
         Object::Collection(c) => match c.live_anchor() {
             Some(owner) => Class::Owned(owner),
             None => Class::Weak,
@@ -109,7 +113,6 @@ fn class(o: &Object) -> Class {
         | Object::TrustedScriptUrl(_)
         | Object::PerformanceEntry(_)
         | Object::PerformanceServerTiming(_)
-        | Object::PermissionStatus(_)
         | Object::GeolocationPosition(_)
         | Object::GeolocationCoordinates(_)
         | Object::GeolocationPositionError(_)

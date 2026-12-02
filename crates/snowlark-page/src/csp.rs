@@ -255,6 +255,9 @@ impl Engine {
             }
             return;
         }
+        // (HTML "create and initialize a Document object" step: "the permissions policy" from the
+        // response's `Permissions-Policy` header)
+        self.declare_permissions_policy(doc, &head.headers);
         // HTML "create a policy container from a fetch response": the referrer policy is the
         // response's `Referrer-Policy` header's.
         let referrer_policy = snowlark_net::referrer::parse_referrer_policy_header(&head.headers);

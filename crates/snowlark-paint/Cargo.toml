@@ -55,6 +55,8 @@ version = "0.62"
 features = [
     # The PDF viewer's rasterizer (`pdf`).
     "Data_Pdf",
+    # The system's location service (`location`).
+    "Devices_Geolocation",
     "Foundation",
     # Windows Hello's check before the passwords page reveals a password (`window::verify_user`).
     "Security_Credentials_UI",

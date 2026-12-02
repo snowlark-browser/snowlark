@@ -44,14 +44,11 @@ impl Browser {
         };
         let x = self.layout().site_info.x;
         self.close_popup();
-        self.site_info = Some(SiteInfo::new(
-            &url,
-            error_page,
-            tls,
-            cookies,
-            x,
-            self.content_dips(),
-        ));
+        let location = self.active_location();
+        self.site_info = Some(
+            SiteInfo::new(&url, error_page, tls, cookies, x, self.content_dips())
+                .with_location(location),
+        );
         self.overlay_dirty = true;
         self.chrome_dirty = true;
     }
@@ -111,6 +108,14 @@ impl Browser {
             Some(SiteHit::Settings) => {
                 self.close_site_info();
                 self.run(window, Command::Settings);
+            }
+            Some(SiteHit::ResetLocation) => {
+                let origin = s.location.as_ref().map(|(o, _)| o.clone());
+                if let Some(origin) = origin {
+                    self.reset_location(&origin);
+                }
+                // (the panel again, without the row)
+                self.open_site_info();
             }
             None => {}
         }

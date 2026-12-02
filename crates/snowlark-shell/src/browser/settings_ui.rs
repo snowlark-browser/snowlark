@@ -357,6 +357,9 @@ impl Browser {
         if before.theme != self.settings.theme {
             self.update_theme(window);
         }
+        if before.location_sites != self.settings.location_sites {
+            self.location_settings_changed();
+        }
         self.refresh_settings_pages();
         self.chrome_dirty = true;
         self.overlay_dirty = true;
@@ -382,6 +385,9 @@ impl Browser {
         }
         if before.theme != self.settings.theme {
             self.update_theme(window);
+        }
+        if before.location_sites != self.settings.location_sites {
+            self.location_settings_changed();
         }
         self.refresh_settings_pages();
         self.chrome_dirty = true;

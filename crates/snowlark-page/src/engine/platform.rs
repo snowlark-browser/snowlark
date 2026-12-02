@@ -330,7 +330,7 @@ impl Engine {
     }
 
     /// Permissions §? `query()`: the descriptor's name, a registered one, and its state.
-    fn permission_status(&self, cx: &mut Cx, desc: &JsObject) -> rt::Result<Handle> {
+    fn permission_name(&self, cx: &mut Cx, desc: &JsObject) -> rt::Result<String> {
         let name = {
             let scope = cx.scope();
             let o = v8::Local::new(scope, desc.global());
@@ -341,14 +341,26 @@ impl Engine {
             }
             v.to_rust_string_lossy(scope)
         };
-        let state = permission_state(&name).ok_or_else(|| {
-            Error::Type(format!("'{name}' is not a valid permission name").into())
-        })?;
-        Ok(self.alloc(Object::PermissionStatus(Box::new((name, state)))))
+        if permission_state(&name).is_none() {
+            return Err(Error::Type(
+                format!("'{name}' is not a valid permission name").into(),
+            ));
+        }
+        Ok(name)
     }
 }
 
+/// A `PermissionStatus`: the permission's name, its state, and the document of the global that
+/// asked (none in a worker).
+pub struct Status {
+    pub name: String,
+    pub state: PermissionState,
+    pub doc: Option<NodeId>,
+}
+
 impl PermissionsImpl for Engine {
+    /// Permissions §? `query()`: "geolocation" is the embedder's to answer (the browser's
+    /// per-origin decision), in a task; every other permission has the state it always has here.
     fn query(
         &self,
         cx: &mut Cx,
@@ -356,10 +368,25 @@ impl PermissionsImpl for Engine {
         permission_desc: JsObject,
     ) -> rt::Result<JsPromise> {
         let p = JsPromise::new(cx).ok_or(Error::Pending)?;
-        match self.permission_status(cx, &permission_desc) {
-            Ok(status) => p.resolve(cx, status),
-            Err(e) => p.reject(cx, e),
+        let name = match self.permission_name(cx, &permission_desc) {
+            Ok(name) => name,
+            Err(e) => {
+                p.reject(cx, e);
+                return Ok(p);
+            }
+        };
+        let doc = self.current_document(cx).ok();
+        if let ("geolocation", Some(doc)) = (name.as_str(), doc) {
+            self.geolocation_query(cx, doc, p.clone());
+            return Ok(p);
         }
+        let state = permission_state(&name).unwrap_or(PermissionState::Denied);
+        let status = self.alloc(Object::PermissionStatus(Box::new(Status {
+            name,
+            state,
+            doc,
+        })));
+        p.resolve(cx, status);
         Ok(p)
     }
     /// Permissions (request): this engine shows no prompt: the state as it is.
@@ -384,13 +411,13 @@ impl PermissionsImpl for Engine {
 impl PermissionStatusImpl for Engine {
     fn state(&self, this: Handle) -> PermissionState {
         match &*self.obj(this) {
-            Object::PermissionStatus(s) => s.1,
+            Object::PermissionStatus(s) => s.state,
             _ => PermissionState::Denied,
         }
     }
     fn name(&self, this: Handle) -> DomStr<'_> {
         match &*self.obj(this) {
-            Object::PermissionStatus(s) => DomStr::Owned(s.0.clone()),
+            Object::PermissionStatus(s) => DomStr::Owned(s.name.clone()),
             _ => DomStr::Borrowed(""),
         }
     }

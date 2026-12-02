@@ -4,7 +4,8 @@
 
 //! The site information panel: the button at the start of the address bar opens it under itself.
 //! It says whether the connection to the site is private, how many cookies the site keeps, and
-//! offers to clear the site's data (after a confirmation the window asks for). On a secure page the
+//! offers to clear the site's data (after a confirmation the window asks for); when the user answered
+//! the site's location prompt, it says how and offers to reset it. On a secure page the
 //! connection's row opens a second page, Security, which says what the private connection means
 //! and offers the certificate the network verified for it ("Certificate is valid", which opens the
 //! certificate viewer).
@@ -69,6 +70,8 @@ pub enum SiteHit {
     Back,
     /// "Certificate is valid": opens the certificate viewer.
     Certificate,
+    /// The location row's Reset: the site asks again.
+    ResetLocation,
 }
 
 #[derive(Clone, Debug)]
@@ -86,6 +89,8 @@ pub struct SiteInfo {
     issuer: Option<String>,
     /// The Security page's explanation, in lines that fit.
     detail_lines: Vec<String>,
+    /// The user's answer to the site's location prompt: its origin, and whether it was Allow.
+    pub location: Option<(String, bool)>,
 }
 
 impl SiteInfo {
@@ -122,7 +127,21 @@ impl SiteInfo {
             tls,
             issuer,
             detail_lines: Vec::new(),
+            location: None,
         }
+    }
+
+    /// The panel with a row for the user's answer to the site's location prompt.
+    pub fn with_location(mut self, location: Option<(String, bool)>) -> SiteInfo {
+        self.location = location;
+        self.rect.height = self.main_height();
+        self
+    }
+
+    /// The main page's height: its rows and the settings link.
+    fn main_height(&self) -> f32 {
+        let rows = if self.location.is_some() { 3.0 } else { 2.0 };
+        HEADER + rows * ROW + 44.0
     }
 
     /// Shows `page` (the panel keeps its place and width; its height follows the page).
@@ -130,7 +149,7 @@ impl SiteInfo {
         self.page = page;
         self.hover = None;
         self.rect.height = match page {
-            Page::Main => HEADER + 2.0 * ROW + 44.0,
+            Page::Main => self.main_height(),
             Page::Security => {
                 let room = self.rect.width - 56.0 - 16.0;
                 self.detail_lines =
@@ -205,6 +224,17 @@ impl SiteInfo {
         )
     }
 
+    fn reset_location_rect(&self, fonts: &Fonts) -> Rect {
+        let w = widgets::button_width(fonts, "Reset");
+        let row = self.rect.y + HEADER + 2.0 * ROW;
+        Rect::new(
+            self.rect.right() - 16.0 - w,
+            row + (ROW - 30.0) / 2.0,
+            w,
+            30.0,
+        )
+    }
+
     fn settings_rect(&self) -> Rect {
         Rect::new(
             self.rect.x + 8.0,
@@ -222,6 +252,8 @@ impl SiteInfo {
             Page::Main => {
                 if self.can_clear() && self.clear_rect(fonts).contains(p) {
                     Some(SiteHit::Clear)
+                } else if self.location.is_some() && self.reset_location_rect(fonts).contains(p) {
+                    Some(SiteHit::ResetLocation)
                 } else if self.settings_rect().contains(p) {
                     Some(SiteHit::Settings)
                 } else if self.has_security_page() && self.connection_rect().contains(p) {
@@ -380,6 +412,31 @@ impl SiteInfo {
                 "Clear…",
                 false,
                 self.hover == Some(SiteHit::Clear),
+            );
+        }
+        // The answer to the site's location prompt.
+        if let Some((_, allowed)) = &self.location {
+            let y = y + ROW;
+            fonts.icon(
+                b,
+                glyph::INFO,
+                Point::new(r.x + 30.0, y + ROW / 2.0),
+                15.0,
+                t.text_dim,
+            );
+            let reset = self.reset_location_rect(fonts);
+            let room = reset.x - x - 8.0;
+            fonts.label(b, "Location", x, y + 19.0, 13.5, t.text, room);
+            let what = if *allowed { "Allowed" } else { "Blocked" };
+            fonts.label(b, what, x, y + 38.0, 12.0, t.text_dim, room);
+            widgets::draw_button(
+                b,
+                fonts,
+                t,
+                reset,
+                "Reset",
+                false,
+                self.hover == Some(SiteHit::ResetLocation),
             );
         }
         b.fill_rect(Rect::new(r.x, r.bottom() - 46.0, r.width, 1.0), t.separator);
@@ -582,5 +639,27 @@ mod tests {
         );
         s.show(Page::Main, &fonts);
         assert_eq!(s.hit(at(back), &fonts), None);
+    }
+
+    /// A site the user answered the location prompt for: a row says how, with a Reset.
+    #[test]
+    fn the_location_row() {
+        let fonts = Fonts::new(Arc::new(snowlark_paint::TextEngine::new().unwrap()));
+        let area = Size::new(1000.0, 700.0);
+        let plain = SiteInfo::new("https://a.example/", false, None, 0, 100.0, area);
+        let s = SiteInfo::new("https://a.example/", false, None, 0, 100.0, area)
+            .with_location(Some(("https://a.example".into(), true)));
+        assert_eq!(s.rect.height, plain.rect.height + ROW);
+        let reset = s.reset_location_rect(&fonts);
+        assert!(s.rect.contains(Point::new(reset.right(), reset.bottom())));
+        let p = Point::new(reset.x + 5.0, reset.y + 5.0);
+        assert_eq!(s.hit(p, &fonts), Some(SiteHit::ResetLocation));
+        assert_ne!(plain.hit(p, &fonts), Some(SiteHit::ResetLocation));
+        // (the settings link stays at the bottom)
+        let set = s.settings_rect();
+        assert_eq!(
+            s.hit(Point::new(set.x + 5.0, set.y + 5.0), &fonts),
+            Some(SiteHit::Settings)
+        );
     }
 }

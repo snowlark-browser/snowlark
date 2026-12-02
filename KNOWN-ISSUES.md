@@ -232,9 +232,12 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (ref 762)
 - **Web Locks.** A worker's locks are not released when the page that started it goes, and a lock name with
   an unpaired surrogate comes back changed. (ref 1091)
-- **Geolocation, Media Session, ReportingObserver.** The APIs exist but nothing is behind them in the browser:
-  every location request is denied, no media key or control calls a Media Session handler, and only Content
-  Security Policy violations are reported to a `ReportingObserver`. (ref 1087)
+- **Media Session, ReportingObserver.** The APIs exist but nothing is behind them in the browser: no media key
+  or control calls a Media Session handler, and only Content Security Policy violations are reported to a
+  `ReportingObserver`. (ref 1087)
+- **Geolocation.** A worker's `navigator.permissions.query()` for "geolocation" says "denied";
+  `PositionOptions.accuracyMode` is not supported; on Linux there is no location service, so every request fails
+  with `POSITION_UNAVAILABLE`. (ref 1094)
 
 ## SVG
 

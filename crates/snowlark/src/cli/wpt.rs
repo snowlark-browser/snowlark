@@ -277,7 +277,11 @@ pub fn run(args: &[String]) -> i32 {
                 let mut done: Option<String> = None;
                 let mut over = false;
                 // (testdriver's clicks, keys and actions enter through the page's input)
-                let mut input = snowlark_tab::webdriver_actions::Player::new();
+                // (and its permission and geolocation commands set the page's location source:
+                // positions as WebDriver BiDi emulates them, never the machine's)
+                let geolocation = Arc::new(snowlark_page::AutomationGeolocation::default());
+                page.engine().set_geolocation(Some(geolocation.clone()));
+                let mut input = snowlark_tab::webdriver_actions::Player::with_geolocation(geolocation);
                 snowlark_tab::webdriver_actions::run_until(&mut page, t0 + limit, &mut input, |p| {
                     if watch.terminated.load(Ordering::Relaxed) || snowlark_js::guard::failed() {
                         return true;

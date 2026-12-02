@@ -12,6 +12,7 @@
 //! again with the new values. No script-visible surface is involved: a web page can neither read
 //! nor change the settings (its navigations to `snowlark:` addresses are dropped).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -194,6 +195,10 @@ pub struct Settings {
     /// logins fill either way).
     #[serde(default = "yes")]
     pub offer_passwords: bool,
+    /// The sites (origins) the user allowed to know their location (`true`) or blocked from
+    /// asking (`false`), in the location prompt; the others ask.
+    #[serde(default)]
+    pub location_sites: BTreeMap<String, bool>,
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
 }
@@ -226,6 +231,7 @@ impl Default for Settings {
             download_ask: false,
             os_password: None,
             offer_passwords: true,
+            location_sites: BTreeMap::new(),
             other: Default::default(),
         }
     }
@@ -321,6 +327,20 @@ impl Settings {
         true
     }
 
+    /// The user's answer to `origin`'s location prompt: allowed, blocked, or `None` (it asks).
+    pub fn location(&self, origin: &str) -> Option<bool> {
+        self.location_sites.get(origin).copied()
+    }
+
+    /// Remembers the user's answer to `origin`'s location prompt (`None`: forgets it, so the site
+    /// asks again). Returns whether that changed anything.
+    pub fn set_location(&mut self, origin: &str, allowed: Option<bool>) -> bool {
+        match allowed {
+            Some(a) => self.location_sites.insert(origin.to_owned(), a) != Some(a),
+            None => self.location_sites.remove(origin).is_some(),
+        }
+    }
+
     pub fn engine(&self) -> &'static SearchEngine {
         search_engine(&self.search_engine)
     }
@@ -363,6 +383,9 @@ impl Settings {
                 "verticalTabs" => self.vertical_tabs = v == "1",
                 "updateCheck" => self.update_check = Some(v == "1"),
                 "downloadAsk" => self.download_ask = v == "1",
+                "locationReset" => {
+                    self.set_location(&v, None);
+                }
                 _ => {}
             }
         }
@@ -645,8 +668,33 @@ fn blocking_card(info: &BlockingInfo) -> String {
     )
 }
 
-/// Privacy and security: the sites with cookies and clearing them; content blocking.
-fn privacy_page(info: &PageInfo) -> String {
+/// Site permissions, a card of Privacy and security (`#location`): the sites allowed to know the
+/// user's location or blocked from asking, each with a reset.
+fn location_card(s: &Settings) -> String {
+    let at = form(Category::Privacy);
+    let sites: String = if s.location_sites.is_empty() {
+        "<p class=hint>No site has asked yet.</p>".to_owned()
+    } else {
+        s.location_sites
+            .iter()
+            .map(|(site, allowed)| {
+                let site = escape_html(site);
+                let what = if *allowed { "Allowed" } else { "Blocked" };
+                format!(
+                    "{at}<div class=site><input type=hidden name=locationReset value='{site}'><span>{site}</span><span class=hint>{what}</span><button>Reset</button></div></form>"
+                )
+            })
+            .collect()
+    };
+    format!(
+        "<div class=card id=location><h2>Location</h2>\
+<p class=hint>Sites you allowed to know your location, or blocked from asking. A site you reset asks again.</p>{sites}</div>"
+    )
+}
+
+/// Privacy and security: the sites with cookies and clearing them; site permissions; content
+/// blocking.
+fn privacy_page(s: &Settings, info: &PageInfo) -> String {
     let at = form(Category::Privacy);
     let sites: String = if info.sites.is_empty() {
         "<p class=hint>No site keeps cookies.</p>".to_owned()
@@ -671,7 +719,8 @@ fn privacy_page(info: &PageInfo) -> String {
 <span class=sub>Delete history, cookies, cache, and more</span></span><span class=chevron aria-hidden=true>&#x203A;</span></a></div>\
 <div class=card><h2>Cookies and site data</h2>\
 <p class=hint>Sites with cookies. The site information panel, at the start of the address bar, clears the site shown.</p>{sites}\
-{at}<input type=hidden name=clearAll value=1><p><button>Clear cookies and site data of all sites…</button></p></form></div>{blocking}",
+{at}<input type=hidden name=clearAll value=1><p><button>Clear cookies and site data of all sites…</button></p></form></div>{location}{blocking}",
+        location = location_card(s),
         blocking = info.blocking.as_ref().map(blocking_card).unwrap_or_default(),
         clear = crate::clear_data::CLEAR_PAGE,
     )
@@ -873,7 +922,7 @@ pub fn settings_html(s: &Settings, dark: bool, info: &PageInfo) -> String {
             c.title()
         ));
         let body = match c {
-            Category::Privacy => privacy_page(info),
+            Category::Privacy => privacy_page(s, info),
             Category::Appearance => appearance_page(s),
             Category::Search => search_page(s),
             Category::Startup => startup_page(s),
@@ -1060,6 +1109,23 @@ pub fn settings_file(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn location_answers_are_kept_and_reset_from_the_page() {
+        let mut s = Settings::default();
+        assert_eq!(s.location("https://maps.example"), None);
+        assert!(s.set_location("https://maps.example", Some(true)));
+        assert!(!s.set_location("https://maps.example", Some(true)));
+        assert!(s.set_location("https://ads.example", Some(false)));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.location("https://maps.example"), Some(true));
+        assert_eq!(back.location("https://ads.example"), Some(false));
+        let html = settings_html(&s, false, &PageInfo::default());
+        assert!(html.contains("name=locationReset value='https://maps.example'"));
+        assert!(s.apply_query("at=privacy&locationReset=https%3A%2F%2Fmaps.example"));
+        assert_eq!(s.location("https://maps.example"), None);
+        assert_eq!(s.location("https://ads.example"), Some(false));
+    }
 
     #[test]
     fn muted_sites_are_kept() {

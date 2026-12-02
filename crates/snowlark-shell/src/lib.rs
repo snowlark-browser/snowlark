@@ -50,6 +50,7 @@ pub mod history;
 pub mod history_page;
 pub mod incognito_page;
 pub mod local_storage;
+pub mod location_bubble;
 pub mod menu;
 pub mod partition;
 pub mod password_bubble;

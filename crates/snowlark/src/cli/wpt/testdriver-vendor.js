@@ -206,7 +206,72 @@
     return submit(lines, []);
   };
 
-  internal.set_permission = function () {
-    return Promise.reject(new Error("snowlark testdriver: permissions are not supported"));
+  // Commands for the page's location source: the runner reads `__snowlarkWptCommand` between event
+  // loop turns, clears it, and calls `__snowlarkWptCommandDone(error)`. Neither is enumerable.
+  var commands = Promise.resolve();
+  function command(text) {
+    if (window.top !== window) {
+      return Promise.reject(new Error("snowlark testdriver: commands are sent from the top-level window only"));
+    }
+    var run = function () {
+      return new Promise(function (resolve, reject) {
+        Object.defineProperty(window, "__snowlarkWptCommandDone", {
+          configurable: true,
+          writable: true,
+          value: function (error) {
+            delete window.__snowlarkWptCommandDone;
+            if (error) reject(new Error("snowlark testdriver: " + error));
+            else resolve();
+          },
+        });
+        Object.defineProperty(window, "__snowlarkWptCommand", {
+          configurable: true,
+          writable: true,
+          value: text,
+        });
+      });
+    };
+    var p = commands.then(run, run);
+    commands = p.catch(function () {});
+    return p;
+  }
+
+  // Permissions §"set permission": only "geolocation" is the runner's to set.
+  function setPermission(params, origin) {
+    var name = params && params.descriptor && params.descriptor.name;
+    if (name !== "geolocation") {
+      return Promise.reject(new Error("snowlark testdriver: the permission " + name + " is not supported"));
+    }
+    var state = params.state;
+    if (state !== "granted" && state !== "denied" && state !== "prompt") {
+      return Promise.reject(new Error("snowlark testdriver: invalid permission state " + state));
+    }
+    return command("permission " + state + " " + (origin || window.location.origin));
+  }
+
+  internal.set_permission = function (params) {
+    return setPermission(params, null);
   };
+
+  if (internal.bidi) {
+    if (internal.bidi.permissions) {
+      internal.bidi.permissions.set_permission = function (params) {
+        return setPermission(params, params && params.origin);
+      };
+    }
+    if (internal.bidi.emulation) {
+      // WebDriver BiDi `emulation.setGeolocationOverride` for this page.
+      internal.bidi.emulation.set_geolocation_override = function (params) {
+        params = params || {};
+        if (params.error) return command("geolocation error " + params.error.type);
+        var c = params.coordinates;
+        if (!c) return command("geolocation none");
+        var v = function (x) {
+          return x === undefined || x === null ? "-" : String(Number(x));
+        };
+        return command(["geolocation", v(c.latitude), v(c.longitude), v(c.accuracy), v(c.altitude),
+          v(c.altitudeAccuracy), v(c.heading), v(c.speed)].join(" "));
+      };
+    }
+  }
 })();

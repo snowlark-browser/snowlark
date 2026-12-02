@@ -185,8 +185,9 @@ pub enum Object {
     NavigatorUAData,
     Clipboard,
     Permissions,
-    /// A `PermissionStatus`: its name and state.
-    PermissionStatus(Box<(String, snowlark_bindings::generated::PermissionState)>),
+    /// A `PermissionStatus`: its name, state and document (it lives as long as the document, so a
+    /// change of its state can still fire `change` at it).
+    PermissionStatus(Box<platform::Status>),
     /// HTML §8.9.1.6: a window's PluginArray and MimeTypeArray, and its PDF viewer plugin and MIME
     /// type objects (`index` into their lists).
     PluginArray {

@@ -336,11 +336,42 @@ pub struct Player {
     last_press: Option<(Instant, Point, u16)>,
     /// The test's clipboard (text and markup): what a copy or cut key put there, for a paste key.
     clipboard: (Option<String>, Option<String>),
+    /// The page's location source, which testdriver's permission and geolocation commands set.
+    geolocation: Option<std::sync::Arc<snowlark_page::AutomationGeolocation>>,
 }
 
 impl Player {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A player whose commands set `source`'s permissions and emulated position (Permissions'
+    /// "set permission", WebDriver BiDi `emulation.setGeolocationOverride`).
+    pub fn with_geolocation(source: std::sync::Arc<snowlark_page::AutomationGeolocation>) -> Self {
+        Player {
+            geolocation: Some(source),
+            ..Self::default()
+        }
+    }
+
+    /// Runs the command the page's testdriver left in `__snowlarkWptCommand` (JSON), and answers
+    /// it through `__snowlarkWptCommandDone(error)`.
+    fn poll_command(&mut self, page: &mut Page) {
+        let Some(command) = page.global_string("__snowlarkWptCommand") else {
+            return;
+        };
+        let _ = page.eval("delete window.__snowlarkWptCommand", "snowlark-testdriver");
+        let error = match &self.geolocation {
+            Some(source) => automation_command(source, &command).err(),
+            None => Some("this runner does not emulate permissions or positions".to_owned()),
+        };
+        let arg = error.map_or("null".to_owned(), |e| js_string(&e));
+        let _ = page.eval(
+            &format!(
+                "typeof __snowlarkWptCommandDone === 'function' && __snowlarkWptCommandDone({arg})"
+            ),
+            "snowlark-testdriver",
+        );
     }
 
     /// When the player next needs to run, if it has work.
@@ -357,6 +388,7 @@ impl Player {
 
     /// Takes a new plan from the page, and runs what is due.
     pub fn poll(&mut self, page: &mut Page) {
+        self.poll_command(page);
         if !self.active {
             let Some(plan) = page.global_string("__snowlarkWptActions") else {
                 return;
@@ -687,6 +719,69 @@ fn js_string(s: &str) -> String {
     }
     o.push('"');
     o
+}
+
+/// One testdriver command for the location source, as the vendor script writes it:
+/// `permission <granted|denied|prompt> <origin>`, `geolocation none`, `geolocation error
+/// <type>` (a BiDi `GeolocationPositionError` type), or `geolocation <latitude> <longitude>
+/// <accuracy> <altitude> <altitudeAccuracy> <heading> <speed>` with `-` for a value left out.
+fn automation_command(
+    source: &snowlark_page::AutomationGeolocation,
+    command: &str,
+) -> Result<(), String> {
+    use snowlark_page::{GeolocationFailure, GeolocationFix, GeolocationPermission};
+    let words: Vec<&str> = command.split(' ').collect();
+    match words.as_slice() {
+        ["permission", state, origin] => {
+            let state = match *state {
+                "granted" => GeolocationPermission::Granted,
+                "denied" => GeolocationPermission::Denied,
+                "prompt" => GeolocationPermission::Prompt,
+                other => return Err(format!("unknown permission state {other}")),
+            };
+            source.set_permission(origin, state);
+            Ok(())
+        }
+        ["geolocation", "none"] => {
+            source.set_override(None);
+            Ok(())
+        }
+        ["geolocation", "error", kind] => match *kind {
+            "positionUnavailable" => {
+                source.set_override(Some(Err(GeolocationFailure::PositionUnavailable)));
+                Ok(())
+            }
+            other => Err(format!("unknown geolocation error type {other}")),
+        },
+        ["geolocation", values @ ..] if values.len() == 7 => {
+            let value = |s: &str| -> Result<Option<f64>, String> {
+                if s == "-" {
+                    return Ok(None);
+                }
+                s.parse::<f64>()
+                    .map(Some)
+                    .map_err(|_| format!("not a number: {s}"))
+            };
+            let required = |s: &str| value(s)?.ok_or_else(|| "a value is missing".to_owned());
+            let fix = GeolocationFix {
+                latitude: required(values[0])?,
+                longitude: required(values[1])?,
+                accuracy: value(values[2])?.unwrap_or(1.0),
+                altitude: value(values[3])?,
+                altitude_accuracy: value(values[4])?,
+                heading: value(values[5])?,
+                speed: value(values[6])?,
+                timestamp: 0,
+            };
+            // (WebDriver BiDi: invalid coordinates are an "invalid argument" error)
+            if !fix.is_valid() {
+                return Err("invalid argument: coordinates out of range".into());
+            }
+            source.set_override(Some(Ok(fix)));
+            Ok(())
+        }
+        _ => Err(format!("unknown command {command}")),
+    }
 }
 
 /// [`Page::run_until`] with the player's input fed in between turns, and its times among the

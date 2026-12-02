@@ -64,7 +64,10 @@ mod worker;
 
 pub use content_filter::{ContentFilter, DocumentFilters};
 pub use engine::broadcast::{BroadcastBackend, BroadcastHub, Inbox, LocalBroadcast};
-pub use engine::geolocation::{Fix as GeolocationFix, GeolocationFailure, GeolocationSource};
+pub use engine::geolocation::{
+    AutomationGeolocation, Fix as GeolocationFix, GeolocationAsk, GeolocationFailure,
+    GeolocationInbox, GeolocationNews, GeolocationPermission, GeolocationSource,
+};
 pub use engine::locks::{LocalLocks, LockBackend, LockInbox, LockInfo, LockNews, LockRequest};
 pub use engine::platform::ClipboardAccess;
 pub use engine::webgl::WebGlProvider;
