@@ -3,7 +3,8 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! Updates: with the user's consent (the `updateCheck` setting, asked on the first start of the
-//! window), a background check of the project's list of releases at most once a day, the download
+//! window), a background check of the project's list of releases at most once a day (and on the
+//! first start of a build that has not checked yet, such as one just updated into), the download
 //! of a newer release into the profile, and its switch on the next start.
 //!
 //! - Nothing is sent before the user said yes. The check is one request for the list of releases
@@ -13,11 +14,13 @@
 //!   unsigned executable, an unwritable profile) is kept in `state.json` (`lastError`, until a check
 //!   goes through) and shown once in the window ([`Outcome::shown`]), with the releases' page.
 //! - The check runs on a thread of its own at background priority, a few seconds after the first
-//!   window shows ([`FIRST_CHECK_AFTER`]); the window never waits for it.
+//!   window shows ([`FIRST_CHECK_AFTER`]), and again whenever one is due while the window stays
+//!   open ([`RECHECK_AFTER`]); the window never waits for it.
 //! - A newer release ([`feed::newer`]) is downloaded, and kept only when the zip's SHA-256 is the
 //!   one published beside it and the `snowlark.exe` in it is validly signed by the signer of the
 //!   running executable ([`verify_signer`]). It is unpacked into the profile's `update` folder
-//!   ([`Paths`]) and the window says it is ready ([`Outcome::Staged`]).
+//!   ([`Paths`]) and the window says it is ready ([`Outcome::Staged`]). A check that is due while
+//!   a release waits to be moved in looks for one published after it, and stages that instead.
 //! - The next start moves it in ([`apply`]).
 //! - A build knows its own release from the build (`SNOWLARK_RELEASE`, set by the release script);
 //!   a build without one never checks. Only the window checks: the headless modes, and a run that
@@ -51,6 +54,8 @@ pub const USER_AGENT: &str = "Snowlark-Update-Check";
 pub const FIRST_CHECK_AFTER: Duration = Duration::from_secs(5);
 /// At most one check in this time.
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// While the window stays open, how often the check's thread looks whether one is due.
+pub const RECHECK_AFTER: Duration = Duration::from_secs(60 * 60);
 /// The largest list of releases read.
 const MAX_FEED: u64 = 4 << 20;
 /// The largest release zip downloaded.
@@ -121,6 +126,8 @@ impl Paths {
 pub struct State {
     /// When the list was last asked for (seconds since the Unix epoch).
     pub last_check: Option<u64>,
+    /// The release of the build that made the last check.
+    pub checked_by: Option<String>,
     /// A release downloaded, checked and unpacked, waiting for the next start.
     pub staged: Option<Staged>,
     /// Why the last check failed, until a later check goes through.
@@ -153,9 +160,13 @@ impl State {
         crate::restore::write_atomic(&paths.state_file(), &json)
     }
 
-    /// Whether a check is due at `now`: never checked, a day or more since the last one, or the
-    /// clock went back past it.
-    pub fn due(&self, now: u64) -> bool {
+    /// Whether a check by the build of release `own` is due at `now`: never checked, a day or more
+    /// since the last one, the clock went back past it, or the last one was another build's (the
+    /// one this build was updated from: what it chose may already have been superseded).
+    pub fn due(&self, now: u64, own: &str) -> bool {
+        if self.checked_by.as_deref() != Some(own) {
+            return true;
+        }
         match self.last_check {
             None => true,
             Some(t) => now < t || now - t >= CHECK_EVERY.as_secs(),
@@ -376,18 +387,27 @@ impl Check<'_> {
 
     fn attempt(&self, now: u64) -> Outcome {
         let mut state = State::load(self.paths);
-        if let Some(s) = &state.staged {
-            if self.paths.staged_dir(&s.name).is_dir() {
-                return Outcome::Staged(s.clone());
-            }
+        if state
+            .staged
+            .as_ref()
+            .is_some_and(|s| !self.paths.staged_dir(&s.name).is_dir())
+        {
             state.staged = None;
         }
+        // (what is staged waits for the next start, whatever this check finds)
+        let unchanged = |state: &State| {
+            state
+                .staged
+                .clone()
+                .map_or(Outcome::Nothing, Outcome::Staged)
+        };
         // (a check by hand is the user's yes, and is due whenever it is asked for)
-        if !self.forced && (!state.due(now) || !(self.wanted)()) {
-            return Outcome::Nothing;
+        if !self.forced && (!state.due(now, self.own) || !(self.wanted)()) {
+            return unchanged(&state);
         }
         // (the time is kept first: a check that fails or hangs is not repeated the same day)
         state.last_check = Some(now);
+        state.checked_by = Some(self.own.to_owned());
         if let Err(e) = state.save(self.paths) {
             return Outcome::Failed(format!("the profile: {e}"));
         }
@@ -402,8 +422,11 @@ impl Check<'_> {
             }
             Err(e) => return Outcome::Failed(format!("{LIST_UNREACHED}{e}")),
         };
-        let Some(release) = feed::newer(&list, self.own) else {
-            return Outcome::Nothing;
+        // (a release staged by an earlier check gives way to one published after it: the list that
+        // check read may have been made before the newest release was in it)
+        let from = state.staged.as_ref().map_or(self.own, |s| s.name.as_str());
+        let Some(release) = feed::newer(&list, from) else {
+            return unchanged(&state);
         };
         if !writable(self.install_dir) {
             return Outcome::CannotWrite {
@@ -412,13 +435,18 @@ impl Check<'_> {
             };
         }
         if !self.forced && !(self.wanted)() {
-            return Outcome::Nothing;
+            return unchanged(&state);
         }
         match self.stage(release) {
             Ok(staged) => {
-                state.staged = Some(staged.clone());
+                let before = state.staged.replace(staged.clone());
                 match state.save(self.paths) {
-                    Ok(()) => Outcome::Staged(staged),
+                    Ok(()) => {
+                        if let Some(before) = before.filter(|b| b.name != staged.name) {
+                            let _ = std::fs::remove_dir_all(self.paths.staged_dir(&before.name));
+                        }
+                        Outcome::Staged(staged)
+                    }
                     Err(e) => Outcome::Failed(format!("the profile: {e}")),
                 }
             }
@@ -651,7 +679,8 @@ impl Updates {
     }
 
     /// The setting changed (or is read for the first time): `yes` starts the check's thread once,
-    /// after [`FIRST_CHECK_AFTER`].
+    /// which checks after [`FIRST_CHECK_AFTER`] and then every [`RECHECK_AFTER`] (each time only
+    /// when one is due).
     pub fn set_wanted(&self, yes: bool, profile_dir: &Path) {
         self.shared.wanted.store(yes, Ordering::Relaxed);
         if !yes || self.started.get() {
@@ -662,12 +691,17 @@ impl Updates {
         };
         self.started.set(true);
         let shared = self.shared.clone();
-        self.spawn(false, FIRST_CHECK_AFTER, move |forced| {
-            if !forced {
-                apply::remove_old_copies(&job.install_dir);
-            }
-            job.run(&shared, forced)
-        });
+        self.spawn(
+            false,
+            FIRST_CHECK_AFTER,
+            Some(RECHECK_AFTER),
+            move |forced| {
+                if !forced {
+                    apply::remove_old_copies(&job.install_dir);
+                }
+                job.run(&shared, forced)
+            },
+        );
     }
 
     /// The user asked for a check now ("Check for updates" on the About page): the same check as
@@ -689,14 +723,16 @@ impl Updates {
         self.by_hand.set(true);
         self.told.set(false);
         self.shared.begin_by_hand();
-        self.spawn(true, Duration::ZERO, run);
+        self.spawn(true, Duration::ZERO, None, run);
     }
 
-    /// Starts the thread that runs `run` after `delay`, when no check is running.
+    /// Starts the thread that runs `run` after `delay`, when no check is running; an automatic
+    /// one runs it again after each `every`.
     fn spawn(
         &self,
         forced: bool,
         delay: Duration,
+        every: Option<Duration>,
         run: impl Fn(bool) -> (Outcome, bool) + Send + 'static,
     ) {
         let shared = self.shared.clone();
@@ -709,11 +745,22 @@ impl Updates {
             .spawn(move || {
                 #[cfg(windows)]
                 snowlark_ipc::win::processes::background_thread();
-                std::thread::sleep(delay);
-                if !forced && !shared.claim(false) {
-                    return;
+                let mut delay = delay;
+                loop {
+                    std::thread::sleep(delay);
+                    // (nobody is left to tell)
+                    if !forced && Arc::strong_count(&shared) == 1 {
+                        return;
+                    }
+                    // (an automatic check that finds one by hand running leaves this turn to it)
+                    if forced || shared.claim(false) {
+                        shared.drive(forced, &run);
+                    }
+                    match every {
+                        Some(every) if !forced => delay = every,
+                        _ => return,
+                    }
                 }
-                shared.drive(forced, &run);
             });
     }
 

@@ -142,13 +142,14 @@ fn check<'a>(
 fn a_check_is_due_once_a_day() {
     let day = CHECK_EVERY.as_secs();
     let mut state = State::default();
-    assert!(state.due(1_000_000));
+    assert!(state.due(1_000_000, OWN));
     state.last_check = Some(1_000_000);
-    assert!(!state.due(1_000_000));
-    assert!(!state.due(1_000_000 + day - 1));
-    assert!(state.due(1_000_000 + day));
+    state.checked_by = Some(OWN.into());
+    assert!(!state.due(1_000_000, OWN));
+    assert!(!state.due(1_000_000 + day - 1, OWN));
+    assert!(state.due(1_000_000 + day, OWN));
     // (the clock went back)
-    assert!(state.due(999_999));
+    assert!(state.due(999_999, OWN));
 
     // A check that found nothing is not made again the same day.
     let s = setup("daily");
@@ -211,6 +212,129 @@ fn a_newer_release_is_downloaded_checked_and_staged() {
         Outcome::Staged(staged)
     );
     assert_eq!(fetch.requests.get(), before);
+}
+
+const LATER: &str = "snowlark-preview-2026-11-25-4567cdef";
+
+/// A list of `releases` (name, publication time), each with its zip and checksum under `base`.
+fn list_of(base: &str, releases: &[(&str, &str)]) -> String {
+    let items: Vec<String> = releases
+        .iter()
+        .map(|(name, published)| {
+            format!(
+                r#"{{"tag_name":"{name}","html_url":"{base}/{name}/page","draft":false,"prerelease":true,"published_at":"{published}","assets":[{{"name":"{name}.zip","size":1,"browser_download_url":"{base}/{name}.zip"}},{{"name":"{name}.zip.sha256","size":1,"browser_download_url":"{base}/{name}.zip.sha256"}}]}}"#
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// A [`Table`] with the list of `releases` and each one's zip and checksum.
+fn table_of(releases: &[(&str, &str)]) -> Table {
+    let base = "https://example.test";
+    let mut entries = vec![("/releases".to_owned(), list_of(base, releases).into_bytes())];
+    for (name, _) in releases {
+        let program = format!("MZ {name}");
+        let zip = zip::tests::make(&[(&format!("{name}/snowlark.exe"), program.as_bytes())]);
+        let sum = format!("{}  {name}.zip\n", sha256_hex(&zip));
+        entries.push((format!("{name}.zip.sha256"), sum.into_bytes()));
+        entries.push((format!("{name}.zip"), zip));
+    }
+    Table {
+        entries,
+        requests: Cell::new(0),
+    }
+}
+
+#[test]
+fn a_release_published_after_the_staged_one_replaces_it_at_the_next_check() {
+    let day = CHECK_EVERY.as_secs();
+    let s = setup("restage");
+    // The check reads a list made before the newest release was in it, and stages the one before.
+    let early = table_of(&[
+        (NEXT, "2026-11-24T09:00:00Z"),
+        (OWN, "2026-11-22T08:09:31Z"),
+    ]);
+    let outcome = check(&s, &early, &accept).run(5_000_000);
+    assert!(
+        matches!(&outcome, Outcome::Staged(st) if st.name == NEXT),
+        "{outcome:?}"
+    );
+    // Before a restart moved it in, the newest release is in the list.
+    let now = table_of(&[
+        (LATER, "2026-11-25T10:00:00Z"),
+        (NEXT, "2026-11-24T09:00:00Z"),
+        (OWN, "2026-11-22T08:09:31Z"),
+    ]);
+    // (not due yet: what is staged stays, nothing is asked)
+    let outcome = check(&s, &now, &accept).run(5_000_000 + 60);
+    assert!(
+        matches!(&outcome, Outcome::Staged(st) if st.name == NEXT),
+        "{outcome:?}"
+    );
+    assert_eq!(now.requests.get(), 0);
+    // The next check that is due stages the newest one in its place.
+    let outcome = check(&s, &now, &accept).run(5_000_000 + day);
+    let Outcome::Staged(staged) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(staged.name, LATER);
+    assert_eq!(State::load(&s.paths).staged, Some(staged));
+    assert_eq!(
+        std::fs::read(s.paths.staged_dir(LATER).join("snowlark.exe")).unwrap(),
+        format!("MZ {LATER}").as_bytes()
+    );
+    assert!(!s.paths.staged_dir(NEXT).exists());
+    // A due check that finds nothing newer than the staged release keeps it.
+    let outcome = check(&s, &now, &accept).run(5_000_000 + 2 * day);
+    assert!(
+        matches!(&outcome, Outcome::Staged(st) if st.name == LATER),
+        "{outcome:?}"
+    );
+    assert!(s.paths.staged_dir(LATER).is_dir());
+}
+
+#[test]
+fn a_build_just_updated_into_checks_on_its_first_start() {
+    let s = setup("updated-into");
+    let now = table_of(&[
+        (LATER, "2026-11-25T10:00:00Z"),
+        (NEXT, "2026-11-24T09:00:00Z"),
+        (OWN, "2026-11-22T08:09:31Z"),
+    ]);
+    // The build it was updated from checked a minute ago (and chose NEXT from an older list).
+    State {
+        last_check: Some(5_000_000),
+        checked_by: Some(OWN.into()),
+        ..State::default()
+    }
+    .save(&s.paths)
+    .unwrap();
+    let mut c = check(&s, &now, &accept);
+    c.own = NEXT;
+    let outcome = c.run(5_000_060);
+    assert!(
+        matches!(&outcome, Outcome::Staged(st) if st.name == LATER),
+        "{outcome:?}"
+    );
+    let state = State::load(&s.paths);
+    assert_eq!(state.last_check, Some(5_000_060));
+    assert_eq!(state.checked_by.as_deref(), Some(NEXT));
+    // A state written by a build that did not keep who checked is another build's too.
+    let s = setup("updated-into-old-state");
+    std::fs::create_dir_all(&s.paths.dir).unwrap();
+    std::fs::write(
+        s.paths.state_file(),
+        br#"{ "lastCheck": 5000000, "staged": null, "lastError": null }"#,
+    )
+    .unwrap();
+    let mut c = check(&s, &now, &accept);
+    c.own = NEXT;
+    assert!(matches!(c.run(5_000_060), Outcome::Staged(st) if st.name == LATER));
+    // Its own check is not made again the same day.
+    let requests = now.requests.get();
+    c.run(5_000_120);
+    assert_eq!(now.requests.get(), requests);
 }
 
 #[test]
@@ -655,7 +779,7 @@ fn a_press_while_the_automatic_check_runs_is_answered_by_one_by_hand_after_it() 
     let (release, wait) = mpsc::channel::<()>();
     let seen = calls.clone();
     // (the automatic check, as `set_wanted` starts it)
-    updates.spawn(false, Duration::ZERO, move |forced| {
+    updates.spawn(false, Duration::ZERO, None, move |forced| {
         seen.lock().unwrap().push(forced);
         wait.recv().unwrap();
         (Outcome::Nothing, forced)
@@ -680,7 +804,7 @@ fn an_automatic_check_that_was_not_due_says_nothing_on_the_page() {
     let updates = Updates::default();
     let done = Arc::new(AtomicBool::new(false));
     let flag = done.clone();
-    updates.spawn(false, Duration::ZERO, move |_| {
+    updates.spawn(false, Duration::ZERO, None, move |_| {
         flag.store(true, Ordering::SeqCst);
         (Outcome::Nothing, false)
     });
@@ -689,11 +813,52 @@ fn an_automatic_check_that_was_not_due_says_nothing_on_the_page() {
     assert_eq!(updates.status(), Status::Idle);
     assert_eq!(updates.generation(), 0);
     // One that did ask for the list says so (a newer release is shown from the first check on).
-    updates.spawn(false, Duration::ZERO, |_| {
+    updates.spawn(false, Duration::ZERO, None, |_| {
         (Outcome::Staged(a_staged_release()), false)
     });
     wait_for("the next check", || updates.status() != Status::Idle);
     assert_eq!(updates.status(), Status::Staged { name: NEXT.into() });
+}
+
+#[test]
+fn the_automatic_check_looks_again_while_the_window_stays_open() {
+    let updates = Updates::default();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let by_hand = Arc::new(AtomicUsize::new(0));
+    let (counted, pressed) = (runs.clone(), by_hand.clone());
+    updates.spawn(
+        false,
+        Duration::ZERO,
+        Some(Duration::from_millis(10)),
+        move |forced| {
+            // (a press while this one runs is made by this runner, after it)
+            if forced {
+                pressed.fetch_add(1, Ordering::SeqCst);
+                return (Outcome::Nothing, true);
+            }
+            counted.fetch_add(1, Ordering::SeqCst);
+            (Outcome::Nothing, false)
+        },
+    );
+    wait_for("three checks", || runs.load(Ordering::SeqCst) >= 3);
+    // (one by hand is made once, not again)
+    let pressed = by_hand.clone();
+    updates.check_with(move |_| {
+        pressed.fetch_add(1, Ordering::SeqCst);
+        (Outcome::Nothing, true)
+    });
+    wait_for("the one by hand", || by_hand.load(Ordering::SeqCst) == 1);
+    let seen = runs.load(Ordering::SeqCst);
+    wait_for("the automatic ones going on", || {
+        runs.load(Ordering::SeqCst) >= seen + 2
+    });
+    assert_eq!(by_hand.load(Ordering::SeqCst), 1);
+    // The window's side gone, the thread ends.
+    drop(updates);
+    std::thread::sleep(Duration::from_millis(50));
+    let last = runs.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(runs.load(Ordering::SeqCst), last);
 }
 
 #[test]
@@ -766,14 +931,15 @@ fn a_check_by_hand_downloads_through_the_same_checks_and_reports_what_fails() {
         "{outcome:?}"
     );
     assert!(!s.paths.staged_dir(NEXT).exists());
-    // And one that passes is staged, and a later press reports it without asking.
+    // And one that passes is staged; a later press asks the list again (for a release published
+    // since) and, finding none, reports the staged one without downloading it again.
     let mut c = check(&s, &good, &accept);
     c.forced = true;
     let (outcome, _) = c.run_checked(5_000_003);
     assert!(matches!(outcome, Outcome::Staged(_)), "{outcome:?}");
     let before = good.requests.get();
     assert!(matches!(c.run_checked(5_000_004).0, Outcome::Staged(_)));
-    assert_eq!(good.requests.get(), before);
+    assert_eq!(good.requests.get(), before + 1);
 }
 
 #[test]
