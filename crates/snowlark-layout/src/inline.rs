@@ -1476,8 +1476,16 @@ impl<S: Style> Measure<'_, S> {
                         return false;
                     }
                     let c = &s.clusters[p.cluster];
+                    // (`break-spaces`: after every preserved space, CSS Text 3 §3, and every other
+                    // space separator but the two that UAX #14 keeps glued, U+2007 and U+202F)
                     if it.line_break == LineBreak::Anywhere
-                        || it.break_spaces && is_space_cluster(it, p.cluster)
+                        || it.break_spaces
+                            && (is_space_cluster(it, p.cluster)
+                                || is_other_space_separator(it, p.cluster)
+                                    && !matches!(
+                                        it.text[c.text.0 as usize..].chars().next(),
+                                        Some('\u{2007}' | '\u{202F}')
+                                    ))
                     {
                         return true;
                     }
@@ -1488,7 +1496,8 @@ impl<S: Style> Measure<'_, S> {
                                     self.items[p.item].text[c.text.0 as usize..].chars().next(),
                                 );
                     }
-                    if it.break_all && !c.whitespace {
+                    // (`break-all` breaks between letters, never before white space: UAX #14 LB7)
+                    if it.break_all && !c.whitespace && !s.clusters[p.cluster + 1].whitespace {
                         return true;
                     }
                     if c.soft_hyphen && it.hyphens == Hyphens::None {

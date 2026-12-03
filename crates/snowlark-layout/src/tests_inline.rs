@@ -845,3 +845,16 @@ fn wbr_is_a_line_break_opportunity() {
     assert_eq!(rect(&fr, p).height, 20.0);
     assert_eq!(texts(&fr, a), vec![r(0.0, 0.0, 50.0, 10.0)]);
 }
+
+#[test]
+fn break_all_does_not_break_before_a_space() {
+    // `word-break: break-all` breaks between letters, but UAX #14 LB7 still forbids a break before
+    // a space: `X XX X` in 4ch of `break-spaces` breaks between the two X, not before the space
+    // that follows them (which would start the next line).
+    let (rects, _) = white_space_block("X XX X", 40.0, |s| {
+        s.white_space_collapse = WhiteSpaceCollapse::BreakSpaces;
+        s.word_break = WordBreak::BreakAll;
+    });
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    assert_eq!((rects[0].width, rects[1].width), (30.0, 30.0), "{rects:?}");
+}
