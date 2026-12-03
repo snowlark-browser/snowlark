@@ -266,6 +266,11 @@ pub(crate) struct LayoutResult<S: Style> {
     pub floats: Vec<PlacedFloat>,
     /// Out-of-flow descendants whose containing block is an ancestor, relative to its border box.
     pub oof: Vec<Oof>,
+    /// A box in a writing mode orthogonal to its parent's: its first and last baselines, which lie
+    /// across the parent's x axis, as offsets from its left border edge in the parent's frame (its
+    /// fragment has none there). For a flex item's baseline alignment in a column container
+    /// (css-align-3 §9.1).
+    pub across_baselines: [Option<f32>; 2],
 }
 
 impl<S: Style> Clone for LayoutResult<S> {
@@ -278,6 +283,7 @@ impl<S: Style> Clone for LayoutResult<S> {
             through: self.through,
             floats: self.floats.clone(),
             oof: self.oof.clone(),
+            across_baselines: self.across_baselines,
         }
     }
 }

@@ -315,15 +315,20 @@ pub struct Baselines {
     pub first: Option<f32>,
     /// The last baseline of the node, if any
     pub last: Option<f32>,
+    /// Snowlark patch: the first baseline of a node whose own block axis is the x axis (a flow
+    /// orthogonal to its parent's), as an offset from the left edge of its border box, if any
+    pub x_first: Option<f32>,
+    /// Snowlark patch: its last baseline, as `x_first`
+    pub x_last: Option<f32>,
 }
 
 impl Baselines {
     /// A `Baselines` with neither a first nor a last baseline
-    pub const NONE: Self = Self { first: None, last: None };
+    pub const NONE: Self = Self { first: None, last: None, x_first: None, x_last: None };
 
     /// Create a `Baselines` from just a first baseline
     pub const fn from_first(first: Option<f32>) -> Self {
-        Self { first, last: None }
+        Self { first, last: None, x_first: None, x_last: None }
     }
 }
 

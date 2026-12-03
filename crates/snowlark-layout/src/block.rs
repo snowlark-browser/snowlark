@@ -264,6 +264,37 @@ pub(crate) fn block_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId, space: &Space
     }
 }
 
+/// CSS Box Alignment 3 §5.4: how far `align-content` moves a block container's content down in its
+/// content box, with `free` space left there: `normal` moves it by `normal` (`start`, but a
+/// button's is centred), the distribution values take their fallback.
+pub(crate) fn align_content_shift<S: Style>(style: &S, normal: f32, free: f32) -> f32 {
+    let shift = match style.align_content() {
+        Align::Normal => normal,
+        Align::Center | Align::SpaceAround | Align::SpaceEvenly => free / 2.0,
+        // (`last baseline` falls back to safe `end`, css-align-3 §9.1)
+        Align::End | Align::FlexEnd | Align::LastBaseline => free,
+        _ => 0.0,
+    };
+    content_shift(style, shift)
+}
+
+/// A shift of a block container's content in its content box, kept only when it moves the content
+/// down: content that does not fit stays at the start (the default overflow alignment keeps it out
+/// of the unscrollable start side), unless `unsafe` lets it overflow there (css-align-3 §4.4; not
+/// for the distribution values, whose fallback is safe, nor `last baseline`).
+fn content_shift<S: Style>(style: &S, shift: f32) -> f32 {
+    let unsafe_overflow = style.align_safety().align_content == OverflowPosition::Unsafe
+        && matches!(
+            style.align_content(),
+            Align::Center | Align::End | Align::FlexEnd
+        );
+    if (shift > 0.0 || unsafe_overflow && shift < 0.0) && shift.is_finite() {
+        shift
+    } else {
+        0.0
+    }
+}
+
 /// The block-axis margins of `id` that do not adjoin its parent's edges (css-sizing-4 §6.1: margins
 /// that collapse through the containing block's edges take no room from a stretched box).
 pub(crate) fn uncollapsed_margins<S: Style>(
@@ -946,31 +977,19 @@ pub(crate) fn layout_block_container_box<S: Style>(
         let box_height = used_height - edges.pb_v() - legend_shift;
         let free = box_height - auto_content.max(0.0);
         let shift = if cell {
-            match style.vertical_align() {
+            let shift = match style.vertical_align() {
                 VerticalAlign::Middle => free / 2.0,
                 VerticalAlign::Bottom => free,
                 _ => 0.0,
-            }
+            };
+            content_shift(&style, shift)
         } else {
             // (a button's content box is centered in the block axis when it fits, HTML §15.5.3
             // button layout; `align-content` keeps its computed `normal`)
             let button = cx.tree.b(id).has(flags::BUTTON);
-            match style.align_content() {
-                Align::Normal if button => free / 2.0,
-                Align::Center | Align::SpaceAround | Align::SpaceEvenly => free / 2.0,
-                // (`last baseline` falls back to safe `end`, css-align-3 §9.1)
-                Align::End | Align::FlexEnd | Align::LastBaseline => free,
-                _ => 0.0,
-            }
+            align_content_shift(&style, if button { free / 2.0 } else { 0.0 }, free)
         };
-        // (`unsafe` lets content that does not fit overflow its start side, css-align-3 §4.4,
-        // except for the distribution values, whose fallback is safe, and `last baseline`)
-        let unsafe_overflow = style.align_safety().align_content == OverflowPosition::Unsafe
-            && matches!(
-                style.align_content(),
-                Align::Center | Align::End | Align::FlexEnd
-            );
-        if (shift > 0.0 || unsafe_overflow && shift < 0.0) && shift.is_finite() {
+        if shift != 0.0 {
             for c in &mut children {
                 c.offset.y += shift;
             }
@@ -1070,6 +1089,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
         through,
         floats: escaped,
         oof,
+        across_baselines: [None, None],
     }
 }
 

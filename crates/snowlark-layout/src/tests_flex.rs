@@ -972,3 +972,66 @@ fn height_from_aspect_ratio_is_a_percentage_basis() {
     };
     assert_eq!(ratio_item(Display::FLEX, column, grow).1, (10.0, 179.0));
 }
+
+#[test]
+fn sizing_keywords_as_flex_basis() {
+    // css-flexbox/flex-basis-intrinsics-001.html (css-flexbox-1 §7.2.3, §9.2 step 3): a flex
+    // basis of `min-content` is the item's min-content width (one 50px box a line), one of
+    // `fit-content` its width fitted to the 75px container (between 50px and 100px).
+    let mut t = T::new();
+    let r0 = t.root();
+    let mut item = |basis: SizeValue| {
+        let c = t.doc.block(r0, |s| {
+            s.display = Display::FLEX;
+            s.width = SizeValue::px(75.0);
+            s.height = SizeValue::px(75.0);
+        });
+        let item = t.doc.block(c, |s| {
+            s.flex_basis = FlexBasis::Keyword(basis);
+            s.flex_shrink = 0.0;
+            s.min_width = SizeValue::px(0.0);
+        });
+        for _ in 0..2 {
+            t.doc.block(item, |s| {
+                s.display = Display::INLINE_BLOCK;
+                s.width = SizeValue::px(50.0);
+                s.height = SizeValue::px(50.0);
+            });
+        }
+        item
+    };
+    let min = item(SizeValue::MinContent);
+    let fit = item(SizeValue::FitContent(None));
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, min).width, 50.0);
+    assert_eq!(rect(&f, fit).width, 75.0);
+}
+
+#[test]
+fn inline_scroll_containers_baseline_stays_in_its_border_box() {
+    // css-flexbox/flex-baseline-overflow-hidden.html: an inline flex scroll container 40px tall
+    // whose centred 100px item has its synthesized baseline 70px down takes a baseline clamped
+    // to its border box (css-align-3 §9.1), its bottom edge, where an inline-block scroll
+    // container has its baseline (CSS 2 §10.8.1): the lines are equally tall.
+    let mut t = T::new();
+    let r0 = t.root();
+    let mut line = |display: Display| {
+        let block = t.doc.block(r0, |_| {});
+        let c = t.doc.block(block, |s| {
+            s.display = display;
+            s.overflow_x = Overflow::Hidden;
+            s.overflow_y = Overflow::Hidden;
+            s.height = SizeValue::px(40.0);
+            s.align_items = Align::Center;
+        });
+        t.doc.block(c, |s| {
+            s.width = SizeValue::px(10.0);
+            s.height = SizeValue::px(100.0);
+        });
+        block
+    };
+    let flex = line(Display::INLINE_FLEX);
+    let reference = line(Display::INLINE_BLOCK);
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, flex).height, rect(&f, reference).height);
+}

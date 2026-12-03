@@ -418,6 +418,15 @@ impl<S: Style> Cx<'_, S> {
         self.frame = outer;
         let fsize = r.fragment.size;
         let fragment = map_fragment(&r.fragment, m, outer);
+        // (its baselines, offsets along its own block axis, become offsets along x)
+        let across = |b: Option<f32>| {
+            b.filter(|_| m.swaps())
+                .map(|b| m.point(Point::new(0.0, b), fsize).x)
+        };
+        let across_baselines = [
+            across(r.fragment.baseline),
+            across(r.fragment.last_baseline),
+        ];
         let mut margin = m.sides(r.margin);
         if m.swaps() {
             // Margins in the parent's frame, percentages of its containing block's inline size
@@ -478,6 +487,7 @@ impl<S: Style> Cx<'_, S> {
                     map_oof(o, m, fsize, rtl)
                 })
                 .collect(),
+            across_baselines,
         }
     }
 

@@ -628,6 +628,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
             through: false,
             floats: Vec::new(),
             oof: Vec::new(),
+            across_baselines: [None, None],
         };
     };
     let style = cx.tree.b(table).style.clone();
@@ -1413,6 +1414,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
         through: false,
         floats: Vec::new(),
         oof,
+        across_baselines: [None, None],
     }
 }
 

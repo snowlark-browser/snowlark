@@ -4281,8 +4281,20 @@ fn compute_vertical<S: Style>(
                         }
                     )
                 }) {
-                    // (only an inline-block exports its last baseline, CSS 2 §10.8.1)
-                    f.baseline
+                    // (only an inline-block exports its last baseline, CSS 2 §10.8.1; a scroll
+                    // container's is clamped to its border box, css-align-3 §9.1, as a flex item's
+                    // is for baseline alignment)
+                    let scroll = f.as_box().is_some_and(|bf| {
+                        bf.style.overflow_x().is_scroll_container()
+                            || bf.style.overflow_y().is_scroll_container()
+                    });
+                    f.baseline.map(|b| {
+                        if scroll {
+                            b.clamp(0.0, f.size.height)
+                        } else {
+                            b
+                        }
+                    })
                 } else {
                     f.last_baseline.or(f.baseline)
                 };

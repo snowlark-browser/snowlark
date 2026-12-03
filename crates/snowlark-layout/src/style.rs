@@ -1432,6 +1432,9 @@ pub enum FlexBasis {
     Auto,
     Content,
     LengthPercentage(LengthPercentage),
+    /// A sizing keyword (`min-content`, `fit-content`): the flex base size is the item's size
+    /// under it (css-flexbox-1 §7.2.3 takes `width`'s values).
+    Keyword(SizeValue),
 }
 
 /// `aspect-ratio`: `auto`, `<ratio>`, or `auto && <ratio>` (`auto: true` with a ratio).

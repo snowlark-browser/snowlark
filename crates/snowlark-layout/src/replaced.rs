@@ -530,6 +530,7 @@ pub(crate) fn layout_replaced<S: Style>(
         through: false,
         floats: Vec::new(),
         oof: Vec::new(),
+        across_baselines: [None, None],
     }
 }
 

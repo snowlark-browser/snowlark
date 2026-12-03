@@ -24,7 +24,7 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Grid gaps.** Subgrids in another writing mode or direction than their parent are laid out as ordinary grids, a
   subgrid's items share baselines only within it, and its `repeat(auto-fill, ...)` line names are taken once. Baseline
   alignment does not add to a grid's intrinsic size. (ref 42)
-- Column flex containers compute no baselines, so `last baseline` falls back to `end` there. (ref 85)
+- Grid items do not always share baselines where a baseline group overflows its track or holds flex containers. (ref 85)
 - **Writing modes.** Vertical modes work in block, inline, float, table, flex, grid and positioned layout, but several
   pieces are missing: ideographic baseline metrics (`text-box-edge`), `text-group-align`, `chws`/`halt` in vertical
   runs, emphasis marks, collapsed borders in right-to-left tables, `:dir()` after an ancestor's `dir` changes, and native form-control

@@ -1,5 +1,7 @@
 //! Style types for Flexbox layout
-use super::{AlignContent, AlignItems, AlignSelf, CoreStyle, Dimension, JustifyContent, LengthPercentage, Style};
+use super::{
+    AlignContent, AlignItems, AlignSelf, CrossBaseline, CoreStyle, Dimension, JustifyContent, LengthPercentage, Style,
+};
 use crate::geometry::Size;
 
 /// The set of styles required for a Flexbox container
@@ -79,6 +81,12 @@ pub trait FlexboxItemStyle: CoreStyle {
     #[inline(always)]
     fn is_collapsed(&self) -> bool {
         false
+    }
+
+    /// Snowlark patch: how the item takes part in baseline alignment in a column container
+    #[inline(always)]
+    fn cross_baseline(&self) -> CrossBaseline {
+        CrossBaseline::default()
     }
 
     /// Snowlark patch: a sizing keyword as the minimum size (`auto` when `min_size` applies)

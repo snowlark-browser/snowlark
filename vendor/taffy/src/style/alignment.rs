@@ -673,6 +673,28 @@ impl<'de> serde::Deserialize<'de> for AlignContent {
     }
 }
 
+/// Snowlark patch: how a flex item of a column container takes part in baseline alignment
+/// (css-align-3 §9.1 and §9.3, css-flexbox-1 §8.3).
+///
+/// The alignment axis is the container's x axis, the item's baseline is read in its baseline
+/// writing mode: its own writing mode when that is orthogonal to the container's, else the one
+/// orthogonal to it (`vertical-lr` for a horizontal item in a left-to-right container,
+/// `vertical-rl` in a right-to-left one, `horizontal-tb` for a vertical item). The block axis of that
+/// writing mode is x; the item's baseline-sharing group aligns at its block-start side (its
+/// block-end side for `last baseline`, and again swapped in a `wrap-reverse` container).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct CrossBaseline {
+    /// The block-start side of the item's baseline writing mode is its right side (else its left).
+    pub start_is_far: bool,
+    /// Where the item's synthesized baseline is, as a fraction of its border-box width from that
+    /// block-start side: its line-under edge (0 or 1) or its middle for a central baseline (0.5).
+    pub synthesized: f32,
+    /// The item's own block axis is x (an orthogonal flow), so its baselines are its layout's x
+    /// baselines ([`crate::Baselines::x_first`]); otherwise it has none and synthesizes one.
+    pub laid_out: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

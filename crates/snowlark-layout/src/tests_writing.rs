@@ -750,3 +750,153 @@ fn a_vertical_flex_container_in_a_grid_is_laid_out_in_its_own_writing_mode() {
     assert_eq!(rect(&f, item), Rect::new(c.x + 50.0, c.y, 50.0, 50.0));
     assert_eq!(rect(&f, abspos), Rect::new(c.x + 60.0, c.y, 40.0, 40.0));
 }
+
+/// A column flex container 200px wide in `direction`, its items baseline-aligned (`align`): one
+/// line of text in `vertical-rl` at 30px and 20px, an empty 40px square, and one line in
+/// `vertical-lr` at 30px and 20px, each with margins 5px 7px 9px 11px. Their x positions.
+fn column_baselines(direction: Direction, align: Align) -> Vec<f32> {
+    baselines_across(None, direction, align)
+}
+
+/// The items of [`column_baselines`] in a flex container 200px wide, a column one in a horizontal
+/// writing mode or a row one in `writing_mode`.
+fn baselines_across(
+    writing_mode: Option<WritingMode>,
+    direction: Direction,
+    align: Align,
+) -> Vec<f32> {
+    let mut t = T::new();
+    let root = t.root();
+    let c = t.doc.block(root, |s| {
+        s.display = Display::FLEX;
+        match writing_mode {
+            Some(wm) => {
+                s.writing_mode = wm;
+                s.height = px(300.0);
+            }
+            None => s.flex_direction = FlexDirection::Column,
+        }
+        s.align_items = align;
+        s.direction = direction;
+        s.width = px(200.0);
+    });
+    let items: Vec<_> = [
+        (Some(WritingMode::VerticalRl), 30.0),
+        (Some(WritingMode::VerticalRl), 20.0),
+        (None, 16.0),
+        (Some(WritingMode::VerticalLr), 30.0),
+        (Some(WritingMode::VerticalLr), 20.0),
+    ]
+    .into_iter()
+    .map(|(wm, size)| {
+        let item = t.doc.block(c, |s| {
+            s.margin = [5.0, 7.0, 9.0, 11.0].map(LengthPercentageAuto::px);
+            s.font_size = size;
+            s.line_height = LineHeight::Number(1.0);
+            match wm {
+                Some(wm) => s.writing_mode = wm,
+                None => {
+                    s.width = px(40.0);
+                    s.height = px(40.0);
+                }
+            }
+        });
+        if wm.is_some() {
+            t.doc.text(item, "X");
+        }
+        item
+    })
+    .collect();
+    let f = t.run(800.0, 600.0);
+    let x = rect(&f, c).x;
+    items.iter().map(|&i| rect(&f, i).x - x).collect()
+}
+
+#[test]
+fn column_container_aligns_baselines_along_its_cross_axis() {
+    // css-flexbox/align-items-baseline-column-horz.html (css-align-3 §9.1, §9.3): in a column
+    // container the items' baselines lie along x. A vertical item's baseline is its own (central:
+    // the middle of its line); the horizontal square, parallel to the container, synthesizes one
+    // in `vertical-lr`, at its left edge. `vertical-lr` items and the square share the group that
+    // aligns at the left (the container's inline-start side), `vertical-rl` ones the group at the
+    // right, the side their block starts at. Each group lines up its baselines: 15 and 10 from
+    // the left edges past 11px margins, 15 and 10 from the right edges past 7px margins.
+    assert_eq!(
+        column_baselines(Direction::Ltr, Align::Baseline),
+        [163.0, 168.0, 26.0, 11.0, 16.0]
+    );
+}
+
+#[test]
+fn column_baseline_groups_follow_the_containers_direction() {
+    // In a right-to-left container the square synthesizes its baseline in `vertical-rl` and joins
+    // the group of the `vertical-rl` items, which aligns at the right (the inline-start side): its
+    // baseline is its left edge, 47px from its outer right edge, so the text items move 25px left
+    // of it (22px from their outer right edges).
+    assert_eq!(
+        column_baselines(Direction::Rtl, Align::Baseline),
+        [138.0, 143.0, 153.0, 11.0, 16.0]
+    );
+}
+
+#[test]
+fn column_last_baseline_groups_align_at_the_block_end() {
+    // css-align-3 §9.3: a last-baseline group aligns at the block-end side of its items' baseline
+    // writing mode: the `vertical-lr` items and the square (synthesized at its left edge, 40px from
+    // its right one) at the right, the `vertical-rl` items at the left.
+    assert_eq!(
+        column_baselines(Direction::Ltr, Align::LastBaseline),
+        [11.0, 16.0, 153.0, 138.0, 143.0]
+    );
+}
+
+#[test]
+fn row_items_flowing_the_other_way_align_at_the_far_side() {
+    // css-flexbox/align-items-baseline-row-vert.html (css-align-3 §9.3): in a `vertical-rl` row
+    // container the `vertical-lr` items are parallel but their block axis runs the other way, so
+    // they share the group that aligns at the line's end (the left); the horizontal square,
+    // orthogonal, synthesizes the container's central baseline, its middle. The `vertical-rl`
+    // group lines up 15, 10 and 20px from the right edges past 7px margins.
+    assert_eq!(
+        baselines_across(
+            Some(WritingMode::VerticalRl),
+            Direction::Ltr,
+            Align::Baseline
+        ),
+        [158.0, 163.0, 153.0, 11.0, 16.0]
+    );
+}
+
+#[test]
+fn column_line_holds_its_baseline_groups() {
+    // css-flexbox-1 §9.4 step 8: a line's cross size takes each baseline-sharing group's largest
+    // ascent and descent. The square's synthesized baseline is its left edge, the 30px line's
+    // baseline 15px from its own: the group is 15 + 40 wide, the stretched item as wide as that.
+    let mut t = T::new();
+    let root = t.root();
+    let c = t.doc.block(root, |s| {
+        s.display = Display::FLEX;
+        s.flex_direction = FlexDirection::Column;
+        s.flex_wrap = FlexWrap::Wrap;
+        s.align_content = Align::FlexStart;
+        s.width = px(200.0);
+    });
+    let square = t.doc.block(c, |s| {
+        s.align_self = Align::Baseline;
+        s.width = px(40.0);
+        s.height = px(40.0);
+    });
+    let text = t.doc.block(c, |s| {
+        s.align_self = Align::Baseline;
+        s.writing_mode = WritingMode::VerticalLr;
+        s.font_size = 30.0;
+        s.line_height = LineHeight::Number(1.0);
+    });
+    t.doc.text(text, "X");
+    let stretched = t.doc.block(c, |s| s.height = px(10.0));
+    let f = t.run(800.0, 600.0);
+    let x = rect(&f, c).x;
+    assert_eq!(rect(&f, square).x - x, 15.0);
+    assert_eq!(rect(&f, text).x - x, 0.0);
+    assert_eq!(rect(&f, stretched).width, 55.0);
+}

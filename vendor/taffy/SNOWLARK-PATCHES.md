@@ -131,6 +131,20 @@ the source; `git log -p vendor/taffy` shows the diff.
     `compute_explicit_grid_size_in_axis_with`): css-grid-2 §7.2.3.2 has the UA floor each repeated track's
     size when counting repetitions, suggesting 1px. Upstream divided by the gaps alone, so zero-sized
     tracks (or intrinsic tracks measured at zero) gave a repetition per gap.
+20. **Baseline-sharing groups of flex items, in columns too** (`style/alignment.rs` `CrossBaseline`,
+    `Style::item_cross_baseline`, `FlexboxItemStyle::cross_baseline`, `tree/layout.rs`
+    `Baselines::x_first`/`x_last`, `compute/flexbox.rs` `calculate_children_base_lines`, `line_ascents`,
+    `calculate_cross_size`, `align_flex_items_along_cross_axis`): css-align-3 §9.1 and §9.3, css-flexbox-1
+    §8.3 and §9.4 step 8. Each participating item's baseline is read along the cross axis in its baseline
+    writing mode; the tree says which side that mode's block starts at, where its synthesized baseline
+    is, and whether the item has baselines in that axis (in a column container the alignment axis is
+    x: an item whose own block axis is x reports its baselines as x offsets, `Baselines::x_first`). An
+    item without one synthesizes it without a layout. The item's group aligns at the block-start side
+    of that mode (block-end for `last baseline`, swapped again by `wrap-reverse`), so a line holds up to
+    two groups, one at each side, each from its largest ascent to its largest descent: in a row
+    container, items whose block axis runs against the container's (`vertical-lr` in `vertical-rl`)
+    align at the line's far side. Upstream aligned baselines in rows only, every item from the top,
+    synthesized from the bottom edge, and treated `baseline` as `flex-start` in a column.
 
 To move to a newer taffy: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `.\dev.ps1 test --release --package snowlark-layout`.

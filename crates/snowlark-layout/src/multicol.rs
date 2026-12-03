@@ -1281,6 +1281,17 @@ pub(crate) fn layout_multicol<S: Style>(
             height = height.max(min);
         }
     }
+    // CSS Box Alignment 3 §5.4: `align-content` aligns the rows of columns and the spanners as a
+    // whole in the content box (with its real content under size containment too; not when the
+    // container is itself split across fragmentainers).
+    let align_shift = if nest.is_none() {
+        crate::block::align_content_shift(&style, 0.0, height - pb_v - y.max(0.0))
+    } else {
+        0.0
+    };
+    for g in &mut gaps {
+        g.rect.y += align_shift;
+    }
     // §4: rules end at the content box's block-end edge (a row before a spanner ends at it).
     let content_bottom = height - edges.border.bottom - edges.padding.bottom;
     for g in &mut gaps[last_row_gaps..] {
@@ -1304,6 +1315,11 @@ pub(crate) fn layout_multicol<S: Style>(
         }
     }
     children.extend(spanners);
+    if align_shift != 0.0 {
+        for c in &mut children {
+            c.offset.y += align_shift;
+        }
+    }
     cx.nested.truncate(saved.0);
     cx.nested_path.truncate(saved.1);
     if nest.is_some() {
@@ -1356,6 +1372,10 @@ pub(crate) fn layout_multicol<S: Style>(
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
     };
+    let (first_baseline, last_baseline) = (
+        first_baseline.map(|b| b + align_shift),
+        last_baseline.map(|b| b + align_shift),
+    );
     let size = Size::new(sizes.width, height);
     let content = if gaps.is_empty() {
         r.fragment
@@ -1378,7 +1398,7 @@ pub(crate) fn layout_multicol<S: Style>(
     );
     let inflow = Rect::new(
         edges.border.left + edges.padding.left,
-        content_top,
+        content_top + align_shift,
         content_width,
         content_height,
     );
@@ -1395,7 +1415,15 @@ pub(crate) fn layout_multicol<S: Style>(
         end: r.end,
         through: r.through && height <= 0.0,
         floats: Vec::new(),
-        oof: r.oof,
+        oof: if align_shift != 0.0 {
+            r.oof
+                .into_iter()
+                .map(|o| o.shifted(0.0, align_shift))
+                .collect()
+        } else {
+            r.oof
+        },
+        across_baselines: [None, None],
     })
 }
 
@@ -2287,6 +2315,46 @@ mod tests {
         s.width = SizeValue::px(210.0);
         s.column_count = Some(2);
         s.column_gap = Some(LengthPercentage::px(10.0));
+    }
+
+    #[test]
+    fn align_content_moves_the_columns_and_spanners() {
+        // css-align/multicol/align-content-multicol.html (CSS Box Alignment 3 §5.4):
+        // `align-content` moves the rows of columns and the spanners as a whole in the content
+        // box, 90px tall here for 30px of content (a row of two one-line columns, a spanner,
+        // another row): by the whole 60px of free space for `end`, half of it for `center`, none
+        // for `normal`.
+        let mut t = T::new();
+        let r0 = t.root();
+        let mut make = |align: Align| {
+            let mc = t.doc.block(r0, |s| {
+                two_columns(s);
+                s.height = SizeValue::px(90.0);
+                s.align_content = align;
+            });
+            let first = t.doc.block(mc, |_| {});
+            for _ in 0..2 {
+                let line = t.doc.block(first, |_| {});
+                t.doc.text(line, "aa");
+            }
+            let span = t.doc.block(mc, |s| s.column_span_all = true);
+            t.doc.text(span, "aa");
+            let last = t.doc.block(mc, |_| {});
+            t.doc.text(last, "aa");
+            (mc, first, span)
+        };
+        let cases = [
+            (Align::End, 60.0),
+            (Align::Center, 30.0),
+            (Align::Normal, 0.0),
+        ]
+        .map(|(align, shift)| (make(align), shift));
+        let f = t.run(400.0, 600.0);
+        for ((mc, first, span), shift) in cases {
+            let top = rect(&f, mc).y;
+            assert_eq!(rect(&f, first).y - top, shift);
+            assert_eq!(rect(&f, span).y - top, shift + 10.0);
+        }
     }
 
     /// §8.1: four one-line blocks balance two to a column; the container is as tall as a column.

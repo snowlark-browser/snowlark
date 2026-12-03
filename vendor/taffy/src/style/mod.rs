@@ -14,8 +14,8 @@ mod float;
 mod grid;
 
 pub use self::alignment::{
-    AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf, AlignmentSafety, JustifyContent,
-    JustifyItems, JustifySelf,
+    AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf, AlignmentSafety, CrossBaseline,
+    JustifyContent, JustifyItems, JustifySelf,
 };
 pub use self::available_space::AvailableSpace;
 pub use self::compact_length::{CalcHandle, CompactLength};
@@ -723,6 +723,8 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     pub item_is_compressible_replaced: bool,
     /// Snowlark patch: a flex item with `visibility: collapse` (css-flexbox-1 §4.4).
     pub item_is_collapsed: bool,
+    /// Snowlark patch: how the item takes part in baseline alignment in a column flex container.
+    pub item_cross_baseline: CrossBaseline,
     /// Should size styles apply to the content box or the border box of the node
     pub box_sizing: BoxSizing,
     /// Sets the direction of text, table and grid columns, and horizontal overflow.
@@ -980,6 +982,7 @@ impl<S: CheapCloneStr> Style<S> {
         item_is_replaced: false,
         item_is_compressible_replaced: false,
         item_is_collapsed: false,
+        item_cross_baseline: CrossBaseline { start_is_far: false, synthesized: 0.0, laid_out: false },
         box_sizing: BoxSizing::BorderBox,
         direction: Direction::Ltr,
         overflow: Point { x: Overflow::Visible, y: Overflow::Visible },
@@ -1476,6 +1479,10 @@ impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
         self.item_is_collapsed
     }
     #[inline(always)]
+    fn cross_baseline(&self) -> CrossBaseline {
+        self.item_cross_baseline
+    }
+    #[inline(always)]
     fn min_size_keyword(&self) -> Size<Dimension> {
         self.min_size_keyword
     }
@@ -1506,6 +1513,10 @@ impl<T: FlexboxItemStyle> FlexboxItemStyle for &'_ T {
     #[inline(always)]
     fn is_collapsed(&self) -> bool {
         (*self).is_collapsed()
+    }
+    #[inline(always)]
+    fn cross_baseline(&self) -> CrossBaseline {
+        (*self).cross_baseline()
     }
     #[inline(always)]
     fn min_size_keyword(&self) -> Size<Dimension> {
@@ -1815,6 +1826,7 @@ mod tests {
             item_is_replaced: false,
             item_is_compressible_replaced: false,
             item_is_collapsed: false,
+            item_cross_baseline: Default::default(),
             box_sizing: Default::default(),
             #[cfg(feature = "float_layout")]
             float: Default::default(),

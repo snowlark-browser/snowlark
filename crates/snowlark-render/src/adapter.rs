@@ -2367,8 +2367,11 @@ impl ls::Style for RenderStyle {
         match &self.values.get_position().flex_basis {
             B::Content => ls::FlexBasis::Content,
             B::Size(S::LengthPercentage(l)) => ls::FlexBasis::LengthPercentage(lp(&l.0)),
-            // `max-content` and friends as a basis behave as `content`.
-            B::Size(S::MaxContent | S::MinContent | S::FitContent) => ls::FlexBasis::Content,
+            // `max-content` as a basis is `content` (css-flexbox-1 §9.2 step 3: the item's
+            // max-content size); `min-content` and `fit-content` size the item under them.
+            B::Size(S::MaxContent) => ls::FlexBasis::Content,
+            B::Size(S::MinContent) => ls::FlexBasis::Keyword(ls::SizeValue::MinContent),
+            B::Size(S::FitContent) => ls::FlexBasis::Keyword(ls::SizeValue::FitContent(None)),
             // `calc-size()` (CSS Sizing 4 §7): exact with a definite basis; with a keyword basis the
             // flex algorithm takes the keyword's size, without the calculation.
             B::Size(S::CalcSize(f)) => match calc_size(f) {

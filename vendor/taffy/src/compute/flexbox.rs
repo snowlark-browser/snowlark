@@ -5,7 +5,7 @@ use crate::compute::common::alignment::{
 use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf, AlignmentSafety, AvailableSpace,
-    Contain,
+    Contain, CrossBaseline,
     JustifyContent, LengthPercentageAuto, Overflow, Position,
 };
 use crate::style::{CoreStyle, FlexDirection, FlexboxContainerStyle, FlexboxItemStyle};
@@ -112,10 +112,15 @@ struct FlexItem {
 
     /// The position of the bottom edge of this item
     baseline: f32,
-    /// Snowlark patch: the distance from the item's last baseline to its outer cross-end edge
-    last_baseline: f32,
     /// Snowlark patch: the position of the item's last baseline, as `baseline` is of its first
     last_baseline_position: f32,
+    /// Snowlark patch: how the item takes part in baseline alignment
+    cross_baseline: CrossBaseline,
+    /// Snowlark patch: the distance from the item's alignment baseline to its outer edge on the side
+    /// of the line its baseline-sharing group aligns at
+    ascent: f32,
+    /// Snowlark patch: that side is the line's far side (right or bottom; else left or top)
+    ascent_from_far: bool,
 
     /// A temporary value for the main offset
     ///
@@ -767,7 +772,7 @@ fn compute_preliminary(tree: &mut impl LayoutFlexboxContainer, node: NodeId, inp
                 crate::tree::ScrollableOverflow::ZERO
             }
         },
-        Baselines { first: first_vertical_baseline, last: last_vertical_baseline },
+        Baselines { first: first_vertical_baseline, last: last_vertical_baseline, x_first: None, x_last: None },
     );
     output.oof_candidates = candidates;
     output.oof_positioning_area =
@@ -1138,8 +1143,10 @@ fn generate_anonymous_flex_items(
                 content_flex_fraction: 0.0,
 
                 baseline: 0.0,
-                last_baseline: 0.0,
                 last_baseline_position: 0.0,
+                cross_baseline: child_style.cross_baseline(),
+                ascent: 0.0,
+                ascent_from_far: false,
 
                 offset_main: 0.0,
                 offset_cross: 0.0,
@@ -2500,6 +2507,13 @@ fn determine_hypothetical_cross_size(
 }
 
 /// Calculate the base lines of the children.
+///
+/// Snowlark patch: along the cross axis, in rows and columns alike (css-flexbox-1 §8.3,
+/// css-align-3 §9.1 and §9.3; see [`CrossBaseline`]). Each participating item gets its ascent: the
+/// distance from its alignment baseline to its outer edge on the side its baseline-sharing group
+/// aligns at. An item with baselines in that axis is laid out for them; any other has none there
+/// and synthesizes one from its border box (its line-under edge, or its middle for a central
+/// baseline), without a layout.
 #[inline]
 fn calculate_children_base_lines(
     tree: &mut impl LayoutFlexboxContainer,
@@ -2508,83 +2522,99 @@ fn calculate_children_base_lines(
     flex_lines: &mut [FlexLine],
     constants: &AlgoConstants,
 ) {
-    // Only compute baselines for flex rows because we only support baseline alignment in the cross axis
-    // where that axis is also the inline axis
-    // TODO: this may need revisiting if/when we support vertical writing modes
-    if !constants.is_row {
-        return;
-    }
-
+    let is_row = constants.is_row;
     for line in flex_lines {
-        // If a flex line has one or zero items participating in baseline alignment then baseline alignment is a no-op so we skip
-        let line_baseline_child_count =
-            line.items.iter().filter(|child| child.participates_in_baseline_alignment(constants.dir)).count();
-        let line_last_baseline_child_count =
-            line.items.iter().filter(|child| child.participates_in_last_baseline_alignment(constants.dir)).count();
-        if line_baseline_child_count <= 1 && line_last_baseline_child_count <= 1 {
-            continue;
-        }
-
         for child in line.items.iter_mut() {
-            // Only calculate baselines for children participating in baseline alignment
             let last = child.participates_in_last_baseline_alignment(constants.dir);
             if !child.participates_in_baseline_alignment(constants.dir) && !last {
                 continue;
             }
-
-            let measured_size_and_baselines = tree.compute_child_layout(
-                child.node,
-                LayoutInput {
-                    run_mode: RunMode::PerformLayout,
-                    sizing_mode: SizingMode::ContentSize,
-                    axis: RequestedAxis::Both,
-                    known_dimensions: Size {
-                        width: if constants.is_row {
-                            child.target_size.width.into()
-                        } else {
-                            child.hypothetical_inner_size.width.into()
+            let CrossBaseline { start_is_far, synthesized, laid_out } = child.cross_baseline;
+            let mut size = child.hypothetical_inner_size.cross(constants.dir);
+            let mut from_start = None;
+            if laid_out {
+                let out = tree.compute_child_layout(
+                    child.node,
+                    LayoutInput {
+                        run_mode: RunMode::PerformLayout,
+                        sizing_mode: SizingMode::ContentSize,
+                        axis: RequestedAxis::Both,
+                        known_dimensions: Size {
+                            width: if is_row {
+                                child.target_size.width.into()
+                            } else {
+                                child.hypothetical_inner_size.width.into()
+                            },
+                            height: if is_row {
+                                child.hypothetical_inner_size.height.into()
+                            } else {
+                                child.target_size.height.into()
+                            },
                         },
-                        height: if constants.is_row {
-                            child.hypothetical_inner_size.height.into()
-                        } else {
-                            child.target_size.height.into()
-                        },
+                        known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
+                        parent_size: constants.percent_basis(),
+                        // The available space passed to the child excludes the child's margins
+                        available_space: Size {
+                            width: if is_row {
+                                constants.container_size.width.into()
+                            } else {
+                                available_space.width.maybe_set(node_size.width)
+                            },
+                            height: if is_row {
+                                available_space.height.maybe_set(node_size.height)
+                            } else {
+                                constants.container_size.height.into()
+                            },
+                        }
+                        .maybe_sub(child.margin.sum_axes())
+                        .maybe_max(Size::ZERO),
+                        vertical_margins_are_collapsible: Line::FALSE,
                     },
-                    known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-                    parent_size: constants.percent_basis(),
-                    // The available space passed to the child excludes the child's margins
-                    available_space: Size {
-                        width: if constants.is_row {
-                            constants.container_size.width.into()
-                        } else {
-                            available_space.width.maybe_set(node_size.width)
-                        },
-                        height: if constants.is_row {
-                            available_space.height.maybe_set(node_size.height)
-                        } else {
-                            constants.container_size.height.into()
-                        },
-                    }
-                    .maybe_sub(child.margin.sum_axes())
-                    .maybe_max(Size::ZERO),
-                    vertical_margins_are_collapsible: Line::FALSE,
-                },
-            );
-
-            let height = measured_size_and_baselines.size.height;
-            if last {
-                let baselines = measured_size_and_baselines.baselines;
-                let baseline = child_first_baseline(baselines.last.or(baselines.first), height, child.overflow.y)
-                    .unwrap_or(height);
-                child.last_baseline = height - baseline + child.margin.bottom;
-                continue;
+                );
+                let b = out.baselines;
+                let (first, last_b, overflow) = if is_row {
+                    size = out.size.height;
+                    (b.first, b.last, child.overflow.y)
+                } else {
+                    size = out.size.width;
+                    (b.x_first, b.x_last, child.overflow.x)
+                };
+                let position = if last { last_b.or(first) } else { first };
+                // (a scroll container's baseline is clamped to its border box)
+                let scroll = overflow.is_scroll_container();
+                from_start = position
+                    .map(|p| if scroll { p.clamp(0.0, size) } else { p })
+                    .map(|p| if start_is_far { size - p } else { p });
             }
-            let baseline = child_first_baseline(measured_size_and_baselines.baselines.first, height, child.overflow.y)
-                .unwrap_or(height);
-
-            child.baseline = baseline + child.margin.top;
+            let from_start = from_start.unwrap_or(synthesized * size);
+            // css-align-3 §9.3: a last-baseline group aligns at the block-end side, as does a
+            // first-baseline group of a `wrap-reverse` container, whose cross axis runs the other way.
+            let from_end = last != constants.is_wrap_reverse;
+            let from_far = start_is_far != from_end;
+            let baseline = if from_end { size - from_start } else { from_start };
+            let margin = match (is_row, from_far) {
+                (true, false) => child.margin.top,
+                (true, true) => child.margin.bottom,
+                (false, false) => child.margin.left,
+                (false, true) => child.margin.right,
+            };
+            child.ascent = margin + baseline;
+            child.ascent_from_far = from_far;
         }
     }
+}
+
+/// Snowlark patch: the largest ascents of the baseline-aligned items of a line, the group aligning
+/// at its near side (left or top) and the one aligning at its far side (right or bottom).
+fn line_ascents(line: &FlexLine, dir: FlexDirection) -> (f32, f32) {
+    let mut ascents = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for child in line.items.iter() {
+        if child.participates_in_baseline_alignment(dir) || child.participates_in_last_baseline_alignment(dir) {
+            let a = if child.ascent_from_far { &mut ascents.1 } else { &mut ascents.0 };
+            *a = a.max(child.ascent);
+        }
+    }
+    ascents
 }
 
 /// Calculate the cross size of each flex line.
@@ -2621,22 +2651,29 @@ fn calculate_cross_size(flex_lines: &mut [FlexLine], node_size: Size<Option<f32>
         //    3. The used cross-size of the flex line is the largest of the numbers found in the
         //       previous two steps and zero.
         for line in flex_lines.iter_mut() {
-            let max_baseline: f32 = line.items.iter().map(|child| child.baseline).fold(0.0, |acc, x| acc.max(x));
-            let max_last_baseline: f32 =
-                line.items.iter().map(|child| child.last_baseline).fold(0.0, |acc, x| acc.max(x));
-            line.cross_size = line
-                .items
-                .iter()
-                .map(|child| {
-                    if child.participates_in_baseline_alignment(constants.dir) {
-                        max_baseline - child.baseline + child.hypothetical_outer_size.cross(constants.dir)
-                    } else if child.participates_in_last_baseline_alignment(constants.dir) {
-                        max_last_baseline - child.last_baseline + child.hypothetical_outer_size.cross(constants.dir)
-                    } else {
-                        child.hypothetical_outer_size.cross(constants.dir)
-                    }
-                })
-                .fold(0.0, |acc, x| acc.max(x));
+            // Snowlark patch: each baseline-sharing group, at the near or the far side of the line,
+            // extends from its largest ascent to its largest descent (the rest of an item's outer
+            // size; css-align-3 §9.3).
+            let (near, far) = line_ascents(line, constants.dir);
+            let mut descents = (f32::NEG_INFINITY, f32::NEG_INFINITY);
+            let mut size: f32 = 0.0;
+            for child in line.items.iter() {
+                let outer = child.hypothetical_outer_size.cross(constants.dir);
+                if child.participates_in_baseline_alignment(constants.dir)
+                    || child.participates_in_last_baseline_alignment(constants.dir)
+                {
+                    let d = if child.ascent_from_far { &mut descents.1 } else { &mut descents.0 };
+                    *d = d.max(outer - child.ascent);
+                } else {
+                    size = size.max(outer);
+                }
+            }
+            for (a, d) in [(near, descents.0), (far, descents.1)] {
+                if a.is_finite() {
+                    size = size.max(a + d);
+                }
+            }
+            line.cross_size = size;
         }
 
         // If the flex container is single-line, then clamp the line’s cross-size to be within the container’s computed min and max cross sizes.
@@ -2852,14 +2889,7 @@ fn distribute_remaining_free_space(flex_lines: &mut [FlexLine], constants: &Algo
 fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &AlgoConstants) {
     for line in flex_lines {
         let line_cross_size = line.cross_size;
-        let max_baseline: f32 = line.items.iter_mut().map(|child| child.baseline).fold(0.0, |acc, x| acc.max(x));
-        let max_baseline_to_bottom_distance: f32 = line
-            .items
-            .iter_mut()
-            .filter(|child| child.participates_in_baseline_alignment(constants.dir))
-            .map(|child| child.outer_target_size.cross(constants.dir) - child.baseline)
-            .fold(0.0, |acc, x| acc.max(x));
-        let max_last_baseline: f32 = line.items.iter().map(|child| child.last_baseline).fold(0.0, |acc, x| acc.max(x));
+        let ascents = line_ascents(line, constants.dir);
 
         for child in line.items.iter_mut() {
             let free_space = line_cross_size - child.outer_target_size.cross(constants.dir);
@@ -2886,14 +2916,7 @@ fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &Algo
                 }
             } else {
                 // 14. Align all flex items along the cross-axis.
-                child.offset_cross = align_flex_items_along_cross_axis(
-                    child,
-                    free_space,
-                    max_baseline,
-                    max_baseline_to_bottom_distance,
-                    max_last_baseline,
-                    constants,
-                );
+                child.offset_cross = align_flex_items_along_cross_axis(child, free_space, ascents, constants);
             }
         }
     }
@@ -2909,9 +2932,7 @@ fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &Algo
 fn align_flex_items_along_cross_axis(
     child: &FlexItem,
     free_space: f32,
-    max_baseline: f32,
-    max_baseline_to_bottom_distance: f32,
-    max_last_baseline: f32,
+    ascents: (f32, f32),
     constants: &AlgoConstants,
 ) -> f32 {
     let cross_axis_should_reverse = constants.is_column && matches!(constants.layout_direction, Direction::Rtl);
@@ -2956,30 +2977,13 @@ fn align_flex_items_along_cross_axis(
             }
         }
         AlignItemsKeyword::Center => free_space / 2.0,
-        // Snowlark patch: the group sits at the end of the line, its last baselines lined up.
-        AlignItemsKeyword::LastBaseline => {
-            let end = if cross_axis_should_reverse { 0.0 } else { free_space };
-            if constants.is_row {
-                end - (max_last_baseline - child.last_baseline)
+        // Snowlark patch: a baseline-sharing group sits at the side of the line it aligns at, its
+        // items' alignment baselines lined up (css-align-3 §9.3).
+        AlignItemsKeyword::Baseline | AlignItemsKeyword::LastBaseline => {
+            if child.ascent_from_far {
+                free_space - (ascents.1 - child.ascent)
             } else {
-                end
-            }
-        }
-        AlignItemsKeyword::Baseline => {
-            if constants.is_row {
-                if constants.is_wrap_reverse {
-                    // In a wrap-reverse container the cross axis is flipped, so the baseline-aligned
-                    // group of items is aligned to the cross-start edge, which is the bottom of the line.
-                    let line_cross_size = free_space + child.outer_target_size.cross(constants.dir);
-                    line_cross_size - max_baseline_to_bottom_distance - child.baseline
-                } else {
-                    max_baseline - child.baseline
-                }
-            } else {
-                // Until we support vertical writing modes, baseline alignment only makes sense if
-                // the constants.direction is row, so we treat it as flex-start alignment in columns.
-                let baseline_column_should_reverse = cross_axis_should_reverse && !constants.is_wrap;
-                if constants.is_wrap_reverse ^ baseline_column_should_reverse { free_space } else { 0.0 }
+                ascents.0 - child.ascent
             }
         }
         AlignItemsKeyword::Stretch => {

@@ -572,6 +572,7 @@ fn taffy_style<S: Style>(b: &LayoutBox<S>, s: &S, calcs: &mut Vec<LengthPercenta
             FlexBasis::Auto => taffy::Dimension::auto(),
             FlexBasis::Content => taffy::Dimension::content(),
             FlexBasis::LengthPercentage(l) => dimension(SizeValue::LengthPercentage(l), calcs),
+            FlexBasis::Keyword(k) => dimension(k, calcs),
         },
         grid_auto_flow: match s.grid_auto_flow() {
             GridAutoFlow {
@@ -754,6 +755,48 @@ fn self_alignment_across<S: Style>(
     t.align_self = map(t.align_self, vertical_start);
 }
 
+/// How a flex item of the container `parent` (laid out in `frame`) takes part in baseline
+/// alignment (css-align-3 §9.1, as [`taffy::CrossBaseline`] says), in the container `parent`
+/// laid out in `frame`, a `column` one or a row one. The item's baseline writing mode: in a row
+/// container its own if it is parallel to the container's, else the container's; in a column
+/// container its own if it is orthogonal to the container's, else the one orthogonal to it
+/// (`vertical-lr`, or `vertical-rl` in a right-to-left container, for a horizontal item;
+/// `horizontal-tb` for a vertical one). Its synthesized baseline is that mode's line-under edge
+/// (CSS Inline 3 §4.1: the bottom in `horizontal-tb`, the left side in vertical modes, which is
+/// the block-start side in `vertical-lr`), or the middle for the container's central baseline.
+fn cross_baseline<S: Style>(
+    t: &mut TStyle,
+    b: &LayoutBox<S>,
+    frame: crate::logical::Flip,
+    parent: &LayoutBox<S>,
+    column: bool,
+) {
+    use crate::logical::Flip;
+    let view = b.style.view();
+    let orthogonal = Flip::between(view, frame).swaps();
+    // The baseline writing mode's block-start side (physical), and whether its line-under edge is
+    // that side.
+    let (start, under_at_start) = match (column, orthogonal) {
+        (false, false) | (true, true) => (view.side(Side::Top), view == Flip::VERTICAL_LR),
+        (false, true) => (frame.side(Side::Top), frame == Flip::VERTICAL_LR),
+        (true, false) if frame.swaps() => (Side::Top, false),
+        (true, false) if parent.style.direction() == Direction::Rtl => (Side::Right, false),
+        (true, false) => (Side::Left, true),
+    };
+    let synthesized = if crate::inline::central_baseline(&parent.style) {
+        0.5
+    } else if under_at_start {
+        0.0
+    } else {
+        1.0
+    };
+    t.item_cross_baseline = taffy::CrossBaseline {
+        start_is_far: matches!(frame.inverse().side(start), Side::Right | Side::Bottom),
+        synthesized,
+        laid_out: column == orthogonal,
+    };
+}
+
 /// Whether the flex container `p` is a column one and right-to-left, if it is a flex container.
 fn flex_parent<S: Style>(p: &LayoutBox<S>) -> Option<(bool, bool)> {
     (p.kind == BoxKind::Flex).then(|| {
@@ -792,6 +835,9 @@ fn ensure_nodes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) {
             physical_inline_alignment(&mut style, b, parent_grid_rtl);
             let parent_flex = b.parent.and_then(|p| flex_parent(cx.tree.b(p)));
             self_alignment_across(&mut style, b, frame, parent_grid_rtl, parent_flex);
+            if let (Some(p), Some((column, _))) = (b.parent, parent_flex) {
+                cross_baseline(&mut style, b, frame, cx.tree.b(p), column);
+            }
             cx.tree.calcs = calcs;
             let node = cx.tree.b_mut(n).cache.taffy.as_mut().unwrap();
             if n == id {
@@ -823,6 +869,9 @@ fn ensure_nodes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) {
             physical_inline_alignment(&mut style, b, parent_grid_rtl);
             let parent_flex = parent.and_then(flex_parent);
             self_alignment_across(&mut style, b, frame, parent_grid_rtl, parent_flex);
+            if let (Some(p), Some((column, _))) = (parent, parent_flex) {
+                cross_baseline(&mut style, b, frame, p, column);
+            }
             let own_style = (own != frame).then(|| {
                 let mut o = taffy_style(b, &b.style, &mut calcs);
                 physical_inline_alignment(&mut o, b, None);
@@ -1274,6 +1323,8 @@ impl<S: Style> Tree<'_, '_, S> {
         let baselines = taffy::Baselines {
             first: f.baseline,
             last: f.last_baseline,
+            x_first: r.across_baselines[0],
+            x_last: r.across_baselines[1],
         };
         let out = LayoutOutput {
             size: taffy::Size {
@@ -1952,6 +2003,7 @@ pub(crate) fn layout_container<S: Style>(
         through: false,
         floats: Vec::new(),
         oof,
+        across_baselines: [None, None],
     }
 }
 
