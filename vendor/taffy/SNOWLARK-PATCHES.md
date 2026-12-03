@@ -19,7 +19,10 @@ the source; `git log -p vendor/taffy` shows the diff.
 4. (Dropped with 0.16.0, which has it: `stretch` falls back to unsafe `flex-start`, css-align-3 §3.3.)
 5. **Overflowing flex lines stay reachable in a scroll container** (`compute/flexbox.rs`,
    `align_flex_lines_per_align_content`): with no overflow-position keyword, `align-content` is safe
-   there (css-align-3 §4.4, the default overflow alignment keeps overflowing content reachable).
+   there (css-align-3 §4.4, the default overflow alignment keeps overflowing content reachable),
+   unless the lines fall back to `flex-start` anyway: packed at cross-start, they overflow away from
+   the scroll origin, which `wrap-reverse` flips to that side (css-overflow-3 §2.3), and `start`
+   would move a `wrap-reverse` container's lines to the unreachable side.
 6. **Collapsed flex items** (`style/mod.rs` `Style::item_is_collapsed`, `FlexboxItemStyle::is_collapsed`,
    `compute/flexbox.rs` `collapsed_item_struts`): `visibility: collapse` per css-flexbox-1 §4.4 and
    §9.4 step 10 (a first round for the struts, then layout without the collapsed items, each line at

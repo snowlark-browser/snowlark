@@ -7,9 +7,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 ## Layout
 
 - **Flexbox gaps.** A column flex item with an explicit height and `min-height: auto` does not shrink to its automatic
-  minimum when the items overflow, and a single-line `flex-wrap: wrap-reverse` container puts its line at the wrong
-  cross edge. `flex-wrap: balance` and `flex-line-count` are not implemented. Both layout bugs are in the vendored
-  flex algorithm. (ref 42)
+  minimum when the items overflow (in the vendored flex algorithm). `flex-wrap: balance` and `flex-line-count` are
+  not implemented. (ref 42)
 - **Flex items with `aspect-ratio`.** A `max-height` narrows an item's width through its ratio where it should not
   (ref 792), and a stretched item's automatic minimum width does not follow the height it is stretched to (ref 793).
 - **Pages that time out or never finish their content.** Some sites' bot checks stop at a challenge page (ref 776),

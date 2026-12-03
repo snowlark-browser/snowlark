@@ -172,6 +172,33 @@ fn reversed_flex_containers_flip_the_scroll_origin() {
 }
 
 #[test]
+fn wrap_reverse_lines_overflow_towards_the_scroll_origins_far_side() {
+    // css-flexbox/negative-overflow.html: a 100px `wrap-reverse` scroll container with two 100px
+    // wide, 150px tall items (one line each). `align-content: normal` falls back to `flex-start` (css-align-3
+    // §5.3), which is cross-start, the bottom: the first line ends at the bottom edge and the
+    // second sits above it, overflowing upwards, where the flipped scroll origin can reach them
+    // (css-overflow-3 §2.3). A `safe` fallback to `start` put the lines at the top instead.
+    let mut t = T::new();
+    let r0 = t.root();
+    let a = scroller(&mut t, r0, |s| {
+        s.display = Display::FLEX;
+        s.flex_wrap = FlexWrap::WrapReverse;
+    });
+    let mut items = Vec::new();
+    for _ in 0..2 {
+        items.push(t.doc.block(a, |s| {
+            s.width = SizeValue::px(100.0);
+            s.height = SizeValue::px(150.0);
+        }));
+    }
+    let f = t.run(800.0, 600.0);
+    let top = |n: NodeId| rect(&f, n).y - rect(&f, a).y;
+    assert_eq!(top(items[0]), -50.0);
+    assert_eq!(top(items[1]), -200.0);
+    assert_eq!(scroll_size(&t, a), (100.0, 300.0));
+}
+
+#[test]
 fn flex_item_margins_reach_the_scrollable_overflow() {
     // css-overflow/scrollable-overflow-with-flex-item-margin-inline-end.html: the item shrinks to
     // 0, its 950px end margin still counts.

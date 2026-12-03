@@ -3046,9 +3046,17 @@ fn align_flex_lines_per_align_content(flex_lines: &mut [FlexLine], constants: &A
     // Snowlark patch: in a scroll container, overflowing lines stay reachable (css-align-3 §4.4: with no
     // overflow-position keyword, the default overflow alignment "is a blend of safe and unsafe that
     // allows overflowing content to be reachable"), as with taffy's former always-safe fallback.
+    // Lines packed at cross-start already are: they overflow towards cross-end, away from the scroll
+    // origin, which `wrap-reverse` moves to the cross-start side with them (css-overflow-3 §2.3), so
+    // they keep the unsafe `flex-start` (`start` would put them at the writing mode's start instead,
+    // the unreachable side of a `wrap-reverse` container).
     #[cfg(feature = "content_size")]
     let align_content = match constants.align_content.safety {
-        AlignmentSafety::Default if constants.is_scroll_container => {
+        AlignmentSafety::Default
+            if constants.is_scroll_container
+                && apply_alignment_fallback(free_space, num_lines, constants.align_content)
+                    != AlignContentKeyword::FlexStart =>
+        {
             constants.align_content.with_safety(AlignmentSafety::Safe)
         }
         _ => constants.align_content,

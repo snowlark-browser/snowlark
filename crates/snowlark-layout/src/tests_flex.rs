@@ -253,6 +253,41 @@ fn column_container_block_size_is_its_items_hypothetical_sizes() {
 }
 
 #[test]
+fn column_wrap_max_content_width_sums_its_lines() {
+    // css-flexbox/intrinsic-size/col-wrap-001.html and -013.html: a column wrap container 100px
+    // tall breaks its 100px items into one line each, so its max-content width is the sum of
+    // its lines' widths, each the widest max-content contribution in it (75 and 25), not the
+    // largest item's alone (css-flexbox-1 §9.9.2). Its min-content width is still the largest
+    // min-content contribution.
+    let mut t = T::new();
+    let r0 = t.root();
+    let mut make = |width: SizeValue| {
+        let c = t.doc.block(r0, |s| {
+            s.display = Display::FLEX;
+            s.flex_direction = FlexDirection::Column;
+            s.flex_wrap = FlexWrap::Wrap;
+            s.height = SizeValue::px(100.0);
+            s.width = width;
+        });
+        for w in [75.0, 25.0] {
+            let item = t.doc.block(c, |s| {
+                s.flex_grow = 0.0;
+                s.flex_shrink = 0.0;
+                s.flex_basis = FlexBasis::LengthPercentage(LengthPercentage::px(100.0));
+                s.min_height = SizeValue::px(0.0);
+            });
+            t.doc.block(item, |s| s.width = SizeValue::px(w));
+        }
+        c
+    };
+    let max = make(SizeValue::MaxContent);
+    let min = make(SizeValue::MinContent);
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, max).width, 100.0);
+    assert_eq!(rect(&f, min).width, 75.0);
+}
+
+#[test]
 fn container_baseline_comes_from_baseline_aligned_items() {
     // css-flexbox-1 §8.5: an item of the first line that participates in baseline alignment gives the
     // container its baseline, before the startmost item (css-flexbox/flexbox-align-self-horiz-001).

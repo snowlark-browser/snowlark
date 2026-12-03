@@ -1656,12 +1656,15 @@ pub(crate) fn content_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentS
     });
     let height = resolve_height(style.height(), basis, edges.pb_v(), style.box_sizing())
         .map(|h| clamp(h, min_h, max_h))
-        .filter(|_| {
-            // (single-line flex containers: a multi-line column container measured with its height
-            // known would wrap into lines its intrinsic widths do not have, css-flexbox-1 §9.9.2)
-            cx.tree.b(id).kind == BoxKind::Flex && style.flex_wrap() == FlexWrap::Nowrap
-        });
+        .filter(|_| cx.tree.b(id).kind == BoxKind::Flex);
+    // css-flexbox-1 §9.9.2: the max-content cross size of a multi-line flex container is the sum of
+    // its lines' cross sizes, so a column container breaks its items into lines by its known height
+    // there (each line as wide as its widest item's max-content contribution, with the gaps
+    // between). Its min-content width is its largest min-content contribution, measured as one
+    // line: the lines it wraps into under a max-content constraint are not narrower ones.
+    let multi_line = style.flex_wrap() != FlexWrap::Nowrap;
     let mut measure = |space: AvailableSpace| {
+        let height = height.filter(|_| !multi_line || space == AvailableSpace::MaxContent);
         let inputs = LayoutInput {
             run_mode: RunMode::ComputeSize,
             sizing_mode: SizingMode::ContentSize,
