@@ -32,7 +32,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Positioned layout.** Missing: bidi reordering of absolutely positioned
   placeholders, single-axis scroll containers (`overflow-x` and `overflow-y` computed to different values),
   sticky positioning inside a split inline, and 3D transforms in client rects. A sticky box with room to move inside
-  another sticky box is painted again at each scroll position instead of being moved by the compositor. (ref 48, 645)
+  another sticky box is painted again at each scroll position instead of being moved by the compositor, as is fixed
+  or sticky content inside a sticky box's opacity or clip, and a sticky box whose backdrop filter reads outside its
+  clip. (ref 48, 645, 1117)
 - **Multi-column layout.** Columns, balancing, spanners, column rules, intrinsic sizes, `break-*` properties, orphans
   and widows work. Open: a spanner inside a nested multi-column container, `display: flow-root` blocks (and other blocks with a formatting context of
   their own, such as `align-content: center` ones) breaking across columns (they stay whole), and tables with collapsed borders across columns. (ref 217)
@@ -179,6 +181,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Preloads from `Link:` headers.** A header's `imagesrcset`/`imagesizes` are ignored, a header's
   `modulepreload` in a frame is not used, and `Link:` headers on subresource responses are not processed. (ref 1098)
 - **Broken images.** An image shown as its alt text has no broken-image icon beside the text. (ref 1080)
+- **A tab crash on bing.com.** The tab has been seen to stop on a stale node reference while bing.com loads in the
+  window; the cause is not known yet. (ref 1118)
 
 ## Scripting and bindings
 

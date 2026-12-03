@@ -701,6 +701,11 @@ impl<K> Painter<'_, K> {
                 scrolls = true;
             }
         }
+        // (in a fixed box's layer the box and the viewport never move against each other while
+        // the viewport scrolls: its backgrounds stay as painted, with the layer)
+        if fixed && self.in_fixed {
+            return false;
+        }
         if fixed {
             let stays = canvas && !scrolls && self.groups == 0 && !self.in_layer;
             self.sink.push_layer(if stays {
@@ -1401,6 +1406,16 @@ impl<K> Painter<'_, K> {
                         Anchor::Viewport
                     } else if port.is_some() {
                         // (sticky in a scroll container: it moves as that does)
+                        anchor
+                    } else if constraint.is_some()
+                        && self.in_fixed
+                        && anchor == Anchor::Scroll
+                        && scroll_clip(clips)
+                    {
+                        // (sticky in a fixed box's layer, moving with it as the context's other
+                        // content does: the layer stays in the viewport, so the box's scrollport
+                        // never moves against it while the viewport scrolls and its shift stays as
+                        // painted; CSS Positioned Layout 3 §3.4)
                         anchor
                     } else if let Some(c) = constraint {
                         // (only sticky boxes outside groups, not nested in another sticky box

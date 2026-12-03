@@ -170,3 +170,29 @@ fn a_fixed_box_under_a_sticky_boxs_opacity_stays_pinned() {
     );
     assert!(split.pinned);
 }
+
+/// A fixed dialog (a consent banner's shape) with a sticky header and a background attached to
+/// the viewport: the dialog stays in the viewport, so neither moves against it while the page
+/// scrolls (CSS Positioned Layout 3 §3.4, CSS Backgrounds 3 §3.5). The dialog is one fixed piece
+/// with both in it as painted, and the page is not pinned.
+#[test]
+fn a_sticky_box_and_a_fixed_background_in_a_fixed_box_move_with_it() {
+    let split = split(
+        "<div style='position: fixed; inset: 20px; z-index: 9'>
+           <div style='height: 600px'>
+             <div style='position: sticky; top: 0; height: 30px; background: red'></div>
+             <div style='height: 40px; background: url(data:image/gif;base64,R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw==)
+                         fixed'></div>
+           </div>
+         </div>
+         <div style='height: 2000px'></div>",
+    );
+    let kinds: Vec<_> = split.layers.iter().map(|l| l.kind).collect();
+    assert!(!split.pinned, "{:?} {kinds:?}", split.pin_why);
+    assert_eq!(kinds, [Some(LayerKind::Fixed)]);
+    // (the sticky header, painted where it sits)
+    assert!(split.layers[0].list.items.iter().any(|i| matches!(
+        i,
+        Item::FillRect { rect, .. } if *rect == Rect::new(20.0, 20.0, 360.0, 30.0)
+    )));
+}

@@ -407,6 +407,28 @@ pub fn radii_of(r: &[f32; 8]) -> Radii {
     }
 }
 
+/// For diagnostics: the name of the group a push item opens ([`DisplayList::describe_pin`]).
+fn group_name(item: &Item) -> Option<&'static str> {
+    Some(match item {
+        Item::PushClipRect { .. } => "clip",
+        Item::PushClipRoundedRect { .. } => "rounded clip",
+        Item::PushClipPath { .. } => "clip path",
+        Item::PushTransform { .. } => "transform",
+        Item::PushOpacity { .. } => "opacity",
+        Item::PushFilter { .. } => "filter",
+        Item::PushMask { .. } => "mask",
+        Item::PushTransform3d { .. } => "3D plane",
+        Item::PushPlus => "plus-lighter",
+        Item::PushLayer { kind } => match kind {
+            LayerKind::Fixed => "fixed layer",
+            LayerKind::Sticky(_) => "sticky layer",
+            LayerKind::Pinned => "pinned layer",
+            LayerKind::Composited(_) => "composited layer",
+        },
+        _ => return None,
+    })
+}
+
 /// The step a group's push item adds to a piece's state, if it can be one.
 /// Whether `items` show anything: a drawing item outside every opacity group at 0.
 fn shows_anything(items: &[Item]) -> bool {
@@ -1891,6 +1913,9 @@ impl DisplayList {
                 /// A rectangle clip or a transform that scales and translates: a cut's backdrop is drawn
                 /// through it ([`DisplayList::take_leading_backdrop`]).
                 Through,
+                /// A layer group nested in the layer: drawn in place, its push and pop are not
+                /// copied (or a piece of its own, cut out of this one), so it holds nothing.
+                Layer,
                 Other,
             }
             let mut open: Vec<Open> = Vec::new();
@@ -1909,8 +1934,8 @@ impl DisplayList {
                     | Item::PushClipPath { .. }
                     | Item::PushTransform { .. }
                     | Item::PushFilter { .. }
-                    | Item::PushLayer { .. }
                     | Item::PushPlus => open.push(Open::Other),
+                    Item::PushLayer { .. } => open.push(Open::Layer),
                     Item::PopClip
                     | Item::PopTransform
                     | Item::PopOpacity
@@ -1933,7 +1958,7 @@ impl DisplayList {
                         }
                         if open
                             .iter()
-                            .all(|g| matches!(g, Open::Opacity(_) | Open::Through))
+                            .all(|g| matches!(g, Open::Opacity(_) | Open::Through | Open::Layer))
                         {
                             found = Backdrops::Under;
                         } else {
@@ -2205,7 +2230,10 @@ impl DisplayList {
                 }
                 Item::BackdropFilter { own, .. } => {
                     // In a fixed or sticky piece, one that reads what is under the layer starts
-                    // a piece (inside its own opacity groups, opened again).
+                    // a piece (inside its own opacity groups, opened again). Layer groups nested
+                    // in the piece are drawn in place, without their push and pop, so one inside
+                    // them is cut the same way (a fixed or sticky piece is never itself inside a
+                    // layer left in place).
                     let ctx = contexts.last().unwrap();
                     let roots = ctx
                         .groups
@@ -2221,7 +2249,6 @@ impl DisplayList {
                         .count();
                     if contexts.len() > 1
                         && matches!(ctx.kind, Some(LayerKind::Fixed | LayerKind::Sticky(_)))
-                        && !layers.contains(&Role::Inline)
                         && roots <= *own as usize
                     {
                         flush(&mut current, ctx, true, &mut out);
@@ -2288,22 +2315,11 @@ impl DisplayList {
     pub fn describe_pin(&self, why: &PinWhy) -> String {
         let mut open: Vec<&'static str> = Vec::new();
         for item in self.items.iter().take(why.at) {
+            if let Some(name) = group_name(item) {
+                open.push(name);
+                continue;
+            }
             match item {
-                Item::PushClipRect { .. } => open.push("clip"),
-                Item::PushClipRoundedRect { .. } => open.push("rounded clip"),
-                Item::PushClipPath { .. } => open.push("clip path"),
-                Item::PushTransform { .. } => open.push("transform"),
-                Item::PushOpacity { .. } => open.push("opacity"),
-                Item::PushFilter { .. } => open.push("filter"),
-                Item::PushMask { .. } => open.push("mask"),
-                Item::PushTransform3d { .. } => open.push("3D plane"),
-                Item::PushPlus => open.push("plus-lighter"),
-                Item::PushLayer { kind } => open.push(match kind {
-                    LayerKind::Fixed => "fixed layer",
-                    LayerKind::Sticky(_) => "sticky layer",
-                    LayerKind::Pinned => "pinned layer",
-                    LayerKind::Composited(_) => "composited layer",
-                }),
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
@@ -2331,8 +2347,57 @@ impl DisplayList {
             }
         }
         let b = bounds.unwrap_or_default();
+        // (the groups of the layer open around each of its backdrop filters)
+        let mut inner: Vec<&'static str> = Vec::new();
+        let mut backdrops: Vec<String> = Vec::new();
+        for item in self.items.get(why.at + 1..end).unwrap_or_default() {
+            match item {
+                Item::BackdropFilter { own, .. } => {
+                    if backdrops.len() < 3 {
+                        backdrops.push(format!("[{}] own {own}", inner.join(", ")));
+                    }
+                }
+                Item::PopClip
+                | Item::PopTransform
+                | Item::PopOpacity
+                | Item::PopFilter
+                | Item::PopMask
+                | Item::PopPlus
+                | Item::PopTransform3d
+                | Item::PopLayer => {
+                    inner.pop();
+                }
+                _ => {
+                    if let Some(name) = group_name(item) {
+                        inner.push(name);
+                    }
+                }
+            }
+        }
+        let mut backdrops = if backdrops.is_empty() {
+            String::new()
+        } else {
+            format!("; backdrop filters in {}", backdrops.join(" "))
+        };
+        // (a pinned group: what it holds, by item kind)
+        if matches!(
+            self.items.get(why.at),
+            Some(Item::PushLayer {
+                kind: LayerKind::Pinned
+            })
+        ) {
+            let kinds: Vec<String> = self.items[why.at + 1..end]
+                .iter()
+                .take(8)
+                .map(|item| {
+                    let d = format!("{item:?}");
+                    d.split([' ', '(', '{']).next().unwrap_or("").to_owned()
+                })
+                .collect();
+            backdrops.push_str(&format!("; holds {}", kinds.join(" ")));
+        }
         format!(
-            "{} ({kind}, {} items) in [{}] at {:.0},{:.0} {:.0}x{:.0}",
+            "{} ({kind}, {} items) in [{}] at {:.0},{:.0} {:.0}x{:.0}{backdrops}",
             why.reason,
             end - why.at,
             open.join(", "),
@@ -6649,6 +6714,59 @@ mod backdrop_split_tests {
         let split = bar(true).split_layers();
         assert!(split.pinned);
         assert!(split.layers.iter().all(|l| l.kind.is_none()));
+    }
+
+    /// A layer group nested in a sticky layer (a fixed box its stacking context paints, a box
+    /// composited in place) holds nothing a backdrop filter in it reads through: the nested fixed
+    /// group is a piece of its own, cut at its filter, and the composited one is drawn in place,
+    /// its push and pop dropped, the sticky piece cut at its filter. (Each such filter kept the
+    /// sticky layer in the page's list, painted again at every scroll position.)
+    #[test]
+    fn a_backdrop_filter_in_a_layer_nested_in_a_sticky_layer_cuts_it() {
+        let sticky = LayerKind::Sticky(StickyConstraint {
+            rect: Rect::new(0.0, 100.0, 800.0, 80.0),
+            container: Rect::new(0.0, 0.0, 800.0, 3000.0),
+            insets: [Some(0.0), None, None, None],
+        });
+        let mut b = DisplayListBuilder::new();
+        b.fill_rect(Rect::new(0.0, 0.0, 800.0, 3000.0), Color::rgb(0, 0, 255));
+        b.push_layer(sticky);
+        b.fill_rect(Rect::new(0.0, 100.0, 800.0, 80.0), Color::rgb(1, 1, 1));
+        b.push_layer(LayerKind::Fixed);
+        b.push_opacity(0.5, BOX);
+        b.backdrop_filter(&[FilterOp::Blur(16.0)], BOX, Radii::ZERO, 1);
+        b.fill_rect(BOX, Color::rgba(5, 11, 26, 190));
+        b.pop_opacity();
+        b.pop_layer();
+        let card = Rect::new(20.0, 120.0, 100.0, 40.0);
+        b.push_layer(LayerKind::Composited(7));
+        b.push_opacity(0.75, card);
+        b.backdrop_filter(&[FilterOp::Blur(8.0)], card, Radii::ZERO, 1);
+        b.fill_rect(card, Color::rgba(9, 9, 9, 128));
+        b.pop_opacity();
+        b.pop_layer();
+        b.pop_layer();
+        let mut split = b.build().split_layers();
+        assert!(!split.pinned);
+        let kinds: Vec<_> = split.layers.iter().map(|l| l.kind).collect();
+        assert_eq!(
+            kinds,
+            [None, Some(sticky), Some(LayerKind::Fixed), Some(sticky)]
+        );
+        let fixed = split.layers[2]
+            .list
+            .take_leading_backdrop()
+            .expect("the bar's filter");
+        assert_eq!((fixed.rect, fixed.opacity), (BOX, 0.5));
+        let rest = &mut split.layers[3].list;
+        assert!(!rest
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::PushLayer { .. })));
+        let taken = rest.take_leading_backdrop().expect("the card's filter");
+        assert_eq!((taken.rect, taken.opacity), (card, 0.75));
+        assert!(!has_backdrop(rest) && rest.validate().is_ok());
+        assert!(!has_backdrop(&split.layers[1].list));
     }
 
     /// A fixed layer under everything (the canvas background's) is a piece of its own, kept in
