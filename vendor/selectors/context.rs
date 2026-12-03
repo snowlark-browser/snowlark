@@ -160,6 +160,12 @@ where
     /// Whether we're currently matching a featureless element.
     pub featureless: bool,
 
+    /// Snowlark patch: whether a pseudo-element's originating element is taken to be the only,
+    /// empty element of a document of its own (no name, namespace, attributes, state, parent or
+    /// siblings) rather than the element's own, as for the style sheets of a WebVTT file (WebVTT
+    /// §7.4).
+    pub hypothetical_originating: bool,
+
     /// The current nesting level of selectors that we're matching.
     nesting_level: usize,
 
@@ -284,6 +290,7 @@ where
             scope_element: None,
             current_host: None,
             featureless: false,
+            hypothetical_originating: false,
             nesting_level: 0,
             in_negation: false,
             pseudo_element_matching_fn: None,

@@ -28,6 +28,8 @@ cssparser = "0.38"
 precomputed-hash = "0.1"
 smallvec = "1.13"
 kurbo = "0.13"
+# (WebVTT §7.2: a cue's paragraph direction)
+unicode-bidi = "0.3"
 rustc-hash = "2"
 getrandom = "0.3"
 regex = "1"

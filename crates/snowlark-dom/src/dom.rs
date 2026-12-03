@@ -80,6 +80,9 @@ pub struct Dom {
     /// The number of live nodes whose node document each Document is (itself included):
     /// [`Dom::documents_owned_within`] without walking the arena. Kept by [`Dom::set_document`].
     pub(crate) doc_nodes: rustc_hash::FxHashMap<NodeId, u32>,
+    /// The `<track>` element of each cue background box ([`Dom::cue_track`]), kept beside the
+    /// arena so every node's slot stays its size. An entry goes when its box is freed.
+    pub(crate) cue_tracks: rustc_hash::FxHashMap<NodeId, NodeId>,
 }
 
 impl Default for Dom {
@@ -120,6 +123,7 @@ impl Dom {
             animated_attrs: Default::default(),
             reaction_filter: None,
             custom_states: Default::default(),
+            cue_tracks: Default::default(),
             doc_nodes: Default::default(),
         }
     }
@@ -220,6 +224,9 @@ impl Dom {
 
     /// [`Dom::release`], leaving the node's document's count to the caller: returns the document.
     fn release_uncounted(&mut self, id: NodeId) -> Option<NodeId> {
+        if !self.cue_tracks.is_empty() {
+            self.cue_tracks.remove(&id);
+        }
         let slot = &mut self.nodes[id.index as usize];
         debug_assert_eq!(slot.generation, id.generation);
         if slot.flags & (flags::OBSERVED | flags::TRANSIENT_OBSERVED) != 0 {
@@ -618,6 +625,7 @@ impl Dom {
                 custom_state,
                 is_value: is,
                 flags: 0,
+                internal: InternalPart::None,
             }),
         );
         if is_template {

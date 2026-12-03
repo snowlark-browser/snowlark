@@ -561,6 +561,61 @@ frame {
 }
 video { object-fit: contain; }
 
+/* WebVTT §7.4: the text track display, laid over the video's content box. The container's font
+   size (5% of the video's smaller side) is set on it with the cues. */
+video::-webkit-media-text-track-container {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  font-family: sans-serif;
+  font-style: normal;
+  font-weight: normal;
+  line-height: normal;
+  color: rgba(255, 255, 255, 1);
+  text-align: center;
+  text-indent: 0;
+  text-transform: none;
+  text-decoration: none;
+  text-shadow: none;
+  letter-spacing: normal;
+  word-spacing: normal;
+}
+video::-webkit-media-text-track-display {
+  display: block;
+  position: absolute;
+  overflow: hidden;
+  box-sizing: border-box;
+  white-space: pre-line;
+  overflow-wrap: break-word;
+  text-wrap: balance;
+}
+/* §7.2: a region's box (its size and place are set on it), its cues at its end, the ones that
+   do not fit cut off at its start (the end of a column flex box, as its box at the bottom) */
+video::-webkit-media-text-track-region {
+  display: block;
+  position: absolute;
+  writing-mode: horizontal-tb;
+  overflow-wrap: break-word;
+  overflow: hidden;
+}
+video::-webkit-media-text-track-region-container {
+  display: block;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+/* (the cue box's own line height is 0: its lines are as tall as the text's) */
+video::cue {
+  line-height: normal;
+  background-color: rgba(0, 0, 0, 0.8);
+}
+video::cue(|b) { font-weight: bold; }
+video::cue(|i) { font-style: italic; }
+video::cue(|u) { text-decoration: underline; }
+
 /* 15.4.2 Images */
 
 img:is([sizes="auto" i], [sizes^="auto," i]) {

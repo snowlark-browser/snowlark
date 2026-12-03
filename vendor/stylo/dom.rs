@@ -733,6 +733,18 @@ pub trait TElement:
         None
     }
 
+    /// Snowlark patch: the cascade data of the style sheets embedded in the WebVTT file whose
+    /// cue this element (a `::cue` or `::cue()` element of a media element's text track display)
+    /// shows (WebVTT §6.1 STYLE blocks). Their rules are matched as if the originating element
+    /// were the only, empty element of a document of its own (WebVTT §7.4), and apply after the
+    /// document's author rules.
+    fn vtt_embedded_cascade_data<'a>(&self) -> Option<&'a CascadeData>
+    where
+        Self: 'a,
+    {
+        None
+    }
+
     /// Atomically stores the number of children of this node that we will
     /// need to process during bottom-up traversal.
     fn store_children_to_process(&self, n: isize);

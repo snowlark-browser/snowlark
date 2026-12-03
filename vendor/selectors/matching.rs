@@ -895,6 +895,15 @@ where
         return SelectorMatchingResult::NotMatchedAndRestartFromClosestLaterSibling;
     }
 
+    // Snowlark patch: the originating element is a hypothetical one of its own document.
+    if is_pseudo_combinator && context.hypothetical_originating {
+        return if matches_hypothetical_element(selector_iter) {
+            SelectorMatchingResult::Matched
+        } else {
+            SelectorMatchingResult::NotMatchedGlobally
+        };
+    }
+
     if !is_pseudo_combinator {
         rightmost = SubjectOrPseudoElement::No;
     }
@@ -996,6 +1005,43 @@ where
             // than looking at following elements for our combinator.
             return candidate_not_found;
         }
+    }
+}
+
+/// Snowlark patch: whether the rest of a selector, from the compound `iter` is at, matches the
+/// only element of a document of its own that has no name, namespace, attributes, state or
+/// children (WebVTT §7.4's originating element for the style sheets of a WebVTT file). It has
+/// no parent or siblings, so no combinator can follow.
+fn matches_hypothetical_element<Impl: SelectorImpl>(mut iter: SelectorIter<Impl>) -> bool {
+    for component in &mut iter {
+        if !component_matches_hypothetical_element(component) {
+            return false;
+        }
+    }
+    iter.next_sequence().is_none()
+}
+
+fn component_matches_hypothetical_element<Impl: SelectorImpl>(c: &Component<Impl>) -> bool {
+    let any = |list: &SelectorList<Impl>| {
+        list.slice()
+            .iter()
+            .any(|s| matches_hypothetical_element(s.iter()))
+    };
+    match c {
+        Component::ExplicitUniversalType
+        | Component::ExplicitAnyNamespace
+        | Component::ExplicitNoNamespace
+        | Component::Root
+        | Component::Empty
+        | Component::Scope => true,
+        Component::DefaultNamespace(url) | Component::Namespace(_, url) => {
+            *url == Impl::NamespaceUrl::default()
+        },
+        // The first and last of one.
+        Component::Nth(nth) => nth.an_plus_b.matches_index(1),
+        Component::Negation(list) => !any(list),
+        Component::Is(list) | Component::Where(list) => any(list),
+        _ => false,
     }
 }
 

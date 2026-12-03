@@ -1045,6 +1045,10 @@ pub(crate) fn layout_block_container_box<S: Style>(
             (size.height - border.top - border.bottom - gutter.bottom).max(0.0),
         );
         oof = cx.place_oofs(id, pad, oof, &mut children);
+        if matches!(cx.tree.b(id).data, crate::boxes::BoxData::CueContainer) {
+            let container = cx.tree.b(id).node;
+            crate::vtt::place_cues(cx, container, pad, &mut children);
+        }
     }
     let mut extra = if cx.tree.b(id).kind == BoxKind::TableCell {
         fragment_flags::TABLE_CELL

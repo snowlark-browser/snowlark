@@ -69,6 +69,12 @@ pub enum PseudoElement {
     // objects in it (`::cue(<selector>)`), in a media element's internal tree.
     Cue,
     CueFunction,
+    // Snowlark patch: a media element's text track display (WebVTT §7): the container over the
+    // video, the box of each cue, a region's box and the box in it that holds its cues.
+    WebkitMediaTextTrackContainer,
+    WebkitMediaTextTrackDisplay,
+    WebkitMediaTextTrackRegion,
+    WebkitMediaTextTrackRegionContainer,
     // Snowlark patch: the parts of a `progress` and a `meter` element's internal tree.
     WebkitProgressInnerElement,
     WebkitProgressBar,
@@ -209,6 +215,10 @@ impl ToCss for PseudoElement {
             SliderThumb => "::slider-thumb",
             MozProgressBar => "::-moz-progress-bar",
             Cue | CueFunction => "::cue",
+            WebkitMediaTextTrackContainer => "::-webkit-media-text-track-container",
+            WebkitMediaTextTrackDisplay => "::-webkit-media-text-track-display",
+            WebkitMediaTextTrackRegion => "::-webkit-media-text-track-region",
+            WebkitMediaTextTrackRegionContainer => "::-webkit-media-text-track-region-container",
             WebkitProgressInnerElement => "::-webkit-progress-inner-element",
             WebkitProgressBar => "::-webkit-progress-bar",
             WebkitProgressValue => "::-webkit-progress-value",
@@ -439,6 +449,10 @@ impl PseudoElement {
             | PseudoElement::MozProgressBar
             | PseudoElement::Cue
             | PseudoElement::CueFunction
+            | PseudoElement::WebkitMediaTextTrackContainer
+            | PseudoElement::WebkitMediaTextTrackDisplay
+            | PseudoElement::WebkitMediaTextTrackRegion
+            | PseudoElement::WebkitMediaTextTrackRegionContainer
             | PseudoElement::WebkitProgressInnerElement
             | PseudoElement::WebkitProgressBar
             | PseudoElement::WebkitProgressValue
@@ -557,6 +571,10 @@ impl PseudoElement {
                     | Self::MozProgressBar
                     | Self::Cue
                     | Self::CueFunction
+                    | Self::WebkitMediaTextTrackContainer
+                    | Self::WebkitMediaTextTrackDisplay
+                    | Self::WebkitMediaTextTrackRegion
+                    | Self::WebkitMediaTextTrackRegionContainer
                     | Self::WebkitProgressInnerElement
                     | Self::WebkitProgressBar
                     | Self::WebkitProgressValue
@@ -1189,6 +1207,10 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "slider-track" => SliderTrack,
             "-moz-progress-bar" => MozProgressBar,
             "cue" => Cue,
+            "-webkit-media-text-track-container" => WebkitMediaTextTrackContainer,
+            "-webkit-media-text-track-display" => WebkitMediaTextTrackDisplay,
+            "-webkit-media-text-track-region" => WebkitMediaTextTrackRegion,
+            "-webkit-media-text-track-region-container" => WebkitMediaTextTrackRegionContainer,
             "-webkit-progress-inner-element" => WebkitProgressInnerElement,
             "-webkit-progress-bar" => WebkitProgressBar,
             "-webkit-progress-value" => WebkitProgressValue,

@@ -4,7 +4,9 @@
 
 //! Collects a series of applicable rules for a given element.
 
-use crate::applicable_declarations::{ApplicableDeclarationBlock, ApplicableDeclarationList};
+use crate::applicable_declarations::{
+    ApplicableDeclarationBlock, ApplicableDeclarationList, CascadePriority,
+};
 use crate::dom::{TElement, TNode, TShadowRoot};
 use crate::properties::{AnimationDeclarations, PropertyDeclarationBlock};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, ShadowCascadeOrder, StyleSourceBorrow};
@@ -485,6 +487,55 @@ where
         }
     }
 
+    /// Snowlark patch: the rules of the style sheets embedded in a WebVTT file (WebVTT §6.1 STYLE
+    /// blocks) for the `::cue` and `::cue()` elements of its cues. They are matched with the
+    /// originating element taken to be the only, empty element of a document of its own (WebVTT
+    /// §7.4: no name, namespace, attributes, parent or siblings), so they are looked up in every
+    /// bucket, not by the media element's features. They win over the document's author rules,
+    /// as a style attribute does.
+    fn collect_vtt_embedded_rules(&mut self) {
+        let Some(cascade_data) = self.element.vtt_embedded_cascade_data() else {
+            return;
+        };
+        let Some(map) = cascade_data.normal_rules(self.pseudo_elements) else {
+            return;
+        };
+        let cascade_level = CascadeLevel::same_tree_author_normal();
+        let start = self.rules.len();
+        self.in_tree(None, |collector| {
+            let element = collector.element;
+            collector.context.hypothetical_originating = true;
+            let buckets = std::iter::once(&map.root[..])
+                .chain(map.id_hash.iter().map(|(_, r)| &r[..]))
+                .chain(map.class_hash.iter().map(|(_, r)| &r[..]))
+                .chain(map.local_name_hash.values().map(|r| &r[..]))
+                .chain(map.attribute_hash.values().map(|r| &r[..]))
+                .chain(map.namespace_hash.values().map(|r| &r[..]))
+                .chain([&map.rare_pseudo_classes[..], &map.other[..]]);
+            for rules in buckets {
+                SelectorMap::get_matching_rules_in_full(
+                    element,
+                    rules,
+                    collector.rules,
+                    collector.context,
+                    cascade_level,
+                    cascade_data,
+                    collector.stylist,
+                );
+            }
+            collector.context.hypothetical_originating = false;
+            // Ordered as the style attribute is, after every layer of the document's rules
+            // (then by specificity and source order among themselves, as sorted below).
+            for block in &mut collector.rules[start..] {
+                block.cascade_priority = CascadePriority::new(
+                    cascade_level,
+                    LayerOrder::style_attribute(),
+                    block.cascade_priority.flags(),
+                );
+            }
+        });
+    }
+
     fn collect_style_attribute(&mut self) {
         if let Some(sa) = self.style_attribute {
             self.rules
@@ -548,6 +599,7 @@ where
         self.collect_host_and_slotted_rules();
         self.collect_rules_from_containing_shadow_tree();
         self.collect_document_author_rules();
+        self.collect_vtt_embedded_rules();
         self.collect_style_attribute();
         self.collect_part_rules_from_outer_trees();
         self.collect_animation_rules();

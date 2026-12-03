@@ -869,6 +869,22 @@ impl<E: TElement> StyleSharingCache<E> {
             return None;
         }
 
+        // Snowlark patch: the cues of different WebVTT files match the style sheets embedded in
+        // their own file.
+        if !std::ptr::eq(
+            target
+                .element
+                .vtt_embedded_cascade_data()
+                .map_or(std::ptr::null(), |d| d as *const _),
+            candidate
+                .element
+                .vtt_embedded_cascade_data()
+                .map_or(std::ptr::null(), |d| d as *const _),
+        ) {
+            trace!("Miss: Different WebVTT embedded style sheets");
+            return None;
+        }
+
         if target.element.has_animations(shared_context)
             || candidate.element.has_animations(shared_context)
         {

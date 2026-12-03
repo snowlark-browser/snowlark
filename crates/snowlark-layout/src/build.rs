@@ -20,7 +20,7 @@
 //!
 //! Floats, absolutely positioned boxes and the root are blockified (CSS Display 3 §2.7).
 
-use snowlark_dom::{local_name, ns, Dom, NodeData, NodeId};
+use snowlark_dom::{local_name, ns, Dom, InternalPart, NodeData, NodeId};
 
 use crate::boxes::*;
 use crate::style::*;
@@ -1143,6 +1143,17 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
             b.set(flags::FLOAT, float);
             b.set(flags::FLEX_GRID_ITEM, ctx == Ctx::FlexGrid && !oof);
             b.set(flags::ORIGINALLY_INLINE, Self::originally_inline(&style));
+            // A video's text track display (WebVTT §7): the boxes of its internal tree, which its
+            // layout puts over its content box (the element's own children are not rendered).
+            if self.dom.is_html_element_named(el, &local_name!("video")) {
+                if let Some(list) = self.src.flat_children(el) {
+                    let mut kids = Vec::new();
+                    self.child_nodes(&list, &style, Ctx::Flow, &Decorations::new(), &mut kids);
+                    if !kids.is_empty() {
+                        self.tree.set_children(id, kids);
+                    }
+                }
+            }
             return Some(id);
         }
         // An `img` that represents its alt text is a non-replaced element with that text as its
@@ -1245,6 +1256,13 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
         self.children(el, &style, child_ctx, &child_deco, &mut raw);
         let id = self.principal_box(Some(el), None, style.clone(), ctx, is_root, raw)?;
         self.tree.b_mut(id).decorations = deco.clone();
+        match self.dom.internal_part(el) {
+            InternalPart::TextTrackContainer => self.tree.b_mut(id).data = BoxData::CueContainer,
+            InternalPart::CueBox => {
+                self.tree.b_mut(id).data = BoxData::Cue(cue_placement(self.dom, el))
+            }
+            _ => {}
+        }
         if let (Some(n), false) = (ordinal, marker_first) {
             self.outside_marker(id, el, n, &style, &child_deco);
         }
@@ -2639,4 +2657,20 @@ fn greek(n: i64) -> String {
         n /= 24;
     }
     out.iter().rev().collect()
+}
+
+/// How a cue box is placed: the attributes the page's WebVTT rendering gave it (§7.2), the
+/// computed line when the cue's snap-to-lines flag is set, its line alignment otherwise.
+fn cue_placement(dom: &Dom, el: NodeId) -> crate::vtt::CuePlacement {
+    if let Some(line) = dom
+        .get_attribute(el, "snap-line")
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        return crate::vtt::CuePlacement::Lines(line);
+    }
+    crate::vtt::CuePlacement::Align(match dom.get_attribute(el, "line-align") {
+        Some("center") => 0.5,
+        Some("end") => 1.0,
+        _ => 0.0,
+    })
 }

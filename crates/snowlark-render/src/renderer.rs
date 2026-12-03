@@ -3104,6 +3104,25 @@ impl Renderer {
         d.needs_restyle = true;
     }
 
+    /// WebVTT §6.1: the style sheets of the STYLE blocks of `track`'s WebVTT file (`track` is a
+    /// `<track>` element), for its cues' `::cue` elements. They have no URL to resolve against and
+    /// no `@import` rules, so only absolute URLs (`data:`) reach anything.
+    pub fn set_text_track_sheets(&mut self, track: NodeId, sheets: &[String]) {
+        let Some(d) = self.doc.as_deref_mut() else {
+            return;
+        };
+        static BASE: std::sync::LazyLock<Url> =
+            std::sync::LazyLock::new(|| Url::parse("data:,").expect("valid URL"));
+        let sheets: Vec<_> = sheets
+            .iter()
+            .map(|css| snowlark_style::parse_with_lock_of(css, &BASE, "", &d.data))
+            .collect();
+        let dom_rc = d.dom.clone();
+        let dom = dom_rc.borrow();
+        d.engine.set_text_track_sheets(&dom, &d.data, track, sheets);
+        d.needs_restyle = true;
+    }
+
     /// Whether a restyle is due (a sheet arrived, the DOM changed).
     pub fn needs_restyle(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.needs_restyle)

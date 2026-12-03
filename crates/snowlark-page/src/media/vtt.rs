@@ -6,8 +6,8 @@
 //! WebVTT block", "collect WebVTT cue timings and settings" and "collect a WebVTT timestamp"),
 //! and the cue text parser (§6.4 "WebVTT cue text parsing rules", with its tokenizer) whose tree
 //! `getCueAsHTML()` turns into DOM nodes (§6.5). Regions are collected with their settings (§6.2)
-//! and named by cues' `region` setting; style sheets are recognised and dropped; cue text is kept
-//! as written.
+//! and named by cues' `region` setting; the text of style sheets (STYLE blocks) is kept for the
+//! style engine; cue text is kept as written.
 
 /// A parsed cue.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -303,7 +303,7 @@ fn timings_and_settings(cue: &mut Cue, line: &str, regions: &[Region]) -> Option
 
 /// Parses a WebVTT file into its cues and regions. `None` when it does not start with the
 /// `WEBVTT` signature (the track fails to load).
-pub fn parse(input: &str) -> Option<(Vec<Cue>, Vec<Region>)> {
+pub fn parse(input: &str) -> Option<(Vec<Cue>, Vec<Region>, Vec<String>)> {
     let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     let text = input
         .replace('\0', "\u{FFFD}")
@@ -319,15 +319,16 @@ pub fn parse(input: &str) -> Option<(Vec<Cue>, Vec<Region>)> {
         at: 0,
         seen_cue: false,
         regions: Vec::new(),
+        styles: Vec::new(),
     };
     p.line();
     let mut cues = Vec::new();
     if p.at >= text.len() {
-        return Some((cues, p.regions));
+        return Some((cues, p.regions, p.styles));
     }
     p.at += 1;
     if p.at >= text.len() {
-        return Some((cues, p.regions));
+        return Some((cues, p.regions, p.styles));
     }
     // The header.
     if b[p.at] != b'\n' {
@@ -342,7 +343,13 @@ pub fn parse(input: &str) -> Option<(Vec<Cue>, Vec<Region>)> {
         }
         p.newlines();
     }
-    Some((cues, p.regions))
+    Some((cues, p.regions, p.styles))
+}
+
+/// Whether `line` is the keyword `kw` with nothing but ASCII white space after it.
+fn keyword(line: &str, kw: &str) -> bool {
+    line.strip_prefix(kw)
+        .is_some_and(|r| r.chars().all(|c| c.is_ascii_whitespace()))
 }
 
 struct Parser<'a> {
@@ -352,6 +359,8 @@ struct Parser<'a> {
     /// The regions defined so far, all before the first cue: a later one with the same
     /// identifier replaces an earlier one, and one without an identifier cannot be named.
     regions: Vec<Region>,
+    /// The text of the file's style sheets (STYLE blocks), all before the first cue.
+    styles: Vec<String>,
 }
 
 impl<'a> Parser<'a> {
@@ -377,6 +386,7 @@ impl<'a> Parser<'a> {
         let mut seen_arrow = false;
         let mut cue: Option<Cue> = None;
         let mut region: Option<Region> = None;
+        let mut style = false;
         loop {
             let line = self.line();
             line_count += 1;
@@ -385,6 +395,11 @@ impl<'a> Parser<'a> {
                 self.at += 1;
             }
             if line.contains("-->") {
+                if style {
+                    // (a timing line ends a style sheet, and starts the next block)
+                    self.at = previous;
+                    break;
+                }
                 if !in_header && (line_count == 1 || (line_count == 2 && !seen_arrow)) {
                     seen_arrow = true;
                     previous = self.at;
@@ -403,20 +418,33 @@ impl<'a> Parser<'a> {
             } else if line.is_empty() {
                 break;
             } else {
-                if !in_header && line_count == 2 && !self.seen_cue {
-                    // A style sheet or a region definition: its text is not a cue's.
-                    let starts = |kw: &str| {
-                        buffer
-                            .strip_prefix(kw)
-                            .is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t', '\n']))
-                            && !buffer.contains("-->")
-                    };
-                    if starts("REGION") {
-                        region = Some(Region::default());
-                        buffer.clear();
-                    } else if starts("STYLE") {
-                        buffer.clear();
+                // A style sheet: before the first cue, a line of the keyword `STYLE` with
+                // nothing but white space after it (the header's lines too, and a comment's, as
+                // other engines read them; the WPT files rely on it) starts one, whose text is
+                // the lines after it up to an empty line or a timing line.
+                if !self.seen_cue
+                    && !style
+                    && !seen_arrow
+                    && region.is_none()
+                    && keyword(line, "STYLE")
+                {
+                    style = true;
+                    buffer.clear();
+                    previous = self.at;
+                    if eof {
+                        break;
                     }
+                    continue;
+                }
+                if !in_header
+                    && line_count == 2
+                    && !self.seen_cue
+                    && !style
+                    && keyword(&buffer, "REGION")
+                {
+                    // A region definition: its text is not a cue's.
+                    region = Some(Region::default());
+                    buffer.clear();
                 }
                 if !buffer.is_empty() {
                     buffer.push('\n');
@@ -431,6 +459,10 @@ impl<'a> Parser<'a> {
         if let Some(mut c) = cue {
             c.text = buffer;
             return Some(c);
+        }
+        if style {
+            self.styles.push(buffer);
+            return None;
         }
         if let Some(mut r) = region {
             region_settings(&mut r, &buffer);
@@ -894,7 +926,7 @@ mod tests {
     /// identifier, or none.
     #[test]
     fn regions() {
-        let (cues, regions) = parse(
+        let (cues, regions, _) = parse(
             "WEBVTT\n\nREGION\nid:a id:b lines:1 width:40%\n\n\
              REGION\nid:c lines:x viewportanchor:5%,95% width:101%\n\nREGION\nid:b lines:7\n\n\
              REGION\nwidth:10%\n\n00:00.000 --> 00:01.000 region:b\nx\n\n\
@@ -926,6 +958,28 @@ mod tests {
                 scroll_up: true,
             }
         );
+    }
+
+    /// §6.1: a STYLE block before the first cue is a style sheet, its text the lines after
+    /// `STYLE` up to an empty line or a timing line (which starts the next block); `STYLE` with
+    /// anything but white space after it is not one, nor is one after a cue. A `STYLE` line in
+    /// the header or a comment starts one too, as other engines read files.
+    #[test]
+    fn style_sheets() {
+        let (cues, _, styles) = parse(
+            "WEBVTT\n\nSTYLE\n::cue { color: lime }\n\nSTYLE \t\na\nb\n\nSTYLE {\n::cue {}\n\n\
+             STYLE Invalid\nx\n\nstyle\nx\n\nSTYLE\n<!--x-->\ny\n\nSTYLE\nz\n00:00.000 --> 00:01.000\n\
+             c\n\nSTYLE\n::cue { color: red }\n",
+        )
+        .unwrap();
+        assert_eq!(styles, ["::cue { color: lime }", "a\nb", "", "z"]);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "c");
+        let (cues, _, styles) =
+            parse("WEBVTT\nNOTE\nabout\nSTYLE\n::cue {}\n00:00.000 --> 00:01.000\nc\nSTYLE\nd\n")
+                .unwrap();
+        assert_eq!(styles, ["::cue {}"]);
+        assert_eq!(cues[0].text, "c\nSTYLE\nd");
     }
 
     #[test]

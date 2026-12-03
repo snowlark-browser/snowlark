@@ -73,6 +73,40 @@ impl Dom {
         }
     }
 
+    /// A media element's internal shadow root, which holds its text track display (WebVTT §7):
+    /// closed and made by the engine (media elements are not valid shadow hosts for pages).
+    pub fn media_shadow_root(&mut self, element: NodeId) -> NodeId {
+        match self.el(element).shadow_root {
+            Some(root) => root,
+            None => self.create_shadow_root(element, ShadowRootInit::new(ShadowRootMode::Closed)),
+        }
+    }
+
+    /// What an element of a user agent's internal tree is ([`crate::InternalPart::None`] for a
+    /// page's element and for other nodes).
+    pub fn internal_part(&self, id: NodeId) -> crate::InternalPart {
+        match &self.n(id).data {
+            NodeData::Element(e) => e.internal,
+            _ => crate::InternalPart::None,
+        }
+    }
+
+    /// Marks an element the engine made for an internal tree.
+    pub fn set_internal_part(&mut self, id: NodeId, part: crate::InternalPart) {
+        self.element_mut(id).internal = part;
+    }
+
+    /// The `<track>` element whose WebVTT file the cue of a cue background box
+    /// ([`crate::InternalPart::CueBackground`]) came from.
+    pub fn cue_track(&self, cue_background: NodeId) -> Option<NodeId> {
+        self.cue_tracks.get(&cue_background).copied()
+    }
+
+    /// Records the `<track>` element of a cue background box, until the box is freed.
+    pub fn set_cue_track(&mut self, cue_background: NodeId, track: NodeId) {
+        self.cue_tracks.insert(cue_background, track);
+    }
+
     /// Steps 5-12 of "attach a shadow root", without the checks.
     pub(crate) fn create_shadow_root(&mut self, element: NodeId, init: ShadowRootInit) -> NodeId {
         let document = self.node_document(element);

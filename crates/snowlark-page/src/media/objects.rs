@@ -81,6 +81,13 @@ pub struct CueData {
     pub vtt: crate::media::vtt::Cue,
     /// Its region (a `VTTRegion`).
     pub region: Option<Handle>,
+    /// Its box in its video's text track display (WebVTT §7.1 step 9: kept while it is shown).
+    pub display: Option<NodeId>,
+    /// Its text or settings changed since its box was made.
+    pub display_stale: bool,
+    /// Its text has timestamps: the past and future of its node objects follow the playback
+    /// position.
+    pub display_timed: bool,
 }
 
 /// A media object that is not a node.
@@ -320,7 +327,7 @@ impl Engine {
         });
     }
 
-    fn list_tracks(&self, list: Handle) -> Vec<Handle> {
+    pub(super) fn list_tracks(&self, list: Handle) -> Vec<Handle> {
         self.mo(list, |o| match o {
             MediaObject::TrackList { tracks, .. } => tracks.clone(),
             _ => Vec::new(),
@@ -337,7 +344,7 @@ impl Engine {
         })
     }
 
-    fn text_track(&self, h: Handle) -> std::cell::Ref<'_, TextTrackData> {
+    pub(super) fn text_track(&self, h: Handle) -> std::cell::Ref<'_, TextTrackData> {
         std::cell::Ref::map(self.obj(h), |o| match o {
             Object::Media(m) => match &**m {
                 MediaObject::TextTrack(t) => &**t,
@@ -347,7 +354,7 @@ impl Engine {
         })
     }
 
-    fn cue(&self, h: Handle) -> std::cell::Ref<'_, CueData> {
+    pub(super) fn cue(&self, h: Handle) -> std::cell::Ref<'_, CueData> {
         std::cell::Ref::map(self.obj(h), |o| match o {
             Object::Media(m) => match &**m {
                 MediaObject::Cue(c) => &**c,
@@ -357,7 +364,7 @@ impl Engine {
         })
     }
 
-    fn cue_mut<R>(&self, h: Handle, f: impl FnOnce(&mut CueData) -> R) -> R {
+    pub(super) fn cue_mut<R>(&self, h: Handle, f: impl FnOnce(&mut CueData) -> R) -> R {
         self.mo_mut(h, |o| match o {
             MediaObject::Cue(c) => f(c),
             _ => panic!("not a cue"),
@@ -394,7 +401,11 @@ impl Engine {
         )))))
     }
 
-    fn text_track_mut<R>(&self, h: Handle, f: impl FnOnce(&mut TextTrackData) -> R) -> R {
+    pub(super) fn text_track_mut<R>(
+        &self,
+        h: Handle,
+        f: impl FnOnce(&mut TextTrackData) -> R,
+    ) -> R {
         self.mo_mut(h, |o| match o {
             MediaObject::TextTrack(t) => f(t),
             _ => panic!("not a text track"),
@@ -418,7 +429,7 @@ impl Engine {
     }
 
     /// The media element a `<track>` is a child of.
-    fn track_parent_media(&self, el: NodeId) -> Option<NodeId> {
+    pub(super) fn track_parent_media(&self, el: NodeId) -> Option<NodeId> {
         let dom = self.dom();
         dom.parent_element(el).filter(|&p| {
             dom.is_html_element_named(p, &local_name!("video"))
@@ -511,6 +522,7 @@ impl Engine {
         if old == mode {
             return;
         }
+        self.text_track_changed(track);
         let list = self.text_track(track).list;
         if let Some(list) = list {
             self.queue_task(TaskSource::DomManipulation, move |e, cx| {
@@ -653,6 +665,7 @@ impl Engine {
         for c in removed {
             self.cue_mut(c, |c| c.track = None);
         }
+        self.text_track_changed(track);
         let (started, readiness, queued) = {
             let t = self.text_track(track);
             (t.started, t.readiness, t.top_queued)
@@ -706,7 +719,14 @@ impl Engine {
         }
         let parsed = body.as_deref().and_then(crate::media::vtt::parse);
         let ok = parsed.is_some();
-        let (cues, regions) = parsed.unwrap_or_default();
+        let (cues, regions, styles) = parsed.unwrap_or_default();
+        // WebVTT §6.1: the file's style sheets, for its cues' `::cue` elements (those of a file
+        // loaded before are gone).
+        let doc = self.dom().node_document(el);
+        self.with_doc_renderer(doc, |r, st| {
+            r.set_text_track_sheets(el, &styles);
+            st.dirty = true;
+        });
         let regions: Vec<Handle> = regions
             .into_iter()
             .map(|r| self.alloc(Object::Media(Box::new(MediaObject::Region(Box::new(r))))))
@@ -723,6 +743,9 @@ impl Engine {
                     order: 0,
                     vtt: c,
                     region,
+                    display: None,
+                    display_stale: false,
+                    display_timed: false,
                 },
             )))));
             self.add_cue(track, cue);
@@ -840,6 +863,7 @@ impl Engine {
             }
         });
         self.sort_cues(track);
+        self.text_track_changed(track);
     }
 
     /// Puts a track's list of cues back in order (after a cue's times changed).
@@ -935,6 +959,10 @@ impl Engine {
         }
         if pause && last.is_some() {
             self.media_internal_pause(el);
+        }
+        // (the display follows the cues shown, and the past and future of timed cues' text)
+        if !changed.is_empty() || self.media_el(el, |m| m.cue_display_timed) {
+            self.text_track_display_changed(el);
         }
         cue_events.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
         // (`cuechange` at each track, then at its `<track>` element)
@@ -1238,6 +1266,7 @@ impl TextTrackImpl for Engine {
                     c.retain(|x| *x != cue);
                 }
             });
+            self.text_track_changed(old);
         }
         Engine::add_cue(self, this, cue);
         Ok(())
@@ -1259,6 +1288,7 @@ impl TextTrackImpl for Engine {
             ));
         }
         self.cue_mut(cue, |c| c.track = None);
+        self.text_track_changed(this);
         Ok(())
     }
     fn source_buffer(&self, _this: Handle) -> Option<Handle> {
@@ -1300,6 +1330,7 @@ impl TextTrackCueImpl for Engine {
     }
     fn set_id(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
         self.cue_mut(this, |c| c.id = value.to_owned());
+        self.cue_display_changed(this);
         Ok(())
     }
     fn start_time(&self, this: Handle) -> f64 {
@@ -1313,6 +1344,7 @@ impl TextTrackCueImpl for Engine {
         }) {
             self.sort_cues(t);
         }
+        self.cue_display_changed(this);
         Ok(())
     }
     fn end_time(&self, this: Handle) -> f64 {
@@ -1325,6 +1357,7 @@ impl TextTrackCueImpl for Engine {
         }) {
             self.sort_cues(t);
         }
+        self.cue_display_changed(this);
         Ok(())
     }
     fn pause_on_exit(&self, this: Handle) -> bool {
@@ -1453,6 +1486,9 @@ impl VTTCueImpl for Engine {
                 order: 0,
                 vtt,
                 region: None,
+                display: None,
+                display_stale: false,
+                display_timed: false,
             },
         ))))))
     }
@@ -1461,6 +1497,7 @@ impl VTTCueImpl for Engine {
     }
     fn set_region(&self, _cx: &mut Cx, this: Handle, value: Option<Handle>) -> rt::Result<()> {
         self.cue_mut(this, |c| c.region = value);
+        self.cue_display_changed(this);
         Ok(())
     }
     fn vertical(&self, this: Handle) -> DirectionSetting {
@@ -1472,6 +1509,7 @@ impl VTTCueImpl for Engine {
     }
     fn set_vertical(&self, _cx: &mut Cx, this: Handle, value: DirectionSetting) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.vertical = value.as_str().into());
+        self.cue_display_changed(this);
         Ok(())
     }
     fn snap_to_lines(&self, this: Handle) -> bool {
@@ -1479,6 +1517,7 @@ impl VTTCueImpl for Engine {
     }
     fn set_snap_to_lines(&self, _cx: &mut Cx, this: Handle, value: bool) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.snap_to_lines = value);
+        self.cue_display_changed(this);
         Ok(())
     }
     fn line(&self, this: Handle) -> DoubleOrAutoKeyword {
@@ -1490,6 +1529,7 @@ impl VTTCueImpl for Engine {
             DoubleOrAutoKeyword::AutoKeyword(_) => None,
         };
         self.cue_mut(this, |c| c.vtt.line = v);
+        self.cue_display_changed(this);
         Ok(())
     }
     fn line_align(&self, this: Handle) -> LineAlignSetting {
@@ -1506,6 +1546,7 @@ impl VTTCueImpl for Engine {
         value: LineAlignSetting,
     ) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.line_align = value.as_str().into());
+        self.cue_display_changed(this);
         Ok(())
     }
     fn position(&self, this: Handle) -> DoubleOrAutoKeyword {
@@ -1529,6 +1570,7 @@ impl VTTCueImpl for Engine {
             DoubleOrAutoKeyword::AutoKeyword(_) => None,
         };
         self.cue_mut(this, |c| c.vtt.position = v);
+        self.cue_display_changed(this);
         Ok(())
     }
     fn position_align(&self, this: Handle) -> PositionAlignSetting {
@@ -1546,6 +1588,7 @@ impl VTTCueImpl for Engine {
         value: PositionAlignSetting,
     ) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.position_align = value.as_str().into());
+        self.cue_display_changed(this);
         Ok(())
     }
     fn size(&self, this: Handle) -> f64 {
@@ -1559,6 +1602,7 @@ impl VTTCueImpl for Engine {
             ));
         }
         self.cue_mut(this, |c| c.vtt.size = value);
+        self.cue_display_changed(this);
         Ok(())
     }
     fn align(&self, this: Handle) -> AlignSetting {
@@ -1572,6 +1616,7 @@ impl VTTCueImpl for Engine {
     }
     fn set_align(&self, _cx: &mut Cx, this: Handle, value: AlignSetting) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.align = value.as_str().into());
+        self.cue_display_changed(this);
         Ok(())
     }
     fn text(&self, this: Handle) -> DomStr<'_> {
@@ -1579,6 +1624,7 @@ impl VTTCueImpl for Engine {
     }
     fn set_text(&self, _cx: &mut Cx, this: Handle, value: &str) -> rt::Result<()> {
         self.cue_mut(this, |c| c.vtt.text = value.to_owned());
+        self.cue_display_changed(this);
         Ok(())
     }
     /// WebVTT §6.5 "WebVTT cue text DOM construction rules": the cue text parsed (§6.4) into a

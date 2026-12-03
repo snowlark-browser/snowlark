@@ -17,6 +17,7 @@
 
 pub(crate) mod bindings;
 pub mod cdm;
+pub(crate) mod display;
 pub(crate) mod eme;
 pub(crate) mod mse;
 pub(crate) mod objects;
@@ -192,6 +193,16 @@ pub(crate) struct El {
     pub rvfc: Vec<(u32, JsObject)>,
     /// The position "time marches on" last ran at (none after a seek).
     pub marched: Option<f64>,
+    /// The text track display (WebVTT §7) is to be brought up to date at the next rendering
+    /// update.
+    pub cue_display_dirty: bool,
+    /// Its container in the element's internal shadow root, and the font size given it.
+    pub cue_container: Option<NodeId>,
+    pub cue_font: Option<f32>,
+    /// The boxes of the WebVTT regions shown in the container (WebVTT §7.2), by region object.
+    pub cue_regions: Vec<(Handle, NodeId)>,
+    /// A cue shown has timestamps in its text.
+    pub cue_display_timed: bool,
     pub next_rvfc: u32,
     pub presented: u64,
     pub painted: Option<snowlark_render::source::MediaState>,
@@ -258,6 +269,11 @@ impl El {
             attaching_keys: false,
             rvfc: Vec::new(),
             marched: None,
+            cue_display_dirty: false,
+            cue_container: None,
+            cue_regions: Vec::new(),
+            cue_font: None,
+            cue_display_timed: false,
             next_rvfc: 1,
             presented: 0,
             painted: None,
@@ -1440,6 +1456,7 @@ impl Engine {
                 }
             }
         }
+        self.text_track_display_after_layout(cx);
     }
 
     /// Whether `el` has `loading=lazy` (HTML: the attribute's lazy state; any other value is eager).
@@ -1734,6 +1751,7 @@ impl Engine {
         if self.media.borrow().elements.is_empty() {
             return;
         }
+        self.sync_text_track_display(cx);
         let (copy, videos) = {
             let m = self.media.borrow();
             (m.config.copy_frames, m.config.videos.clone())

@@ -17,3 +17,8 @@ Every change is marked `Snowlark patch` in the source; `git log -p vendor/select
    parsed as a list of compound selectors and kept as an `:is()` right after the pseudo-element in its compound,
    so it is matched against the element that stands for the pseudo-element; it serializes back as the
    function's argument.
+4. **A hypothetical originating element** (`context.rs` `MatchingContext::hypothetical_originating`, `matching.rs`
+   `matches_hypothetical_element`; WebVTT §7.4): with the flag set, the part of a selector left of a pseudo-element
+   is matched against the only, empty element of a document of its own (no name, namespace, attributes, state,
+   parent or siblings: `*`, `|*`, `:root`, `:empty`, `:not()` of what it is not), not the element's own
+   originating element. The style sheets of a WebVTT file are matched so.

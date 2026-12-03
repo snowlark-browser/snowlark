@@ -500,13 +500,26 @@ pub(crate) fn layout_replaced<S: Style>(
                 .is_some_and(|c| matches!(c.kind, ControlKind::TextArea { .. }))
         })
         .map(|c| Rect::new(content_box.x, content_box.y, cw, c.text_height));
+    // A video's text track display (WebVTT §7): its container covers the content box.
+    let mut children = Vec::new();
+    for k in cx.tree.b(id).children.clone() {
+        let mut space = Space::fill(cw, Some(ch));
+        space.fixed_width = Some(cw);
+        space.fixed_height = Some(ch);
+        let r = cx.layout(k, &space, None, Point::ZERO);
+        children.push(FragmentChild {
+            offset: Point::new(content_box.x, content_box.y),
+            fragment: r.fragment,
+            stacking_owner: 0,
+        });
+    }
     let fragment = box_fragment(
         cx,
         id,
         Size::new(width, height),
         edges.border,
         edges.padding,
-        Vec::new(),
+        children,
         baseline,
         baseline,
         BoxContent::Replaced {

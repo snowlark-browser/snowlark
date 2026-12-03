@@ -365,3 +365,56 @@ fn implicit_scope_roots_of_style_elements_with_the_same_text() {
     assert_eq!(p.value_of(p.q_in(s1, "#i"), "width"), "3px");
     assert_eq!(p.value_of(p.q_in(s2, "#i"), "width"), "3px");
 }
+
+/// WebVTT §6.1, §7.4: the style sheets of a WebVTT file's STYLE blocks apply to the `::cue`
+/// elements of its cues after the page's rules, matched as if the originating element were the
+/// only, empty element of a document of its own: `video::cue` does not match, `:not(video)::cue`
+/// and `|*::cue(b)` do. Another track's cues do not see them.
+#[test]
+fn webvtt_style_sheets_match_a_hypothetical_originating_element() {
+    use snowlark_dom::{ns, InternalPart, LocalName, QualName};
+    let mut p = Page::new(
+        "<!DOCTYPE html><style>video::cue { color: rgb(1, 1, 1); }</style>\
+         <video id=v><track id=t><track id=other></video>",
+    );
+    let (video, track, other) = (p.q("#v"), p.q("#t"), p.q("#other"));
+    let shadow = p.dom.media_shadow_root(video);
+    p.engine.shadow_root_attached(&p.dom, &mut p.data, video);
+    let doc = p.doc;
+    let cue = |dom: &mut snowlark_dom::Dom, track| {
+        let bg = dom.create_element(doc, "span", None).unwrap();
+        dom.set_internal_part(bg, InternalPart::CueBackground);
+        dom.set_cue_track(bg, track);
+        let b = dom.create_element_with_name(
+            doc,
+            QualName::new(None, ns!(), LocalName::from("b")),
+            None,
+        );
+        dom.set_internal_part(b, InternalPart::CueNode { past: false });
+        dom.append_child(bg, b).unwrap();
+        dom.append_child(shadow, bg).unwrap();
+        (bg, b)
+    };
+    let (bg, b) = cue(&mut p.dom, track);
+    let (other_bg, other_b) = cue(&mut p.dom, other);
+    let base = url::Url::parse("data:,").unwrap();
+    let sheet = snowlark_style::parse_with_lock_of(
+        "video::cue { color: rgb(9, 9, 9); } \
+         :not(video)::cue { background-color: rgb(2, 2, 2); } \
+         ::cue { color: rgb(4, 4, 4); } \
+         |*::cue(b) { color: rgb(3, 3, 3); } \
+         * ::cue(b) { background-color: rgb(9, 9, 9); }",
+        &base,
+        "",
+        &p.data,
+    );
+    p.engine
+        .set_text_track_sheets(&p.dom, &p.data, track, vec![sheet]);
+    p.restyle();
+    assert_eq!(p.value_of(bg, "color"), "rgb(4, 4, 4)");
+    assert_eq!(p.value_of(bg, "background-color"), "rgb(2, 2, 2)");
+    assert_eq!(p.value_of(b, "color"), "rgb(3, 3, 3)");
+    assert_eq!(p.value_of(b, "background-color"), "rgba(0, 0, 0, 0)");
+    assert_eq!(p.value_of(other_bg, "color"), "rgb(1, 1, 1)");
+    assert_eq!(p.value_of(other_b, "color"), "rgb(1, 1, 1)");
+}

@@ -749,6 +749,18 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    and match no element yet. A selector's buckets in the rule hash come from its originating compound only
    (`find_bucket`): a pseudo-element's compound is matched against the element that stands for it, while rules
    are looked up by the originating element.
+120. **A media element's text track display parts** (`servo/selector_parser.rs`; WebVTT §7):
+   `::-webkit-media-text-track-container`, `::-webkit-media-text-track-display`, `::-webkit-media-text-track-region`
+   and `::-webkit-media-text-track-region-container` are implemented, element-backed pseudo-elements with a lazy
+   cascade, matched by the elements of a video's internal tree that hold its captions (the container over the
+   video, each cue's box, a region and the box of its cues). `:past` and `:future` match the WebVTT node objects
+   by the playback position.
+121. **The style sheets of a WebVTT file** (`dom.rs` `TElement::vtt_embedded_cascade_data`, `rule_collector.rs`
+   `collect_vtt_embedded_rules`, `selector_map.rs` `get_matching_rules_in_full`, `sharing/mod.rs`; WebVTT §6.1 STYLE
+   blocks, §7.4): an element of a cue's display gives the cascade data of its file's sheets. Their rules are taken
+   from every bucket and matched in full with the selector crate's hypothetical originating element (selectors
+   patch 4), right after the document's author rules, at the style attribute's place among them. Elements of
+   different files' cues do not share styles.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

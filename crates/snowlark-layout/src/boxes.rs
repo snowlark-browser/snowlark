@@ -163,6 +163,10 @@ pub(crate) enum BoxData {
     Column {
         span: u32,
     },
+    /// A video's text track container (WebVTT §7): it places the cue boxes in it.
+    CueContainer,
+    /// A cue box in a video's text track container, and how it is placed.
+    Cue(crate::vtt::CuePlacement),
 }
 
 /// One box.
@@ -324,6 +328,10 @@ pub struct BoxTree<S: Style> {
     pub(crate) root: Option<BoxId>,
     /// Each DOM node's principal box, indexed by `NodeId::index`.
     node_boxes: Vec<Option<(NodeId, BoxId)>>,
+    /// Where the cue boxes of each video's text track container were placed, by the container
+    /// element and the cue box element (WebVTT §7.1 step 9: a cue's boxes keep their place while
+    /// it is shown, whatever becomes of the boxes of other cues).
+    pub(crate) cues_placed: Vec<(NodeId, Vec<(NodeId, crate::vtt::Placed)>)>,
     /// `<length-percentage>` sums handed to taffy as calc values, by index (see `flex_grid`).
     pub(crate) calcs: Vec<LengthPercentage>,
     /// The box whose background paints the canvas.
@@ -393,6 +401,7 @@ impl<S: Style> BoxTree<S> {
             free: Vec::new(),
             root: None,
             node_boxes: Vec::new(),
+            cues_placed: Vec::new(),
             calcs: Vec::new(),
             canvas_background: None,
             icb_dependents: Default::default(),

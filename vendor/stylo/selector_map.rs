@@ -388,6 +388,43 @@ impl SelectorMap<Rule> {
             ));
         }
     }
+
+    /// Snowlark patch: as `get_matching_rules`, with each rule's selector matched in full, for
+    /// rules not looked up by the element's features (what their bucket proved does not hold).
+    pub(crate) fn get_matching_rules_in_full<'a, E>(
+        element: E,
+        rules: &'a [Rule],
+        matching_rules: &mut ApplicableDeclarationList<'a>,
+        matching_context: &mut MatchingContext<E::Impl>,
+        cascade_level: CascadeLevel,
+        cascade_data: &'a CascadeData,
+        stylist: &Stylist,
+    ) where
+        E: TElement,
+    {
+        use selectors::matching::{SubjectOrPseudoElement, matches_complex_selector};
+        for rule in rules {
+            if !matches_complex_selector(
+                rule.selector.iter(),
+                element,
+                matching_context,
+                SubjectOrPseudoElement::Yes,
+            )
+            .to_bool(true)
+            {
+                continue;
+            }
+            SelectorMap::get_matching_rules(
+                element,
+                std::slice::from_ref(rule),
+                matching_rules,
+                matching_context,
+                cascade_level,
+                cascade_data,
+                stylist,
+            );
+        }
+    }
 }
 
 impl<T: SelectorMapEntry> SelectorMap<T> {

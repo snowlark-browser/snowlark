@@ -456,6 +456,32 @@ pub struct ElementData {
     pub(crate) custom_state: CustomElementState,
     pub(crate) is_value: Option<LocalName>,
     pub(crate) flags: u8,
+    pub(crate) internal: InternalPart,
+}
+
+/// What an element of a user agent's internal tree is: the elements of a media element's text
+/// track display (WebVTT §7, in a closed shadow root the engine makes), which the style engine
+/// styles as pseudo-elements of the media element. Pages never reach these elements.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InternalPart {
+    /// A page's element.
+    #[default]
+    None,
+    /// The text track container that covers the video (`::-webkit-media-text-track-container`).
+    TextTrackContainer,
+    /// The box of one cue (`::-webkit-media-text-track-display`).
+    CueBox,
+    /// The root list of a cue's WebVTT Node Objects (`::cue`). The `<track>` element whose WebVTT
+    /// file the cue came from is [`crate::Dom::cue_track`] (the style sheets of its STYLE blocks
+    /// apply to the list and the node objects in it).
+    CueBackground,
+    /// A WebVTT Internal Node Object (`::cue(...)`): `past` when its time is before the current
+    /// playback position (`:past`), otherwise it is in the future (`:future`), WebVTT §8.2.2.
+    CueNode { past: bool },
+    /// A WebVTT region's box (`::-webkit-media-text-track-region`).
+    Region,
+    /// The box inside a region that holds its cues (`::-webkit-media-text-track-region-container`).
+    RegionContainer,
 }
 
 impl ElementData {

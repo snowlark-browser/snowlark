@@ -1630,6 +1630,40 @@ impl StyleEngine {
         self.adopted = adopted;
     }
 
+    /// WebVTT §6.1: the style sheets of the STYLE blocks of the WebVTT file of `track` (a
+    /// `<track>` element), which apply to the `::cue` and `::cue()` elements of its cues (none:
+    /// its file has none, or it has no file any more). The media element's subtree is restyled.
+    pub fn set_text_track_sheets(
+        &mut self,
+        dom: &Dom,
+        data: &StyleData,
+        track: NodeId,
+        sheets: Vec<Sheet>,
+    ) {
+        let had = self.shadows.text_tracks.remove(&track).is_some();
+        if sheets.is_empty() && !had {
+            return;
+        }
+        if had {
+            self.stylist.remove_unique_author_data_cache_entries();
+        }
+        if !sheets.is_empty() {
+            let guard = data.lock.read();
+            let mut styles = ShadowStyles::new();
+            for sheet in &sheets {
+                styles
+                    .stylesheets
+                    .append_stylesheet(sheet.0.clone(), &guard);
+            }
+            styles.flush(&mut self.stylist, &guard);
+            self.shadows.text_tracks.insert(track, styles);
+        }
+        if let Some(media) = dom.parent(track).filter(|&p| dom.is_element(p)) {
+            add_hint(data, media, RestyleHint::restyle_subtree());
+            mark_ancestors_dirty(dom, data, media);
+        }
+    }
+
     /// Whether an `@position-try` rule changed since the last call (CSS Anchor Positioning 1 §6.4).
     pub fn take_position_try_changed(&mut self) -> bool {
         std::mem::take(&mut self.position_try_changed)
@@ -1655,6 +1689,11 @@ impl StyleEngine {
     /// so no later restyle reaches a root that no longer exists (`:host-context()` rules are visited
     /// for any element's change, CSS Scoping 1 §3.2).
     pub fn nodes_freed(&mut self, freed: &snowlark_dom::NodeSet) {
+        if !self.shadows.text_tracks.is_empty() {
+            self.shadows
+                .text_tracks
+                .retain(|track, _| !freed.contains(track));
+        }
         if self.shadow_sheets.is_empty() && self.shadows.is_empty() {
             return;
         }

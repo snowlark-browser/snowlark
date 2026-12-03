@@ -32,7 +32,7 @@ use selectors::matching::{ElementSelectorFlags, MatchingContext, VisitedHandling
 use selectors::sink::Push;
 use selectors::OpaqueElement;
 use servo_arc::{Arc, ArcBorrow};
-use snowlark_dom::{local_name, ns, Dom, LocalName, Namespace, NodeData, NodeId};
+use snowlark_dom::{local_name, ns, Dom, InternalPart, LocalName, Namespace, NodeData, NodeId};
 use style::animation::AnimationSetKey;
 use style::applicable_declarations::ApplicableDeclarationBlock;
 use style::author_styles::AuthorStyles;
@@ -65,6 +65,9 @@ pub(crate) struct Shadows {
     host_context: Vec<NodeId>,
     /// Whether any shadow root has a `:host:has()` rule.
     pub(crate) any_host_has: bool,
+    /// The style sheets of the STYLE blocks of each `<track>` element's WebVTT file (WebVTT
+    /// §6.1), by the track element, for the `::cue` elements of its cues.
+    pub(crate) text_tracks: FxHashMap<NodeId, ShadowStyles>,
 }
 
 impl std::ops::Deref for Shadows {
@@ -586,6 +589,21 @@ impl<'a> Iterator for FlatChildren<'a> {
     }
 }
 
+/// The pseudo-element an element of a media element's text track display stands for (WebVTT
+/// §7, §8.2.1): the container, each cue's box, `::cue` for the root list of a cue's WebVTT Node
+/// Objects and `::cue()` for the internal node objects in it.
+fn internal_pseudo(part: InternalPart) -> Option<PseudoElement> {
+    Some(match part {
+        InternalPart::None => return None,
+        InternalPart::TextTrackContainer => PseudoElement::WebkitMediaTextTrackContainer,
+        InternalPart::CueBox => PseudoElement::WebkitMediaTextTrackDisplay,
+        InternalPart::CueBackground => PseudoElement::Cue,
+        InternalPart::CueNode { .. } => PseudoElement::CueFunction,
+        InternalPart::Region => PseudoElement::WebkitMediaTextTrackRegion,
+        InternalPart::RegionContainer => PseudoElement::WebkitMediaTextTrackRegionContainer,
+    })
+}
+
 impl<'a> selectors::Element for StyleElement<'a> {
     type Impl = SelectorImpl;
 
@@ -612,8 +630,15 @@ impl<'a> selectors::Element for StyleElement<'a> {
         self.dom().host(shadow).map(|h| self.with(h))
     }
 
+    /// The elements of a media element's text track display stand for its pseudo-elements.
     fn is_pseudo_element(&self) -> bool {
-        false
+        self.dom().internal_part(self.node_id()) != InternalPart::None
+    }
+
+    /// The media element whose internal tree holds this element (the host of its shadow root).
+    fn pseudo_element_originating_element(&self) -> Option<Self> {
+        let shadow = self.dom().root(self.node_id());
+        self.dom().host(shadow).map(|h| self.with(h))
     }
 
     #[inline]
@@ -700,6 +725,13 @@ impl<'a> selectors::Element for StyleElement<'a> {
                 }
             }
             NonTSPseudoClass::CustomState(state) => self.has_custom_state(&state.0),
+            // WebVTT §8.2.2: a WebVTT Internal Node Object is in the past or in the future.
+            NonTSPseudoClass::Past | NonTSPseudoClass::Future => {
+                match self.dom().internal_part(self.node_id()) {
+                    InternalPart::CueNode { past } => past == (*pc == NonTSPseudoClass::Past),
+                    _ => false,
+                }
+            }
             // HTML §15.3.8: a `table` whose `border` attribute is a non-zero integer.
             NonTSPseudoClass::ServoNonZeroBorder => {
                 self.is_html_named(&local_name!("table"))
@@ -717,10 +749,10 @@ impl<'a> selectors::Element for StyleElement<'a> {
 
     fn match_pseudo_element(
         &self,
-        _pe: &PseudoElement,
+        pe: &PseudoElement,
         _context: &mut MatchingContext<SelectorImpl>,
     ) -> bool {
-        false
+        internal_pseudo(self.dom().internal_part(self.node_id())).as_ref() == Some(pe)
     }
 
     fn apply_selector_flags(&self, flags: ElementSelectorFlags) {
@@ -1115,6 +1147,33 @@ impl<'a> TElement for StyleElement<'a> {
 
     fn skip_item_display_fixup(&self) -> bool {
         false
+    }
+
+    fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
+        internal_pseudo(self.dom().internal_part(self.node_id()))
+    }
+
+    /// The style sheets of the WebVTT file of the cue whose `::cue` element (the cue background
+    /// box) this is or is in.
+    fn vtt_embedded_cascade_data<'b>(&self) -> Option<&'b CascadeData>
+    where
+        Self: 'b,
+    {
+        let tracks = &self.view().shadows.text_tracks;
+        if tracks.is_empty() {
+            return None;
+        }
+        let dom = self.dom();
+        let mut id = self.node_id();
+        loop {
+            match dom.internal_part(id) {
+                InternalPart::CueBackground => {
+                    return tracks.get(&dom.cue_track(id)?).map(|s| &*s.data);
+                }
+                InternalPart::CueNode { .. } => id = dom.parent(id)?,
+                _ => return None,
+            }
+        }
     }
 
     fn may_have_animations(&self) -> bool {
