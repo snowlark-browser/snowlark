@@ -253,6 +253,43 @@ fn column_container_block_size_is_its_items_hypothetical_sizes() {
 }
 
 #[test]
+fn content_keywords_bound_a_containers_own_height() {
+    // css-flexbox/flex-container-max-content-002.tentative.html and -min-content-002: as a
+    // container's `max-height` or `min-height`, `max-content` is its content height (css-sizing-3
+    // §5.1), so `height: 200px; max-height: max-content` and `height: 0; min-height: max-content`
+    // both give the 25px of content, for flex and grid containers alike.
+    let mut t = T::new();
+    let r0 = t.root();
+    let mut make = |display: Display, max: bool| {
+        let c = t.doc.block(r0, |s| {
+            s.display = display;
+            if max {
+                s.height = SizeValue::px(200.0);
+                s.max_height = MaxSizeValue::MaxContent;
+            } else {
+                s.height = SizeValue::px(0.0);
+                s.min_height = SizeValue::MaxContent;
+            }
+        });
+        t.doc.block(c, |s| {
+            s.width = SizeValue::px(25.0);
+            s.height = SizeValue::px(25.0);
+        });
+        c
+    };
+    let boxes = [
+        make(Display::FLEX, true),
+        make(Display::FLEX, false),
+        make(Display::GRID, true),
+        make(Display::GRID, false),
+    ];
+    let f = t.run(400.0, 400.0);
+    for b in boxes {
+        assert_eq!(rect(&f, b).height, 25.0);
+    }
+}
+
+#[test]
 fn column_wrap_max_content_width_sums_its_lines() {
     // css-flexbox/intrinsic-size/col-wrap-001.html and -013.html: a column wrap container 100px
     // tall breaks its 100px items into one line each, so its max-content width is the sum of

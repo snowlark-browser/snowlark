@@ -1736,6 +1736,54 @@ fn parent_length_width<S: Style>(cx: &Cx<'_, S>, id: BoxId) -> Option<f32> {
     resolve_height(ps.width(), None, e.pb_h(), ps.box_sizing()).map(|w| (w - e.pb_h()).max(0.0))
 }
 
+/// The border-box height of flex or grid container `id` laid out at `width` with an automatic
+/// height: its style's `height` and aspect ratio are set aside while it is measured.
+fn measure_content_height<S: Style>(
+    cx: &mut Cx<'_, S>,
+    id: BoxId,
+    width: f32,
+    space: &Space,
+) -> f32 {
+    let measure = LayoutInput {
+        run_mode: RunMode::ComputeSize,
+        sizing_mode: SizingMode::ContentSize,
+        axis: taffy::RequestedAxis::Vertical,
+        known_dimensions: taffy::Size {
+            width: Some(width),
+            height: None,
+        },
+        known_dimensions_are_definite: taffy::Size {
+            width: true,
+            height: false,
+        },
+        parent_size: taffy::Size {
+            width: Some(space.edges_basis()),
+            height: space.cb_height,
+        },
+        available_space: taffy::Size {
+            width: AvailableSpace::Definite(width),
+            height: AvailableSpace::MaxContent,
+        },
+        vertical_margins_are_collapsible: taffy::Line::FALSE,
+    };
+    let node = cx.tree.b_mut(id).cache.taffy.as_mut().unwrap();
+    let ratio = node.style.aspect_ratio.take();
+    let height = std::mem::replace(&mut node.style.size.height, taffy::Dimension::auto());
+    node.cache.clear();
+    let content = Tree {
+        cx: &mut *cx,
+        empty: None,
+    }
+    .compute_child_layout(tid(id), measure)
+    .size
+    .height;
+    let node = cx.tree.b_mut(id).cache.taffy.as_mut().unwrap();
+    node.style.aspect_ratio = ratio;
+    node.style.size.height = height;
+    node.cache.clear();
+    content
+}
+
 /// Lays out a flex or grid container in our flow: the width from our block rules, the rest by taffy.
 pub(crate) fn layout_container<S: Style>(
     cx: &mut Cx<'_, S>,
@@ -1801,6 +1849,34 @@ pub(crate) fn layout_container<S: Style>(
                 node.style.aspect_ratio = ratio;
                 node.cache.clear();
             }
+        }
+    }
+    // css-sizing-3 §5.1: in the block axis `min-content`, `max-content` and `fit-content` are the
+    // content's height (the container's automatic height), so as `min-height` and `max-height` they
+    // bound the height by it, as for a block container. Taffy takes no keyword for a container's own
+    // bounds, so the content height is measured first, without the container's `height` and ratio,
+    // and the bounds become lengths.
+    if space.fixed_height.is_none() && !space.content_height {
+        let s = &cx.tree.b(id).style;
+        let keyword_max = matches!(
+            s.max_height(),
+            MaxSizeValue::MinContent | MaxSizeValue::MaxContent | MaxSizeValue::FitContent(None)
+        );
+        let keyword_min = matches!(
+            s.min_height(),
+            SizeValue::MinContent | SizeValue::MaxContent | SizeValue::FitContent(None)
+        );
+        if keyword_max || keyword_min {
+            let content = measure_content_height(cx, id, sizes.width, space);
+            if keyword_max {
+                sizes.max_height = Some(content.max(sizes.min_height.unwrap_or(0.0)));
+            }
+            if keyword_min {
+                sizes.min_height = Some(sizes.min_height.unwrap_or(0.0).max(content));
+            }
+            sizes.height = sizes
+                .height
+                .map(|h| clamp(h, sizes.min_height, sizes.max_height));
         }
     }
     let inputs = LayoutInput {
