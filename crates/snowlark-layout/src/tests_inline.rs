@@ -757,3 +757,91 @@ fn a_broken_inline_box_has_its_start_edge_on_its_first_piece_right_to_left() {
         assert_eq!((first_end, last_start), (0.0, 0.0), "rtl {rtl}: {pieces:?}");
     }
 }
+
+/// A 10px Ahem block `width` wide holding `text`, styled by `f`: the rects of the text's fragments
+/// and the block's height.
+fn white_space_block(
+    text: &str,
+    width: f32,
+    f: impl FnOnce(&mut crate::testing::TestStyle),
+) -> (Vec<snowlark_paint::Rect>, f32) {
+    let mut t = T::new();
+    let r0 = t.root();
+    let p = t.doc.block(r0, |s| {
+        lh(s, 10.0);
+        f(s);
+    });
+    let a = t.doc.text(p, text);
+    let fr = t.run(width, 400.0);
+    (texts(&fr, a), rect(&fr, p).height)
+}
+
+#[test]
+fn other_space_separators_hang_at_a_line_end() {
+    // CSS Text 3 §4.1.2 phase II: step 3 removes only collapsible spaces (and U+1680) at a line
+    // end; an ideographic space stays and hangs (step 4), outside the line for `text-align`.
+    let (rects, _) = white_space_block("aa\u{3000}", 100.0, |s| s.text_align = TextAlign::Right);
+    assert_eq!(rects.len(), 1, "{rects:?}");
+    assert_eq!(rects[0].x, 80.0, "{rects:?}");
+    assert!(
+        rects[0].right() > 100.0,
+        "the ideographic space is kept: {rects:?}"
+    );
+}
+
+#[test]
+fn pre_wrap_spaces_hang_at_a_soft_wrap() {
+    // `pre-wrap`: the space a line wraps after hangs unconditionally, so the right-aligned line's
+    // text ends at the right edge.
+    let (rects, _) = white_space_block("aaaaa bbb", 70.0, |s| {
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        s.text_align = TextAlign::Right;
+    });
+    assert_eq!(rects.len(), 2, "{rects:?}");
+    assert_eq!((rects[0].x, rects[1].x), (20.0, 40.0), "{rects:?}");
+    // Before a forced break it hangs only where it does not fit: here it fits, and counts.
+    let (rects, _) = white_space_block("aaa  \nb", 100.0, |s| {
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        s.text_align = TextAlign::Right;
+    });
+    assert_eq!(rects[0].x, 50.0, "{rects:?}");
+}
+
+#[test]
+fn hanging_spaces_go_to_the_left_end_of_a_right_to_left_line() {
+    // UAX #9 L1 puts the white space a line ends with at the paragraph's level: in a right-to-left
+    // paragraph it sits at the left, where it hangs past the start-aligned (right) edge.
+    let (rects, _) = white_space_block("aaaaa bbb", 70.0, |s| {
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+        s.direction = Direction::Rtl;
+    });
+    let first: Vec<_> = rects.iter().filter(|r| r.y == 0.0).collect();
+    assert_eq!(first.len(), 2, "{rects:?}");
+    let left = first.iter().map(|r| r.x).fold(f32::INFINITY, f32::min);
+    let right = first.iter().map(|r| r.right()).fold(0.0, f32::max);
+    assert_eq!((left, right), (10.0, 70.0), "{rects:?}");
+}
+
+#[test]
+fn pre_wrap_tabs_hang() {
+    // Preserved tabs are in the white space that hangs at a line end (step 4): the second `XX`
+    // wraps after them instead of the tabs overflowing a line of their own.
+    let (_, height) = white_space_block("XX\t\tXX", 20.0, |s| {
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+    });
+    assert_eq!(height, 20.0);
+}
+
+#[test]
+fn wbr_is_a_line_break_opportunity() {
+    // HTML §15.3.2: `wbr { display-outside: break-opportunity }`.
+    let mut t = T::new();
+    let r0 = t.root();
+    let p = t.doc.block(r0, |s| lh(s, 10.0));
+    let a = t.doc.text(p, "aaaaa");
+    t.doc.element(p, "wbr", |_| {});
+    t.doc.text(p, "bbbbb");
+    let fr = t.run(60.0, 400.0);
+    assert_eq!(rect(&fr, p).height, 20.0);
+    assert_eq!(texts(&fr, a), vec![r(0.0, 0.0, 50.0, 10.0)]);
+}

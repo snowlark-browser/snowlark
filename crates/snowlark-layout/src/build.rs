@@ -1167,6 +1167,31 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
             self.tree.b_mut(id).decorations = deco.clone();
             return Some(id);
         }
+        // <wbr> is a line break opportunity (HTML §15.3.2 `wbr { display-outside: break-opportunity }`):
+        // an inline box around a U+200B ZERO WIDTH SPACE, which has no width and a soft wrap
+        // opportunity after it.
+        if self.dom.is_html_element_named(el, &local_name!("wbr")) && ctx == Ctx::Flow {
+            let atomic = self.is_atomic(
+                self.used_display(Some(el), None, &style),
+                &style,
+                ctx,
+                is_root,
+            );
+            if !atomic && !style.position().is_out_of_flow() && style.float() == Float::None {
+                let child_deco = self.decorations_for(&style, deco, false);
+                let text = self.tree.alloc(
+                    BoxKind::Text,
+                    Level::Inline,
+                    style.clone(),
+                    None,
+                    BoxData::Text("\u{200B}".into()),
+                );
+                self.tree.b_mut(text).decorations = child_deco;
+                let id = self.principal_box(Some(el), None, style, ctx, is_root, vec![text])?;
+                self.tree.b_mut(id).decorations = deco.clone();
+                return Some(id);
+            }
+        }
         // <br> is a forced line break (HTML §15.3.2 `br { display-outside: newline }`).
         if self.dom.is_html_element_named(el, &local_name!("br"))
             && ctx == Ctx::Flow

@@ -1393,14 +1393,18 @@ impl<S: Style> Measure<'_, S> {
         it.kind == ItemKind::Text && is_space_cluster(it, c)
     }
 
-    /// Whether cluster `c` of item `i` hangs at the end of a line (CSS Text 3 §4.1.2): a space, or
-    /// one of the other space separators (Unicode Zs but U+0020 and U+00A0, such as U+3000 and
-    /// U+1680), where white space collapses (or is preserved but wraps, as `pre-wrap`).
+    /// Whether cluster `c` of item `i` hangs at the end of a line (CSS Text 3 §4.1.2): a space, one
+    /// of the other space separators (Unicode Zs but U+0020 and U+00A0, such as U+3000 and U+1680)
+    /// or a tab, where white space collapses (or is preserved but wraps, as `pre-wrap`).
     fn hangs(&self, i: usize, c: usize) -> bool {
         let it = &self.items[i];
-        it.kind == ItemKind::Text
-            && it.can_hang
-            && (is_space_cluster(it, c) || is_other_space_separator(it, c))
+        it.can_hang
+            && match it.kind {
+                ItemKind::Text => is_space_cluster(it, c) || is_other_space_separator(it, c),
+                // (a preserved tab, which `pre-wrap` keeps and wraps after: step 4 hangs it too)
+                ItemKind::Tab => true,
+                _ => false,
+            }
     }
 
     /// Width of a unit at line position `x` (tabs depend on it).
@@ -1577,6 +1581,13 @@ fn is_other_space_separator<S: Style>(it: &Item<S>, c: usize) -> bool {
         )
 }
 
+/// Whether a text item's cluster `c` is U+1680 OGHAM SPACE MARK, the one other space separator that
+/// is removed at a line end where white space collapses (CSS Text 3 §4.1.2 phase II step 3).
+fn is_ogham_space_mark<S: Style>(it: &Item<S>, c: usize) -> bool {
+    let cl = &it.shaped.as_ref().unwrap().clusters[c];
+    cl.whitespace && it.text[cl.text.0 as usize..].starts_with('\u{1680}')
+}
+
 fn is_space_like(c: Option<char>) -> bool {
     matches!(c, Some(' ' | '\u{3000}'))
 }
@@ -1587,7 +1598,8 @@ fn junction_break(prev: Option<char>, next: Option<char>) -> bool {
     let (Some(a), Some(b)) = (prev, next) else {
         return false;
     };
-    if matches!(b, ' ' | '\u{A0}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}') {
+    if matches!(b, ' ' | '\u{A0}' | '\u{202F}' | '\u{2060}' | '\u{FEFF}') || is_break_after_space(b)
+    {
         return false;
     }
     if matches!(
@@ -1611,13 +1623,19 @@ fn junction_break(prev: Option<char>, next: Option<char>) -> bool {
     if matches!(a, '(' | '[' | '{' | '\u{A0}' | '\u{2060}' | '\u{FEFF}') {
         return false;
     }
-    if a == ' ' || a == '\u{200B}' || a == '\u{3000}' {
+    if a == ' ' || a == '\u{200B}' || a == '\u{3000}' || is_break_after_space(a) {
         return true;
     }
     if a == '-' || a == '\u{2010}' || a == '\u{2013}' {
         return b.is_alphanumeric();
     }
     is_ideographic(a) || is_ideographic(b) || a == '\u{FFFC}' || b == '\u{FFFC}'
+}
+
+/// The space separators of UAX #14 class BA (a break after them, none before), but U+3000: U+1680,
+/// U+2000..U+2006, U+2008..U+200A and U+205F. (U+2007 and U+202F are GL: no break at all.)
+fn is_break_after_space(c: char) -> bool {
+    matches!(c, '\u{1680}' | '\u{2000}'..='\u{2006}' | '\u{2008}'..='\u{200A}' | '\u{205F}')
 }
 
 fn is_ideographic(c: char) -> bool {
@@ -1893,7 +1911,12 @@ pub(crate) fn content_sizes<S: Style>(cx: &mut Cx<'_, S>, id: BoxId) -> ContentS
                 );
                 line += w;
                 word += w;
-                word_hanging = 0.0;
+                // (a `pre-wrap` tab hangs where a line ends after it)
+                if it.can_hang {
+                    word_hanging += w;
+                } else {
+                    word_hanging = 0.0;
+                }
             }
             ItemKind::Open | ItemKind::Close => {
                 let w = m.unit_width(
@@ -2825,9 +2848,17 @@ fn break_line<'a, S: Style>(
             ItemKind::Open | ItemKind::Close => w != 0.0 || has_inline_edge(it, m.cb_width),
             _ => true,
         };
-        // Would this unit overflow?
+        // Would this unit overflow? (an inline box's edges leave the white space before them
+        // hanging: CSS Text 3 §4.1.2 looks through inline box boundaries)
+        let edge = matches!(it.kind, ItemKind::Open | ItemKind::Close);
         let new_width = width + w;
-        let fit_width = if hangs { width - trailing } else { new_width };
+        let fit_width = if hangs {
+            width - trailing
+        } else if edge {
+            new_width - trailing
+        } else {
+            new_width
+        };
         if fit_width > avail - reserve + 0.01 && has_content && !overflowing {
             if let Some(bp) = last_break {
                 end = Some(bp);
@@ -2855,7 +2886,7 @@ fn break_line<'a, S: Style>(
         width = new_width;
         if hangs {
             trailing += w;
-        } else {
+        } else if !edge {
             trailing = 0.0;
         }
         if content_unit {
@@ -3289,6 +3320,7 @@ enum LNode {
         level: u8,
     },
     Tab {
+        item: usize,
         width: f32,
         level: u8,
     },
@@ -3352,8 +3384,9 @@ struct VBox {
 }
 
 /// The last unit of the line from `start` to `end` that stays at its end: a cluster of text other
-/// than a collapsible space or other space separator (those hang and are dropped, CSS Text 3 §4.1.2,
-/// phase II), an atomic inline or a tab. Found from the end, past the trailing spaces only.
+/// than a collapsible space or U+1680 OGHAM SPACE MARK (those are removed at a line end, CSS Text 3
+/// §4.1.2 phase II step 3), an atomic inline or a tab. Found from the end, past the trailing spaces
+/// only.
 fn last_line_unit<S: Style>(m: &Measure<'_, S>, start: Pos, end: Pos) -> Option<Pos> {
     let items = m.items;
     if items.is_empty() || end <= start {
@@ -3371,8 +3404,10 @@ fn last_line_unit<S: Style>(m: &Measure<'_, S>, start: Pos, end: Pos) -> Option<
                     m.clusters(i)
                 };
                 for c in (from..to).rev() {
+                    // (other space separators stay and hang, step 4; only U+1680 goes with the
+                    // collapsible spaces, step 3)
                     let trailing_space =
-                        it.collapsible && (m.is_space(i, c) || is_other_space_separator(it, c));
+                        it.collapsible && (m.is_space(i, c) || is_ogham_space_mark(it, c));
                     if !trailing_space {
                         return Some(Pos {
                             item: i,
@@ -3602,6 +3637,7 @@ fn build_line<S: Style>(
                     &mut stack,
                     &mut root,
                     LNode::Tab {
+                        item: p.item,
                         width: w,
                         level: base_level,
                     },
@@ -3667,8 +3703,8 @@ fn build_line<S: Style>(
     } else {
         None
     };
-    if let Some(text) = overflow_string {
-        let shaped = shape_ellipsis(cx, &content.root_font, &text, para_rtl);
+    if let Some(text) = &overflow_string {
+        let shaped = shape_ellipsis(cx, &content.root_font, text, para_rtl);
         let ew = shaped.width();
         let limit = (spec.avail - ew).max(0.0);
         truncate(&mut root, m, limit, &mut 0.0, &mut true);
@@ -3695,39 +3731,51 @@ fn build_line<S: Style>(
         total += ew;
     }
 
-    // 3. Justification and alignment.
+    // The white space at the line end takes the paragraph's level (UAX #9 L1), so it stays at the
+    // end in visual order too: where it hangs.
+    trailing_white_space_to_paragraph_level(&mut root, m, base_level);
+
+    // 3. Justification and alignment, without the white space that hangs at the line end.
+    let (hang, hanging_spaces) = if overflow_string.is_none() && spec.ellipsis.is_none() {
+        hang_width(&root, m, spec.last, total - spec.avail)
+    } else {
+        (0.0, 0)
+    };
     let align = effective_align(style, spec.last, para_rtl);
-    let free = spec.avail - total;
+    let free = spec.avail - (total - hang);
     let mut justify = 0.0f32;
     if align == Align1::Justify && free > 0.0 {
-        let spaces = count_spaces(&root);
+        let spaces = count_spaces(&root).saturating_sub(hanging_spaces);
         if spaces > 0 {
             justify = free / spaces as f32;
-            total = spec.avail;
+            total = spec.avail + hang;
         }
     }
     let rtl = base_level == 1;
-    let offset = if free <= 0.0 {
-        if rtl {
-            free
+    // (in a right-to-left line the hanging white space is at the left end, outside the
+    // alignment: the line starts that much further left)
+    let offset = if rtl { -hang } else { 0.0 }
+        + if free <= 0.0 {
+            if rtl {
+                free
+            } else {
+                0.0
+            }
         } else {
-            0.0
-        }
-    } else {
-        match align {
-            Align1::Left | Align1::Justify if !rtl => 0.0,
-            Align1::Left => 0.0,
-            Align1::Right => free,
-            Align1::Center => free / 2.0,
-            Align1::Justify => {
-                if justify > 0.0 {
-                    0.0
-                } else {
-                    free
+            match align {
+                Align1::Left | Align1::Justify if !rtl => 0.0,
+                Align1::Left => 0.0,
+                Align1::Right => free,
+                Align1::Center => free / 2.0,
+                Align1::Justify => {
+                    if justify > 0.0 {
+                        0.0
+                    } else {
+                        free
+                    }
                 }
             }
-        }
-    };
+        };
 
     // 4. Vertical alignment.
     let root_font = content.root_font;
@@ -3880,8 +3928,12 @@ fn build_line<S: Style>(
         children,
         overflow,
         paint_bounds: bounds,
-        // (the content's extent on the line, atomic inlines' margins included)
-        inflow: real.then(|| Rect::new(offset, 0.0, total.max(0.0), line_height_used)),
+        // (the content's extent on the line, atomic inlines' margins included, hanging white space
+        // not: it is outside the line's content, CSS Text 3 §4.1.2)
+        inflow: real.then(|| {
+            let at = if rtl { offset + hang } else { offset };
+            Rect::new(at, 0.0, (total - hang).max(0.0), line_height_used)
+        }),
         baseline: Some(baseline),
         last_baseline: Some(baseline),
     });
@@ -4031,6 +4083,165 @@ fn truncate<S: Style>(
     } else {
         false
     }
+}
+
+/// UAX #9 L1 for the end of a line: the sequence of white space (spaces, other space separators,
+/// tabs) the line ends with is reset to the paragraph embedding level `base`. A text node that ends
+/// with such white space after other text is split in two. Inline boxes are not looked into.
+fn trailing_white_space_to_paragraph_level<S: Style>(
+    root: &mut Vec<LNode>,
+    m: &Measure<'_, S>,
+    base: u8,
+) {
+    let mut i = root.len();
+    while i > 0 {
+        i -= 1;
+        match &mut root[i] {
+            LNode::Break { .. } => {}
+            LNode::Tab { level, .. } => *level = base,
+            LNode::Text {
+                item,
+                run,
+                clusters,
+                level,
+                ..
+            } => {
+                let (item, run) = (*item, *run);
+                let it = &m.items[item];
+                let white = |c: usize| is_space_cluster(it, c) || is_other_space_separator(it, c);
+                let mut k = clusters.end;
+                while k > clusters.start && white(k - 1) {
+                    k -= 1;
+                }
+                if k == clusters.start {
+                    *level = base;
+                    continue;
+                }
+                if k == clusters.end || *level == base {
+                    return;
+                }
+                let shaped = it.shaped.as_ref().unwrap();
+                let part = |r: Range<usize>, level: u8| {
+                    let width = r.clone().map(|c| m.cluster_width(item, c)).sum();
+                    let spaces = r.clone().filter(|&c| shaped.clusters[c].whitespace).count();
+                    LNode::Text {
+                        item,
+                        run,
+                        clusters: r,
+                        width,
+                        spaces,
+                        level,
+                    }
+                };
+                let (text, white_space) =
+                    (part(clusters.start..k, *level), part(k..clusters.end, base));
+                root[i] = text;
+                root.insert(i + 1, white_space);
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
+/// The width of the white space that hangs at the end of a built line, and how many of its clusters
+/// are white space (justification leaves them alone): CSS Text 3 §4.1.2 phase II step 4. The
+/// sequence of spaces, other space separators and preserved tabs the line ends with (after step 3
+/// removed its collapsible spaces) hangs unconditionally where white space collapses; with
+/// `pre-wrap` too, except that before a forced line break (or the end of the block, `forced`) it
+/// hangs conditionally: only the part that does not fit (`overflow`, the line's width past its
+/// available width). Under `pre` and `break-spaces` it does not hang. Hanging white space is left
+/// out when the line is measured for alignment and justification (§8.2).
+fn hang_width<S: Style>(
+    nodes: &[LNode],
+    m: &Measure<'_, S>,
+    forced: bool,
+    overflow: f32,
+) -> (f32, usize) {
+    struct Hang {
+        width: f32,
+        spaces: usize,
+        /// `pre-wrap` white space at the very end before a forced break, not hung yet.
+        conditional: f32,
+        conditional_spaces: usize,
+        /// Whether the line's end is still conditional `pre-wrap` white space.
+        at_end: bool,
+        overflow: f32,
+        done: bool,
+    }
+    impl Hang {
+        fn add<S: Style>(&mut self, it: &Item<S>, w: f32, forced: bool, space: bool) {
+            if !it.can_hang {
+                self.done = true;
+            } else if !it.collapsible && forced && self.at_end {
+                self.conditional += w;
+                self.conditional_spaces += usize::from(space);
+            } else {
+                self.settle_conditional();
+                if self.done {
+                    return;
+                }
+                self.width += w;
+                self.spaces += usize::from(space);
+            }
+        }
+        /// Hangs the part of the conditional white space that overflows; the rest stays in the
+        /// line, and so does everything before it.
+        fn settle_conditional(&mut self) {
+            self.at_end = false;
+            if self.conditional > 0.0 {
+                let hung = self.conditional.min(self.overflow.max(0.0));
+                if hung < self.conditional {
+                    self.done = true;
+                }
+                if hung > 0.0 {
+                    self.width += hung;
+                    self.spaces += self.conditional_spaces;
+                }
+                self.conditional = 0.0;
+            }
+        }
+    }
+    fn walk<S: Style>(nodes: &[LNode], m: &Measure<'_, S>, forced: bool, h: &mut Hang) {
+        for n in nodes.iter().rev() {
+            if h.done {
+                return;
+            }
+            match n {
+                LNode::Box { children, .. } => walk(children, m, forced, h),
+                LNode::Break { .. } => {}
+                LNode::Text { item, clusters, .. } => {
+                    let it = &m.items[*item];
+                    for c in clusters.clone().rev() {
+                        if !(is_space_cluster(it, c) || is_other_space_separator(it, c)) {
+                            h.done = true;
+                            return;
+                        }
+                        let ws = it.shaped.as_ref().is_some_and(|s| s.clusters[c].whitespace);
+                        h.add(it, m.cluster_width(*item, c), forced, ws);
+                        if h.done {
+                            return;
+                        }
+                    }
+                }
+                LNode::Tab { item, width, .. } => h.add(&m.items[*item], *width, forced, false),
+                LNode::Atomic { .. } | LNode::Ellipsis { .. } => h.done = true,
+            }
+        }
+    }
+    let mut h = Hang {
+        width: 0.0,
+        spaces: 0,
+        conditional: 0.0,
+        conditional_spaces: 0,
+        at_end: true,
+        overflow,
+        done: false,
+    };
+    walk(nodes, m, forced, &mut h);
+    // (the line ended with, or was all, conditional white space)
+    h.settle_conditional();
+    (h.width, h.spaces)
 }
 
 fn count_spaces(nodes: &[LNode]) -> usize {
