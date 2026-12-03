@@ -42,13 +42,26 @@ pub enum Purpose {
     Stylesheet(NodeId, u32),
     /// A `<link rel=preload>`'s preload (fetched by the network layer's list of preloaded
     /// resources; this job only follows it, for the element's `load` or `error`), and for a style
-    /// sheet its key in the document's [`DocLoad::preloaded_sheets`].
-    Preload(NodeId, Option<Box<SheetPreloadKey>>),
+    /// sheet its key in the document's [`DocLoad::preloaded_sheets`]. A `Link:` header's preload
+    /// has the document in place of the element.
+    Preload(NodeId, PreloadKept),
     /// A `<link rel=modulepreload>`'s, likewise (whether it is a JSON module).
     ModulePreload(NodeId, bool),
     /// An SVG `image` element's resource, for its `load` or `error` (the renderer has its own fetch
     /// of it, from the HTTP cache, to paint).
     SvgImage(NodeId),
+}
+
+/// What the document keeps of a preload's response for its consumer to take at once (HTML "map
+/// of preloaded resources"; the network layer keeps its own list, which fetches consume).
+#[derive(Clone, Debug)]
+pub enum PreloadKept {
+    Nothing,
+    /// A style sheet's, for a style sheet link of the key ([`DocLoad::preloaded_sheets`]).
+    Sheet(Box<SheetPreloadKey>),
+    /// A font's (CORS "anonymous", the request an `@font-face` source makes), for a face whose
+    /// source is this URL (the renderer's `font_preloaded`).
+    Font(Box<url::Url>),
 }
 
 /// HTML "preload key" of a `link` style sheet preload within its document: the URL, and the CORS
@@ -1725,7 +1738,15 @@ impl Engine {
                 // (a style sheet's response becomes its entry's in the map of preloaded resources,
                 // unless a consumer took the entry while it was in flight; a failed preload leaves
                 // the fetch to its consumer)
-                if let Some(key) = key {
+                if let (PreloadKept::Font(url), Ok((body, _, _))) = (&key, &r) {
+                    // (a font's response goes to the document's renderer, for its faces to take
+                    // at once; one that failed leaves the fetch to the face)
+                    let doc = self.dom().node_document(el);
+                    self.with_doc_renderer(doc, |renderer, _| {
+                        renderer.font_preloaded((**url).clone(), body)
+                    });
+                }
+                if let PreloadKept::Sheet(key) = key {
                     let charset = head
                         .and_then(|h| snowlark_net::encoding::legacy_extract_encoding(&h.headers));
                     self.doc_load(key.doc, |d| {
@@ -1744,7 +1765,15 @@ impl Engine {
                         }
                     });
                 }
-                self.queue_element_task_fire(el, if ok { "load" } else { "error" }, false, false);
+                // (a `Link:` header's preload, the document's, has no element to tell)
+                if !self.dom().is_document(el) {
+                    self.queue_element_task_fire(
+                        el,
+                        if ok { "load" } else { "error" },
+                        false,
+                        false,
+                    );
+                }
             }
             Purpose::SvgImage(el) => {
                 // SVG 2 §15.3: `load` when the image arrived, `error` otherwise; only for what the

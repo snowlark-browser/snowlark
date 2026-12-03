@@ -233,6 +233,16 @@ impl Fetcher {
         });
     }
 
+    /// Drops the network layer's preload of the font at `url` (the request [`Fetcher::start`] makes
+    /// for a face's source): the document took the response it had of it, so no later fetch takes
+    /// that preload again.
+    pub fn discard_font_preload(&self, url: &Url) {
+        let mut request = Request::subresource(url.clone(), Destination::Font, self.client.clone());
+        request.mode = Mode::Cors;
+        request.credentials = CredentialsMode::SameOrigin;
+        self.net.discard_preload(&request);
+    }
+
     /// Takes every event that is ready; returns the fetches that finished.
     pub fn poll(&mut self) -> Vec<Arrival> {
         *self.wake.flag.lock().unwrap() = false;

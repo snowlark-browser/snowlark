@@ -20,7 +20,7 @@ use snowlark_dom::{local_name, ns, NodeId};
 use snowlark_net::{CredentialsMode, Destination, Mode, Request};
 
 use crate::engine::Engine;
-use crate::loader::{FetchJob, Purpose};
+use crate::loader::{FetchJob, PreloadKept, Purpose};
 
 /// A speculative HTML parser over the input after the insertion point of a blocked parser.
 pub(crate) struct Speculation {
@@ -556,27 +556,62 @@ impl Engine {
             };
             self.modulepreload(Some(el), doc, url, &as_, options);
         } else if rels.contains("preload") {
+            let options = PreloadOptions {
+                as_: &as_,
+                ty: ty.as_deref(),
+                media: &media,
+                fetch: LinkFetchOptions {
+                    credentials: cors_credentials(crossorigin.as_deref()),
+                    referrer_policy,
+                    integrity,
+                    nonce,
+                },
+            };
+            self.preload(Some(el), doc, url, options);
+        }
+    }
+
+    /// HTML "preload", for a `link` element's `preload` (`el`) or a `Link:` header of `doc`'s
+    /// response (HTML "process link headers": the same fetch, timing and entry in the document's
+    /// map of preloaded resources, with no element to fire `load` or `error` at).
+    fn preload(&self, el: Option<NodeId>, doc: NodeId, url: url::Url, options: PreloadOptions) {
+        let fire = |ev: &'static str| {
+            if let Some(el) = el {
+                self.queue_element_task_fire(el, ev, false, false);
+            }
+        };
+        let PreloadOptions {
+            as_,
+            ty,
+            media,
+            fetch:
+                LinkFetchOptions {
+                    credentials,
+                    referrer_policy,
+                    integrity,
+                    nonce,
+                },
+        } = options;
+        {
             // HTML "fetch and process the linked resource" for `preload`: no fetch for an unknown
             // `as`, an unsupported `type`, or a `media` that does not match.
-            let Some(dest) = preload_destination(&as_) else {
+            let Some(dest) = preload_destination(as_) else {
                 return;
             };
-            if ty
-                .as_deref()
-                .is_some_and(|t| !preload_type_supported(dest, t))
-            {
+            if ty.is_some_and(|t| !preload_type_supported(dest, t)) {
                 return;
             }
             let (width, _) = self.viewport_for_images();
-            if !media_matches(&media, width) {
+            if !media_matches(media, width) {
                 return;
             }
             // An image the document has in its list of available images (HTML §4.8.4.3.2), or is
             // fetching for one of its elements, is that one resource: a no-CORS image preload of
             // its URL takes it rather than fetching it again (a response the HTTP cache may not
             // keep would otherwise go to the server twice), as image requests of `img` elements
-            // do (`update_the_image_data`).
-            if dest == Destination::Image && crossorigin.is_none() {
+            // do (`update_the_image_data`). (A header's preload comes before the document has
+            // any.)
+            if let Some(el) = el.filter(|_| dest == Destination::Image && credentials.is_none()) {
                 let available = self
                     .with_node_renderer(el, |r, _| r.available_image(url.as_str()))
                     .flatten();
@@ -594,29 +629,43 @@ impl Engine {
                     Some(snowlark_render::ImageStatus::Failed) | None => {}
                 }
             }
+            if !matches!(url.scheme(), "http" | "https") && el.is_none() {
+                return;
+            }
             let waker = self.waker();
-            let kind = EarlyKind::Preload(dest, cors_credentials(crossorigin.as_deref()));
+            let kind = EarlyKind::Preload(dest, credentials);
             let Some(mut request) = self.early_request(doc, url.clone(), kind) else {
                 return;
             };
             // A style sheet's preload is also kept by the document, for a style sheet link to take
-            // at once (`take_preloaded_sheet`).
-            let sheet_key = (dest == Destination::Style).then(|| {
-                Box::new(crate::loader::SheetPreloadKey {
-                    doc,
-                    url: url.clone(),
-                    cors: cors_credentials(crossorigin.as_deref()),
-                })
-            });
+            // at once (`take_preloaded_sheet`), and a font's, made as an `@font-face` source's
+            // request is (CORS "anonymous"), by its renderer, for a face of the URL to take at once.
+            let kept = match (dest, credentials) {
+                (Destination::Style, _) => {
+                    PreloadKept::Sheet(Box::new(crate::loader::SheetPreloadKey {
+                        doc,
+                        url: url.clone(),
+                        cors: credentials,
+                    }))
+                }
+                (Destination::Font, Some(CredentialsMode::SameOrigin)) => {
+                    PreloadKept::Font(Box::new(url.clone()))
+                }
+                _ => PreloadKept::Nothing,
+            };
             let sheet_integrity = integrity.clone();
             request.integrity = integrity;
             request.nonce = nonce;
             request.referrer_policy = referrer_policy;
             let net = self.hooks.borrow().net.clone();
             let Some(net) = net else { return };
-            self.doc_load(doc, |d| {
-                d.speculative_urls.insert(format!("{kind:?} {url}"));
+            let new = self.doc_load(doc, |d| {
+                d.speculative_urls.insert(format!("{kind:?} {url}"))
             });
+            // (a header's preload of a key the document preloaded already is that one)
+            if el.is_none() && !new {
+                return;
+            }
             // The preload reports timing for its response, as a `link` (HTML "preload"); the fetch
             // that takes the preloaded response is the same resource (see `mark_resource_timing`).
             self.timing
@@ -626,16 +675,18 @@ impl Engine {
             match net.preload_observed(request, Some(Arc::new(move || waker.wake()))) {
                 Some(stream) => {
                     self.loader.borrow_mut().early.links += 1;
-                    if let Some(key) = &sheet_key {
+                    if let PreloadKept::Sheet(key) = &kept {
                         self.register_preloaded_sheet(key, &sheet_integrity);
                     }
+                    // (a header's job follows the preload for its timing and the document's
+                    // map; it is the document's)
                     self.loader().jobs.push(FetchJob::new(
-                        Purpose::Preload(el, sheet_key),
+                        Purpose::Preload(el.unwrap_or(doc), kept),
                         Some(stream),
                         url,
                     ));
                 }
-                None => self.queue_element_task_fire(el, "error", false, false),
+                None => fire("error"),
             }
         }
     }
@@ -775,28 +826,18 @@ impl Engine {
                     };
                     self.modulepreload(None, doc, url, param("as").unwrap_or(""), options);
                 } else if rels.contains("preload") {
-                    let Some(dest) = preload_destination(param("as").unwrap_or("")) else {
-                        continue;
+                    let options = PreloadOptions {
+                        as_: param("as").unwrap_or(""),
+                        ty: param("type"),
+                        media: param("media").unwrap_or(""),
+                        fetch: LinkFetchOptions {
+                            credentials: cors_credentials(param("crossorigin")),
+                            referrer_policy: referrer_policy_attr(param("referrerpolicy")),
+                            integrity: param("integrity").unwrap_or("").to_owned(),
+                            nonce: param("nonce").unwrap_or("").to_owned(),
+                        },
                     };
-                    let (width, _) = self.viewport_for_images();
-                    if !media_matches(param("media").unwrap_or(""), width) {
-                        continue;
-                    }
-                    let kind = EarlyKind::Preload(dest, cors_credentials(param("crossorigin")));
-                    let nonce = param("nonce").unwrap_or("");
-                    if self
-                        .start_early(
-                            doc,
-                            url,
-                            kind,
-                            nonce,
-                            referrer_policy_attr(param("referrerpolicy")),
-                            None,
-                        )
-                        .is_some()
-                    {
-                        self.loader.borrow_mut().early.links += 1;
-                    }
+                    self.preload(None, doc, url, options);
                 }
             }
         }
@@ -838,7 +879,16 @@ fn preload_type_supported(dest: Destination, ty: &str) -> bool {
     }
 }
 
-/// HTML's fetch options of a `link` (or a `Link:` header) that modulepreloads.
+/// A `preload` link's attributes (or a `Link:` header's parameters): `as`, `type`, `media`, and
+/// the fetch options.
+struct PreloadOptions<'a> {
+    as_: &'a str,
+    ty: Option<&'a str>,
+    media: &'a str,
+    fetch: LinkFetchOptions,
+}
+
+/// HTML's fetch options of a `link` (or a `Link:` header) that modulepreloads or preloads.
 pub(crate) struct LinkFetchOptions {
     /// Its CORS settings attribute's credentials mode (`None`: no attribute, "same-origin").
     credentials: Option<CredentialsMode>,

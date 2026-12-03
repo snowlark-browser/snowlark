@@ -318,6 +318,9 @@ enum UrlImage {
 }
 
 /// An `@font-face` rule's load.
+/// At most this many finished font preloads wait for a face per document (the oldest go first).
+const MAX_PRELOADED_FONTS: usize = 32;
+
 struct FaceLoad {
     face: FontFace,
     /// The `src` entry being tried; past the end when all failed.
@@ -489,6 +492,10 @@ struct Doc {
     /// Console warnings for web fonts refused since the page last took them (why OTS or the text
     /// engine refused each).
     font_warnings: Vec<String>,
+    /// The responses of the document's finished font preloads (HTML "map of preloaded
+    /// resources"), by URL, for a face whose source is one to take at once
+    /// ([`Renderer::font_preloaded`]).
+    preloaded_fonts: Vec<(Url, Vec<u8>)>,
     /// Generated content with counters, quotes or `attr()` has been seen: changes elsewhere can
     /// change it, so structural and counter changes rebuild the whole tree.
     generated_seen: bool,
@@ -1191,6 +1198,23 @@ impl Renderer {
     /// A URL never requested is `Fetching` without `start`.
     /// What this document's list of available images holds for `url` (HTML §4.8.4.3.2), fetched
     /// for one of its elements or style properties: `None` when nothing asked for it yet.
+    /// A font preload of the document finished (`as=font` with CORS "anonymous": the request an
+    /// `@font-face` source makes, CSS Fonts 4 §4.8.2): its response, which a face whose source is
+    /// `url` takes at once (HTML "consume a preloaded resource") instead of fetching it, so text
+    /// in the face is shaped with it in the first rendering update that uses it.
+    pub fn font_preloaded(&mut self, url: Url, body: &[u8]) {
+        let Some(doc) = self.doc.as_deref_mut() else {
+            return;
+        };
+        if doc.preloaded_fonts.iter().any(|(u, _)| *u == url) {
+            return;
+        }
+        if doc.preloaded_fonts.len() >= MAX_PRELOADED_FONTS {
+            doc.preloaded_fonts.remove(0);
+        }
+        doc.preloaded_fonts.push((url, body.to_vec()));
+    }
+
     pub fn available_image(&self, url: &str) -> Option<ImageStatus> {
         let doc = self.doc.as_deref()?;
         doc.images_by_url.get(url).map(|s| ImageStatus::of(*s))
@@ -1409,6 +1433,7 @@ impl Renderer {
             batch_sets: Default::default(),
             fonts_arrived: Vec::new(),
             font_warnings: Vec::new(),
+            preloaded_fonts: Vec::new(),
             generated_seen: false,
             query_containers_seen: false,
             query_sizes_from: None,
@@ -2150,6 +2175,33 @@ impl Renderer {
                 FontFaceSource::Url { url, format } => {
                     if font_source_supported(url, format.as_deref()) {
                         if let Ok(u) = Url::parse(url) {
+                            // A finished preload of the URL is the face's at once (as a `local()`
+                            // face is): the network layer's copy of it goes too.
+                            if let Some(p) = doc.preloaded_fonts.iter().position(|(pu, _)| *pu == u)
+                            {
+                                let (_, body) = doc.preloaded_fonts.remove(p);
+                                doc.fetcher.discard_font_preload(&u);
+                                match text.add_font_data(&body) {
+                                    Ok(internal) => {
+                                        f.source = i;
+                                        f.loaded = true;
+                                        f.web = Some(WebFace::described(
+                                            internal,
+                                            &f.face.weight,
+                                            &f.face.style,
+                                            &f.face.stretch,
+                                        ));
+                                        return;
+                                    }
+                                    Err(e) => {
+                                        doc.font_warnings.push(format!(
+                                            "Failed to decode downloaded font: {url}\n{e}"
+                                        ));
+                                        i += 1;
+                                        continue;
+                                    }
+                                }
+                            }
                             f.source = i;
                             doc.fetcher.start(u, Purpose::Font { face, source: i });
                             doc.requests += 1;

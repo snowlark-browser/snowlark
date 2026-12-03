@@ -558,6 +558,53 @@ fn link_preloads_fire_events_and_are_consumed_once() {
 }
 
 #[test]
+fn a_link_header_style_sheet_preload_applies_when_its_link_is_inserted() {
+    // HTML "process link headers": a `Link:` header's preload is kept in the document's map of
+    // preloaded resources like a `link` element's, so a style sheet link inserted once it is in
+    // takes it at once ("consume a preloaded resource"): the rules apply in the inserting task,
+    // and the resource is fetched and reported (Resource Timing, as a `link`) once.
+    let mut doc_head = resource(
+        "text/html",
+        "<!doctype html><meta charset=utf-8><body>\
+         <script>setTimeout(() => {\
+           const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/s.css';\
+           document.head.append(l);\
+           window.got = getComputedStyle(document.body).getPropertyValue('--x').trim() + '|'\
+             + (l.sheet !== null);\
+         }, 300)</script>",
+    );
+    doc_head
+        .headers
+        .push(("Link".into(), "</s.css>; rel=preload; as=style".into()));
+    doc_head
+        .headers
+        .push(("Link".into(), "</i.png>; rel=preload; as=image".into()));
+    let server = Server::start(vec![
+        ("/", doc_head),
+        ("/s.css", resource("text/css", ":root { --x: yes }")),
+        ("/i.png", resource("image/png", "not a png")),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(800) {
+        page.run_for(Duration::from_millis(10));
+    }
+    assert_eq!(eval(&mut page, "window.got"), "yes|true");
+    assert_eq!(server.hits("/s.css"), 1);
+    // (a header's preload that nothing consumed is reported all the same)
+    assert_eq!(
+        eval(
+            &mut page,
+            "performance.getEntriesByType('resource')\
+             .map(e => new URL(e.name).pathname + ':' + e.initiatorType).sort().join()"
+        ),
+        "/i.png:link,/s.css:link"
+    );
+}
+
+#[test]
 fn a_preloaded_style_sheet_applies_when_its_link_becomes_a_style_sheet_link() {
     // HTML "consume a preloaded resource": a style sheet link whose preload has its response takes
     // it at once (the "loadCSS" idiom: the preload's `load` handler switches `rel` and reads the
@@ -1354,6 +1401,63 @@ fn fonts_ready_reactions_run_when_the_last_font_arrives() {
     // A web font in fetch delays the load event, as in Chrome.
     let at: f64 = eval(&mut page, "window.at").parse().unwrap();
     assert!(at >= 450.0, "the load event waited for the font ({at} ms)");
+}
+
+/// HTML "consume a preloaded resource" for fonts: an `@font-face` source whose font a `Link:`
+/// header or a `link` element preloaded (CORS "anonymous", as the face's request is) takes the
+/// finished response at once, so the first rendering update that lays its text out uses the
+/// face (no frame of fallback text: Ahem's four squares are 80px wide at 20px, the fallback's
+/// glyphs are not), and a layout script forces sees it too. Each font is fetched once.
+#[test]
+fn a_preloaded_font_is_used_by_the_first_layout_of_its_face() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let mut doc_head = resource(
+        "text/html",
+        "<!doctype html><meta charset=utf-8>\
+         <link rel=preload as=font crossorigin href=/b.ttf><body>\
+         <script>\
+         const span = (family) => { const p = document.createElement('span');\
+           p.style.font = '20px ' + family + ', monospace'; p.style.display = 'inline-block';\
+           p.textContent = 'xxxx'; document.body.append(p); return p; };\
+         setTimeout(() => {\
+           document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: A; src: url(/a.ttf); font-display: swap }</style>');\
+           window.sizes = [];\
+           new ResizeObserver(es => window.sizes.push(es[0].contentRect.width)).observe(span('A'));\
+         }, 300);\
+         setTimeout(() => {\
+           document.head.insertAdjacentHTML('beforeend', '<style>@font-face { font-family: B; src: url(/b.ttf); font-display: swap }</style>');\
+           window.sync = span('B').getBoundingClientRect().width;\
+         }, 600);\
+         </script>",
+    );
+    doc_head.headers.push((
+        "Link".into(),
+        "</a.ttf>; rel=preload; as=font; crossorigin".into(),
+    ));
+    let server = Server::start(vec![
+        ("/", doc_head),
+        ("/a.ttf", resource("font/ttf", ahem.clone())),
+        ("/b.ttf", resource("font/ttf", ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(900) {
+        page.run_for(Duration::from_millis(10));
+    }
+    assert_eq!(
+        eval(&mut page, "window.sizes[0]"),
+        "80",
+        "the header's font"
+    );
+    assert_eq!(eval(&mut page, "window.sync"), "80", "the element's font");
+    assert_eq!(server.hits("/a.ttf"), 1);
+    assert_eq!(server.hits("/b.ttf"), 1);
 }
 
 /// Styles kept across restyles (stylo patch 66) and the style sharing cache: parents of other
