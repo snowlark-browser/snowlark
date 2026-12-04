@@ -863,7 +863,8 @@ fn line_widths(text: &str, f: impl FnOnce(&mut crate::testing::TestStyle)) -> Ve
 fn no_wrap_after_a_slash_that_letters_follow() {
     // Between printable ASCII characters the UA's tailoring of UAX #14 (CSS Text 3 §5.1) allows no
     // break after `/` or `!`: `bsky.app/steverattner` moves to the next line whole (and overflows
-    // it) instead of breaking after `bsky.app/`, which would have filled the first line.
+    // it) instead of breaking after `bsky.app/`, which would have filled the first line; the same
+    // after `|`.
     assert_eq!(
         line_widths("aaaaa bsky.app/steverattner", |_| {}),
         vec![50.0, 210.0]
@@ -873,10 +874,10 @@ fn no_wrap_after_a_slash_that_letters_follow() {
         line_widths("aaaaaaaaa b!cdefghij", |_| {}),
         vec![90.0, 100.0]
     );
-    // UAX #14 still breaks after `|` (class BA).
+    // Nor after `|`, which UAX #14 (class BA) would break after.
     assert_eq!(
         line_widths("aaaaaaaaa b|cdefghij", |_| {}),
-        vec![120.0, 80.0]
+        vec![90.0, 100.0]
     );
     // A break after a hyphen before a letter, and between `-` and a digit when a letter or digit
     // comes before the `-` (`ABCD-1234`, which UAX #14 LB25 keeps whole), but not after a hyphen

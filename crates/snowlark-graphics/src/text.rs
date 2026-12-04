@@ -486,9 +486,8 @@ pub enum BreakAfter {
 /// characters this tailoring replaces it, as web engines have done for compatibility, so text such
 /// as URLs and paths wraps where pages expect:
 ///
-/// - none between letters, digits and punctuation in general: `bsky.app/name`, `and/or` and
-///   `wow!yes` stay whole (UAX #14 breaks after `/` (SY) and `!` (EX) before letters);
-/// - after `|` (BA) UAX #14 still decides: a break after it, as CSS Text's tests expect;
+/// - none between letters, digits and punctuation in general: `bsky.app/name`, `and/or`, `a|b` and
+///   `wow!yes` stay whole (UAX #14 breaks after `/` (SY), `|` (BA) and `!` (EX) before letters);
 /// - one before `(`, `<`, `[` and `{`, unless a letter, a digit or one of `$ ' ( / < @ [ ^ _ \` {`
 ///   and U+007F comes before it;
 /// - one after `-` and `?`, but never before `! ) , . / : ; ? ] }`, nor between `-` and `$`, nor
@@ -497,7 +496,7 @@ pub enum BreakAfter {
 ///   stays with its number while `ABCD-1234` and `1234-5678` may break.
 pub fn ascii_soft_wrap(before: u32, last: u32, next: u32) -> Option<bool> {
     const PRINTABLE: std::ops::RangeInclusive<u32> = 0x21..=0x7F;
-    if !PRINTABLE.contains(&last) || !PRINTABLE.contains(&next) || last == u32::from(b'|') {
+    if !PRINTABLE.contains(&last) || !PRINTABLE.contains(&next) {
         return None;
     }
     let (a, b) = (last as u8, next as u8);
@@ -748,9 +747,12 @@ mod tests {
     #[test]
     fn ascii_soft_wraps() {
         // No break after a slash, a vertical line or an exclamation mark before letters or digits.
-        for s in ["p/s", "p/1", "a!b", "a}b", "a,+", "a+b", "b(|"] {
+        for s in [
+            "p/s", "p/1", "a|b", "a|1", "a!b", "a}b", "a,+", "a+b", "b(|",
+        ] {
             assert_eq!(wraps(s), Some(false), "{s}");
         }
+        assert_eq!(wraps("a|("), Some(true));
         // Before an opening bracket after punctuation, not after a letter, digit or slash.
         for s in ["a.(", "a=[", "a>{", "a*<", "a?(", "a-(", "a\"("] {
             assert_eq!(wraps(s), Some(true), "{s}");
@@ -772,8 +774,7 @@ mod tests {
         assert_eq!(wraps("--1"), Some(false));
         assert_eq!(wraps("-1"), Some(false));
         // Outside printable ASCII the Unicode rules decide.
-        // After `|` too (UAX #14 class BA).
-        for s in ["a b", "a/é", "a/中", "a\u{AD}b", "a\nb", "a|b", "a|("] {
+        for s in ["a b", "a/é", "a/中", "a\u{AD}b", "a\nb"] {
             assert_eq!(wraps(s), None, "{s}");
         }
     }
