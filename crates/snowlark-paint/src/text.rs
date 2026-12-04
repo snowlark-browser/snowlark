@@ -46,6 +46,9 @@ struct Face {
     web: bool,
     /// Its `kern` table pairs, read on first use (`None`: it has none).
     kern: OnceLock<Option<LegacyKern>>,
+    /// For a face drawn with synthesized bold, the same face without it: glyphs are placed by its
+    /// advances, so that synthesized bold thickens the strokes without spacing the text out.
+    plain: Option<IDWriteFontFace>,
 }
 
 /// One family of a resolved list.
@@ -405,6 +408,14 @@ impl TextEngine {
             .faces
             .get(font.0 as usize)
             .map(|f| (f.face.clone(), f.color))
+    }
+
+    /// The face whose advances place an id's glyphs: the face itself, or for synthesized bold the
+    /// face without it (synthesized bold leaves the advances as they are).
+    fn placement_face(&self, font: FontId) -> Option<IDWriteFontFace> {
+        let state = self.state.read().unwrap();
+        let f = state.faces.get(font.0 as usize)?;
+        Some(f.plain.as_ref().unwrap_or(&f.face).clone())
     }
 
     /// CSS Text Decoration 4 §2.6 `text-decoration-skip-ink`: the leftmost and rightmost x, from the
@@ -1103,7 +1114,7 @@ impl TextEngine {
 
     /// The advance of a face's glyph for `c` at `size` CSS px (0 when it has none).
     pub fn char_advance(&self, font: FontId, size: f32, c: char) -> f32 {
-        let Some((face, _)) = self.face(font) else {
+        let Some(face) = self.placement_face(font) else {
             return 0.0;
         };
         let mut glyph = [0u16; 1];
@@ -1264,11 +1275,17 @@ impl TextEngine {
                     axes.extend(values.iter().map(|v| (v.axisTag.0, v.value.to_bits())));
                 }
             }
+            let simulations = face.GetSimulations();
+            let plain = if simulations.0 & DWRITE_FONT_SIMULATIONS_BOLD.0 != 0 {
+                unbolded(&face, simulations)
+            } else {
+                None
+            };
             let identity = (
                 loader,
                 key_bytes,
                 face.GetIndex(),
-                face.GetSimulations().0,
+                simulations.0,
                 axes,
                 adjust.bits(),
                 web,
@@ -1312,6 +1329,7 @@ impl TextEngine {
                 adjust,
                 web,
                 kern: OnceLock::new(),
+                plain,
             });
             state.by_pointer.insert(pointer, id);
             state.by_identity.insert(identity, id);
@@ -1453,10 +1471,17 @@ impl TextEngine {
             let g0 = out.glyphs.len();
             run_map.clear();
             let size = self.run_size(list, font, options.size);
+            // (right to left, the simulation's glyphs are drawn where its own placements put
+            // them: marks would leave their bases under the plain face's)
+            let placement = match rtl {
+                false => self.placement_face(font).unwrap_or_else(|| face.clone()),
+                true => face.clone(),
+            };
             let shape = RunShape {
                 units: &wide[start..end],
                 font,
                 face: &face,
+                placement: &placement,
                 script,
                 rtl,
                 locale: &analysis.locale,
@@ -1714,7 +1739,7 @@ impl TextEngine {
                 glyph_ids.as_ptr(),
                 glyph_props.as_ptr(),
                 count,
-                run.face,
+                run.placement,
                 run.size,
                 run.upright,
                 run.rtl,
@@ -1942,6 +1967,8 @@ pub(crate) struct RunShape<'a> {
     pub units: &'a [u16],
     pub font: FontId,
     pub face: &'a IDWriteFontFace,
+    /// The face that places the glyphs ([`TextEngine::placement_face`]).
+    pub placement: &'a IDWriteFontFace,
     pub script: DWRITE_SCRIPT_ANALYSIS,
     pub rtl: bool,
     /// NUL-terminated.
@@ -2072,6 +2099,27 @@ fn alternate_family(name: &str) -> Option<&'static str> {
         "arial" => "Helvetica",
         _ => return None,
     })
+}
+
+/// `face` without its synthesized bold (the same file, index, other simulations and axis values).
+fn unbolded(
+    face: &IDWriteFontFace,
+    simulations: DWRITE_FONT_SIMULATIONS,
+) -> Option<IDWriteFontFace> {
+    let face5 = face.cast::<IDWriteFontFace5>().ok()?;
+    // SAFETY: owned interfaces; the axis value buffer has the count the face gives.
+    unsafe {
+        let mut values =
+            vec![DWRITE_FONT_AXIS_VALUE::default(); face5.GetFontAxisValueCount() as usize];
+        face5.GetFontAxisValues(&mut values).ok()?;
+        let without = DWRITE_FONT_SIMULATIONS(simulations.0 & !DWRITE_FONT_SIMULATIONS_BOLD.0);
+        let made = face5
+            .GetFontResource()
+            .ok()?
+            .CreateFontFace(without, &values)
+            .ok()?;
+        made.cast().ok()
+    }
 }
 
 /// The features on by default in OpenType shaping (the required ones, and the optional ones a
@@ -3151,6 +3199,25 @@ mod tests {
         if e.has_family("Bell MT") {
             assert!(kerned("Bell MT", FontStyle::Normal, &[]) < -4.0);
         }
+    }
+
+    /// Synthesized bold thickens the glyphs without spacing them out: Impact has no bold face, so
+    /// at 700 it is drawn with the bold simulation and placed by its regular advances.
+    #[test]
+    fn synthesized_bold_keeps_the_regular_advances() {
+        let e = engine();
+        let regular = list(&e, &["Impact"], 400);
+        let bold = list(&e, &["Impact"], 700);
+        let text = "Hamburgefonstiv 0123 AVATAR";
+        let source = e.font_source(e.primary_font(bold)).unwrap();
+        assert_ne!(
+            source.simulations & DWRITE_FONT_SIMULATIONS_BOLD.0 as u32,
+            0
+        );
+        let width = |l| shape(&e, text, l, 32.0).width();
+        assert!((width(bold) - width(regular)).abs() < 0.01);
+        let space = e.space_advance(e.primary_font(bold), 32.0);
+        assert!((space - e.space_advance(e.primary_font(regular), 32.0)).abs() < 0.01);
     }
 
     /// Setting one feature leaves the others at their defaults: `font-kerning: none` keeps the
