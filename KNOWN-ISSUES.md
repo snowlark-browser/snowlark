@@ -33,7 +33,7 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   placeholders, single-axis scroll containers (`overflow-x` and `overflow-y` computed to different values),
   sticky positioning inside a split inline, and 3D transforms in client rects. A sticky box with room to move inside
   another sticky box is painted again at each scroll position instead of being moved by the compositor, as is fixed
-  or sticky content inside a sticky box's opacity or clip, and a sticky box whose backdrop filter reads outside its
+  or sticky content inside a sticky box's opacity or clip, and a sticky box with a backdrop filter inside a rounded
   clip. (ref 48, 645, 1117)
 - **Multi-column layout.** Columns, balancing, spanners, column rules, intrinsic sizes, `break-*` properties, orphans
   and widows work. Open: a spanner inside a nested multi-column container, `display: flow-root` blocks (and other blocks with a formatting context of

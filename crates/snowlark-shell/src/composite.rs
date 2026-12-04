@@ -1637,6 +1637,16 @@ impl State {
                             let shift = (x - dx - layer.at.0, y - dy - layer.at.1);
                             let (moved, within) =
                                 moved_through(&layer.state, shift, f.scale, (dx, dy));
+                            if let Some(b) = &layer.backdrop {
+                                // (cut at a backdrop filter: drawn through the same clips, which
+                                // are rectangles)
+                                pass.backdrop(
+                                    b,
+                                    f.scale,
+                                    (x - layer.at.0, y - layer.at.1),
+                                    clip.intersect(&within),
+                                );
+                            }
                             pass.tiles_through(
                                 &layer.frame,
                                 layer.at,

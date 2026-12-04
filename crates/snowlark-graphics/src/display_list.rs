@@ -2064,10 +2064,16 @@ impl DisplayList {
                     let under_readers = i == 0 && scrolling_backdrop;
                     // (a sticky group under clips of content that scrolls with the document:
                     // drawn through them, which stay with the document while the compositor
-                    // moves the piece; none of its backdrop filters reads what is under it, and
+                    // moves the piece; a backdrop filter in it that reads what is under it is cut
+                    // there and drawn through the clips, which must be rectangles to take it, and
                     // a video in it is under rectangle clips only, which its quad can take)
+                    let rect_clips = ctx
+                        .groups
+                        .iter()
+                        .all(|&g| matches!(items[g], Item::PushClipRect { .. }));
                     let clipped_sticky = matches!(k, LayerKind::Sticky(_))
-                        && reads == Backdrops::Within
+                        && (reads == Backdrops::Within
+                            || (reads == Backdrops::Under && rect_clips))
                         && !under_readers
                         && !inline_open
                         && contexts.len() == 1
@@ -6767,6 +6773,51 @@ mod backdrop_split_tests {
         assert_eq!((taken.rect, taken.opacity), (card, 0.75));
         assert!(!has_backdrop(rest) && rest.validate().is_ok());
         assert!(!has_backdrop(&split.layers[1].list));
+    }
+
+    /// A sticky header inside a rectangle clip of content that scrolls with the document, with a
+    /// backdrop filter that reads what is under the header: a sticky piece drawn through the clip,
+    /// cut at the filter, which the compositor draws through the same clip. (It pinned the list.)
+    /// Inside a rounded clip, which no backdrop rectangle can take, the list stays pinned.
+    #[test]
+    fn a_clipped_sticky_layer_is_cut_at_a_backdrop_filter_that_reads_under_it() {
+        let sticky = LayerKind::Sticky(StickyConstraint {
+            rect: Rect::new(0.0, 100.0, 800.0, 80.0),
+            container: Rect::new(0.0, 0.0, 800.0, 3000.0),
+            insets: [Some(0.0), None, None, None],
+        });
+        let clip = Rect::new(0.0, 0.0, 800.0, 2000.0);
+        let header = Rect::new(0.0, 100.0, 800.0, 80.0);
+        let list = |rounded: bool| {
+            let mut b = DisplayListBuilder::new();
+            b.fill_rect(Rect::new(0.0, 0.0, 800.0, 3000.0), Color::rgb(0, 0, 255));
+            if rounded {
+                b.push_clip_rounded_rect(clip, Radii::uniform(4.0));
+            } else {
+                b.push_clip_rect(clip);
+            }
+            b.push_layer(sticky);
+            b.push_opacity(0.5, header);
+            b.backdrop_filter(&[FilterOp::Blur(16.0)], header, Radii::ZERO, 1);
+            b.fill_rect(header, Color::rgba(5, 11, 26, 190));
+            b.pop_opacity();
+            b.pop_layer();
+            b.pop_clip();
+            b.build()
+        };
+        let mut split = list(false).split_layers();
+        assert!(!split.pinned, "{:?}", split.pin_why);
+        let piece = split
+            .layers
+            .iter_mut()
+            .find(|l| has_backdrop(&l.list))
+            .expect("the cut piece");
+        assert_eq!(piece.kind, Some(sticky));
+        assert_eq!(piece.state.0, [StateOp::Clip(clip)]);
+        let taken = piece.list.take_leading_backdrop().expect("the filter");
+        assert_eq!((taken.rect, taken.opacity), (header, 0.5));
+        assert!(!has_backdrop(&piece.list) && piece.list.validate().is_ok());
+        assert!(list(true).split_layers().pinned);
     }
 
     /// A fixed layer under everything (the canvas background's) is a piece of its own, kept in

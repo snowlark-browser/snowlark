@@ -24,8 +24,9 @@ use snowlark_ipc::Bulk;
 use snowlark_paint::layer_animation::LayerAnimation;
 use snowlark_paint::{
     Color, DisplayList, FontId, FontTable, Gpu, ImageId, ImageStore, ImageTable, Item, LayerKind,
-    LayerState, ListError, Point, Refused, Resource, Size, Sources, SplitLayer, TextEngine,
-    TileRasterizer, TiledFrame, VideoId, Viewport, MAX_LIST_BYTES, MAX_TILES, TILE_SIZE,
+    LayerState, ListError, Point, Refused, Resource, Size, Sources, SplitLayer, StateOp,
+    TextEngine, TileRasterizer, TiledFrame, VideoId, Viewport, MAX_LIST_BYTES, MAX_TILES,
+    TILE_SIZE,
 };
 
 use crate::comp::{CompInput, FrameData, LayerFrame, PageScroll};
@@ -1601,9 +1602,12 @@ fn draw(
     for (n, ((kind, state, _), list)) in job.layers.iter().zip(pieces).enumerate() {
         let kind = *kind;
         // (a fixed or sticky piece cut at a backdrop filter: the compositor applies the filter
-        // to what is under the piece, and the piece is drawn without it)
-        let backdrop = match (kind, state.0.is_empty()) {
-            (Some(LayerKind::Fixed | LayerKind::Sticky(_)), true) => list.take_leading_backdrop(),
+        // to what is under the piece, and the piece is drawn without it; a sticky piece drawn
+        // through rectangle clips has it drawn through them too)
+        let clips_only = state.0.iter().all(|op| matches!(op, StateOp::Clip(_)));
+        let backdrop = match kind {
+            Some(LayerKind::Fixed) if state.0.is_empty() => list.take_leading_backdrop(),
+            Some(LayerKind::Sticky(_)) if clips_only => list.take_leading_backdrop(),
             _ => None,
         };
         let list = &*list;
