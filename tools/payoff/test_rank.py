@@ -177,6 +177,10 @@ class AreasFileTest(unittest.TestCase):
         self.assertTrue(set(cfg.get("weights", {})) <= set(rank.DEFAULT_WEIGHTS))
         for p in cfg.get("ignore", []):
             re.compile(p)
+        # Boxes whose text differed between a layout run's two loads are not the engine's to fix.
+        keys = ("layout: text: content", "layout: text: text-width")
+        dropped = [k for k in keys if any(re.search(p, k) for p in cfg["ignore"])]
+        self.assertEqual(dropped, ["layout: text: content"])
 
 
 class EndToEndTest(unittest.TestCase):

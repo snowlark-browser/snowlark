@@ -21,6 +21,8 @@
    Whatever is left unexplained is a root cause. Text height changes at an unchanged width are "text-wrap"
    roots (line breaking or font metrics), width changes of content-sized boxes with own text are
    "text-width" roots (glyph advances), visible elements present on one side only are "missing"/"extra".
+   All the text kinds are about one text laid out twice: where the text in the box is not the same in both
+   snapshots (the page served or built something else), such a root is "content" instead.
 4. Two lists come out: root causes in document order (the first one is "the first difference"), and the
    raw differences in document order with consequences collapsed the simple way (an element under a
    differing ancestor is listed only if its size differs by more than the ancestor's).
@@ -28,6 +30,7 @@
 
 import difflib
 import functools
+import itertools
 import re
 
 GEOMETRY = {"width", "height", "top", "right", "bottom", "left"}
@@ -342,7 +345,7 @@ class Diff:
                 else:
                     w = from_parent or (from_content if self._content_child_is_stf(ia) else None)
                 if w is None and "tx" in n and self.stf[ia]:
-                    w = "TEXT-WIDTH"
+                    w = "CONTENT" if self._text_difference(ia) else "TEXT-WIDTH"
                 if w is None:
                     w = self._from_containing_block(ia, 2)
                 why["width"] = w
@@ -358,6 +361,8 @@ class Diff:
                         h = "text rewrapped at another width"
                     else:
                         h = "TEXT-WRAP" if abs(dh) >= 0.5 * self._line_height(ia) else "TEXT-HEIGHT"
+                        if self._text_difference(ia):
+                            h = "CONTENT"
                 why["height"] = h
             # Position.
             if pos:
@@ -448,6 +453,29 @@ class Diff:
             return stretch
         return False
 
+    def _texts(self, side, i):
+        """(hash, text) of every own text in `i`'s subtree, in document order. Absolutely positioned
+        descendants are left out: they take no part in the box's size."""
+        out, stack = [], [i]
+        while stack:
+            j = stack.pop()
+            n = side.nodes[j]
+            if "tx" in n:
+                out.append((n["tx"], n.get("ts", "")))
+            stack.extend(c for c in reversed(side.children[j])
+                         if side.style(c, "position") not in ("absolute", "fixed"))
+        return out
+
+    def _text_difference(self, ia):
+        """The first text (Chrome's, Snowlark's) that is not the same in the two boxes' subtrees, or None.
+        Texts are compared as walker.js hashes them: DOM text with white space collapsed, so neither white
+        space nor `text-transform` counts, and the same text in other fonts is the same text."""
+        ta, tb = self._texts(self.a, ia), self._texts(self.b, self.pairs[ia])
+        for (ha, sa), (hb, sb) in itertools.zip_longest(ta, tb, fillvalue=(None, "")):
+            if ha != hb:
+                return sa, sb
+        return None
+
     def _width_from_content(self, ia):
         a, b, d = self.a, self.b, self.d
         kids = [c for c in a.children[ia] if c in self.pairs and self._in_flow(c)]
@@ -535,10 +563,11 @@ class Diff:
         for ia in sorted(self.why):
             why = self.why[ia]
             kinds = []
-            if "width" in why and why["width"] in (None, "TEXT-WIDTH"):
-                kinds.append("text-width" if why["width"] == "TEXT-WIDTH" else "size")
-            if "height" in why and why["height"] in (None, "TEXT-WRAP", "TEXT-HEIGHT"):
-                kinds.append({"TEXT-WRAP": "text-wrap", "TEXT-HEIGHT": "text-height"}.get(why["height"], "size"))
+            if "width" in why and why["width"] in (None, "TEXT-WIDTH", "CONTENT"):
+                kinds.append({"TEXT-WIDTH": "text-width", "CONTENT": "content"}.get(why["width"], "size"))
+            if "height" in why and why["height"] in (None, "TEXT-WRAP", "TEXT-HEIGHT", "CONTENT"):
+                kinds.append({"TEXT-WRAP": "text-wrap", "TEXT-HEIGHT": "text-height",
+                              "CONTENT": "content"}.get(why["height"], "size"))
             if "position" in why and why["position"] in (None, "ACCUMULATED"):
                 kinds.append("accumulated" if why["position"] else "position")
             kinds = list(dict.fromkeys(kinds))
@@ -642,6 +671,8 @@ class Diff:
                 "chrome": [a.nodes[ia].get("th"), a.nodes[ia].get("tn")],
                 "snowlark": [b.nodes[ib].get("th"), b.nodes[ib].get("tn")],
             }
+        if "content" in kinds:
+            item["words"] = dict(zip(("chrome", "snowlark"), self._text_difference(ia)))
         item["styles"] = self.styles(ia, ib)
         item["props"] = self.involved(ia, ib, kinds)
         return item

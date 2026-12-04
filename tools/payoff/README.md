@@ -40,7 +40,8 @@ Every finding becomes a signal: a key, a site and a weight (`DEFAULT_WEIGHTS` in
 When one failing name matches several missing APIs (a read of `length` off undefined matches every missing list
 interface), the site's weight is shared among them. Layout differences weigh less than refused CSS because the
 sweep keeps no size for them: many are a pixel. `ignore` in `areas.json` drops signals no standard asks for
-(one engine's private or experimental members, removed ones) and CSS with no effect on a screen.
+(one engine's private or experimental members, removed ones), CSS with no effect on a screen, and the layout group
+`text: content` (boxes whose text differed between the two loads).
 
 `areas.json` lists spec areas and features: an id, a title, a size (S: a few days of work, M: a week or two, L: longer),
 where to read, the WPT directories that measure it, and regular expressions over signal keys. A signal belongs to the

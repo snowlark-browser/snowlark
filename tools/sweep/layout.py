@@ -8,8 +8,8 @@
 `result.json` and files each root cause under one key:
 - `missing`/`extra` elements under `content: missing <tag>` (scripts, ads and consent walls swing these);
 - a root whose computed values differ under `value: <property>` (the value is the likely cause);
-- text-level kinds (`text-wrap`, `text-height`, `text-width`, `accumulated`, `inline-box`, `baseline`) under
-  `text: <kind>`;
+- text-level kinds (`text-wrap`, `text-height`, `text-width`, `content`, `accumulated`, `inline-box`,
+  `baseline`) under `text: <kind>`; `text: content` is a box whose text is not the same in the two loads;
 - the rest under `<kind>: <layout context>`, the most specific of subgrid, grid item/container, flex
   item/container, container queries, position, float, table, transform, aspect-ratio, overflow,
   inline-block, block flow.
@@ -27,7 +27,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LAYOUT_DIFF = HERE.parent / "layout-diff" / "run.py"
-TEXT_KINDS = ("text-wrap", "text-height", "text-width", "accumulated", "inline-box", "baseline")
+TEXT_KINDS = ("text-wrap", "text-height", "text-width", "content", "accumulated", "inline-box", "baseline")
 
 
 def run_widths(corpus: Path, out: Path, widths: list[int], snowlark: str, chrome: str | None = None,

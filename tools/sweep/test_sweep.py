@@ -159,6 +159,7 @@ class LayoutTest(unittest.TestCase):
         self.assertEqual(layout.group_key(r, "size"), "value: max-height")
         self.assertEqual(layout.group_key(root(["text-wrap"], {"display": "block"}), "text-wrap"),
                          "text: text-wrap")
+        self.assertEqual(layout.group_key(root(["content"], {"display": "inline"}), "content"), "text: content")
         self.assertEqual(layout.group_key(root(["size"], {"display": "flex"}), "size"), "size: flex container")
 
     def test_group_ranks_by_sites(self):

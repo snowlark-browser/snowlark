@@ -18,6 +18,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - A point over an `svg` with `pointer-events: none` but none of its shapes still targets the `svg` instead of what
   is beneath it (ref 839).
 - Dragging a selection beside an inline `svg` heading extends it to the next line's text (ref 840).
+- A `span` that starts with a space at a line break reports an empty rectangle on the line above, so its
+  `getBoundingClientRect()` spans both lines. (ref 1124)
 - **Grid lanes.** `display: grid-lanes` lays out, but dense packing, stacking-axis self-alignment, breaking across
   columns or pages, gap decorations and `grid-lanes-direction` are missing, and a subgrid nested in an auto-placed
   subgrid is measured before its rows are known. (ref 42)
@@ -355,5 +357,7 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **A hang at exit.** A headless process was once seen to finish its work and then never exit, its last thread
   spinning in a heap allocation while the graphics library unloaded. Headless and child processes no longer run
   that unload code; the browser window's own process still does. (ref 923)
+- **Layout comparison with a reference browser.** `tools/layout-diff` counts a box whose own text takes another
+  number of lines as a text width difference. (ref 1125)
 - **Animated images in reftest captures.** A reftest capture shows an animated image's first frame even when the page
   waits for later ones (WPT `avif/animated-avif-timeout.html`). (ref 747)

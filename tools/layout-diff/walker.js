@@ -11,6 +11,7 @@
 //   r   getBoundingClientRect() as [x, y, width, height]
 //   s   computed values of PROPS, in that order
 //   tx, tl   hash and length of the element's own text (its direct text nodes, whitespace collapsed)
+//   ts       the first 120 characters of that text
 //   th, tn   height of the union of those text nodes' client rects, and their number of distinct lines
 // No API beyond DOM, CSSOM and Range is used, and failures of individual calls are recorded as empty
 // values rather than aborting the walk, so an engine missing a feature still yields a snapshot.
@@ -134,6 +135,7 @@
     if (text) {
       rec.tx = fnv(text);
       rec.tl = text.length;
+      rec.ts = text.slice(0, 120);
       var tb = textBox(textNodes);
       if (tb) { rec.th = tb[0]; rec.tn = tb[1]; }
     }

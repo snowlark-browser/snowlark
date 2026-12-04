@@ -46,7 +46,8 @@ scroll stage (two scales, about 25 s per site and scale).
    also passes elsewhere, the combination is its own group. `supports.json`.
 3. **layout**: `tools/layout-diff/run.py --corpus` at each width (`<out>/layout/w<width>/`). Every root cause
    of every site is filed under one key: `value: <property>` when its computed values differ,
-   `text: <kind>` for text-level kinds, `content: missing <tag>` for elements only one engine has, else
+   `text: <kind>` for text-level kinds (`text: content`: boxes whose text differs between the two loads,
+   which says nothing about layout), `content: missing <tag>` for elements only one engine has, else
    `<kind>: <layout context>` (subgrid, grid item or container, flex item or container, container
    queries, position, float, table, transform, aspect-ratio, overflow, inline-block, block flow).
    Keys are ranked by sites, and by sites whose first difference they are. `layout.json`.

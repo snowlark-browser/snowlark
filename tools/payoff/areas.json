@@ -1,7 +1,7 @@
 {
  "about": "Spec areas and features for tools/payoff/rank.py. Each area: id, title, size (S, M, L: a few days of work, a week or two, longer), spec (where to read), wpt (directory prefixes; a leading ! leaves a directory out), match (regular expressions over signal keys: 'api: <member>', 'ecmascript: <member>', 'css: <sweep supports group>', 'layout: <sweep layout group>', 'scroll: ...', 'exception: <message>'). A signal belongs to the first area that matches it. weights override rank.py's DEFAULT_WEIGHTS.",
  "weights": {},
- "ignore_about": "Signals not counted: members no standard asks for (one engine's experiments and private APIs), members specs removed, and CSS with no effect on a screen (speech, printing, installed-app window regions).",
+ "ignore_about": "Signals not counted: members no standard asks for (one engine's experiments and private APIs), members specs removed, and CSS with no effect on a screen (speech, printing, installed-app window regions), and layout differences of boxes whose text differed between the two loads.",
  "ignore": [
   "browsingTopics",
   "featurePolicy",
@@ -15,7 +15,8 @@
   "TimelineTrigger",
   "^api: .*\\b(chrome|Chrome)\\b",
   "^api: .*(AttributionReporting|attributionSrc|SharedStorage|sharedStorage|Fence|fence|joinAdInterestGroup|runAdAuction|InterestGroup|privateToken|PrivateToken)",
-  "^css: (prop:speak|prop:(-webkit-)?app-region|prop:(-webkit-)?print-color-adjust|rule:page|prop:size)$"
+  "^css: (prop:speak|prop:(-webkit-)?app-region|prop:(-webkit-)?print-color-adjust|rule:page|prop:size)$",
+  "^layout: text: content$"
  ],
  "areas": [
   {

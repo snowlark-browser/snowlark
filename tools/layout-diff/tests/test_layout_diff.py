@@ -45,7 +45,7 @@ class Snap:
         n = {"pa": parent, "p": "", "t": tag, "id": "", "c": "", "r": list(rect),
              "s": [st[p] for p in PROPS]}
         if text:
-            n["tx"], n["tl"] = "h" + text, len(text)
+            n["tx"], n["tl"], n["ts"] = "h" + text, len(text), text
         self.nodes.append(n)
         return len(self.nodes) - 1
 
@@ -132,6 +132,45 @@ class CompareTests(unittest.TestCase):
 
         roots = compare.Diff(dropdown(32), dropdown(35.65)).roots()
         self.assertEqual([(r["label"], r["kinds"]) for r in roots], [("label", ["baseline"])])
+
+    def test_changed_text_is_content_not_text_width_or_wrap(self):
+        # A shrink-to-fit link, and a paragraph that takes more lines in the second load.
+        def page(width, height, title, body):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 100 + height))
+            s.add(html, "a", (0, 0, width, 20), text=title, display="inline")
+            s.add(html, "p", (0, 20, 800, height), text=body)
+            return s.snap()
+
+        def roots(a, b):
+            return {r["label"]: r for r in compare.Diff(a, b).roots()}
+
+        before = page(100, 20, "Story", "5 comments")
+        # The same text, laid out wider and over more lines: glyph advances and line breaking.
+        same = roots(before, page(130, 40, "Story", "5 comments"))
+        self.assertEqual(same["a"]["kinds"], ["text-width"])
+        self.assertEqual(same["p"]["kinds"], ["text-wrap"])
+        self.assertNotIn("words", same["a"])
+        # Other text in the same boxes: the loads differ, not the layout of a text.
+        changed = roots(before, page(130, 40, "Another story", "12 comments"))
+        self.assertEqual(changed["a"]["kinds"], ["content"])
+        self.assertEqual(changed["a"]["words"], {"chrome": "Story", "snowlark": "Another story"})
+        self.assertEqual(changed["p"]["kinds"], ["content"])
+
+    def test_text_of_descendants_counts_for_the_box_around_it(self):
+        # A shrink-to-fit box with text of its own around a child; the child's text differs, and so does
+        # its own width by more than the child's.
+        def page(width, child):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 100))
+            outer = s.add(html, "a", (0, 0, width, 20), text="by", display="inline")
+            s.add(outer, "b", (20, 0, 40, 20), text=child, display="inline")
+            return s.snap()
+
+        self.assertEqual(compare.Diff(page(100, "ann"), page(130, "ann")).roots()[0]["kinds"], ["text-width"])
+        first = compare.Diff(page(100, "ann"), page(130, "bob")).roots()[0]
+        self.assertEqual((first["label"], first["kinds"]), ("a", ["content"]))
+        self.assertEqual(first["words"], {"chrome": "ann", "snowlark": "bob"})
 
     def test_norm(self):
         self.assertEqual(compare.norm('"Times New Roman", serif'), compare.norm("Times New Roman,serif"))

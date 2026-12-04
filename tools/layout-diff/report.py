@@ -80,10 +80,18 @@ def compose(chrome, item_list, chrome_png, snowlark_png, width, out_png, workdir
     return out_png
 
 
+def why_text(v):
+    if v in (None, "TEXT-WRAP", "TEXT-WIDTH"):
+        return "<b>unexplained (root)</b>"
+    if v == "CONTENT":
+        return "<b>the text differs (content)</b>"
+    return esc(v)
+
+
 def item_html(k, it, open_=False):
     why = it.get("why") or {}
     why_rows = "".join(
-        f"<li>{esc(aspect)}: {esc(v) if v not in (None, 'TEXT-WRAP', 'TEXT-WIDTH') else '<b>unexplained (root)</b>'}</li>"
+        f"<li>{esc(aspect)}: {why_text(v)}</li>"
         for aspect, v in why.items()
     )
     diff = "".join(
@@ -101,6 +109,9 @@ def item_html(k, it, open_=False):
             f"<tr><td>own text height, lines</td><td>{esc(text['chrome'][0])}, {esc(text['chrome'][1])}</td>"
             f"<td>{esc(text['snowlark'][0])}, {esc(text['snowlark'][1])}</td><td></td></tr>"
         )
+    words = it.get("words")
+    if words:
+        text_row += f"<tr><td>text that differs</td><td>{esc(words['chrome'])}</td><td>{esc(words['snowlark'])}</td><td></td></tr>"
     color = COLORS[k % len(COLORS)] if k < 5 else "#666"
     return f"""
 <details class=item {'open' if open_ else ''}>

@@ -74,8 +74,8 @@ assigned nodes, and skips `head`, `script` and `style`. It records the following
 - `getBoundingClientRect()`.
 - About 60 computed values: display, position, box model, sizes and min/max, font, line-height,
   vertical-align, aspect-ratio, object-fit, overflow, flex and grid basics, border-radius, transform.
-- For elements with their own text: a hash of that text, plus the height and line count of its client
-  rects.
+- For elements with their own text: a hash of that text and its first 120 characters, plus the height and
+  line count of its client rects.
 
 The insides of `svg`, `iframe`, `video`, `canvas`, `select` and similar elements are not walked.
 
@@ -102,12 +102,18 @@ these kinds:
 | `size` | The box's width or height differs and nothing around it accounts for that. |
 | `position` | The box moved within its parent for no visible reason. |
 | `baseline` | An atomic inline (form control, image, inline-block) on a baseline moved within its line. Or: its line box changed height around it while the control's size and its offset from the line top did not, so the text's baseline moved against it. |
-| `text-wrap` | The own text needs a different number of lines at the same width: line breaking or glyph widths. |
-| `text-height` | The own text is taller or shorter by less than a line: line-height `normal` or font metrics. |
-| `text-width` | A content-sized box with own text is wider or narrower: glyph advances. |
+| `text-wrap` | The same text needs a different number of lines at the same width: line breaking or glyph widths. |
+| `text-height` | The same text is taller or shorter by less than a line: line-height `normal` or font metrics. |
+| `text-width` | A content-sized box with own text is wider or narrower around the same text: glyph advances. |
+| `content` | A box that would be one of the three text kinds, but whose text differs between the two snapshots: a rotated headline, a count, a date, a bot check page. The difference says nothing about layout. The item shows the first text that differs. |
 | `accumulated` | Siblings each differ by less than `--tol`, and their sum crosses it here. The item names the element where the small difference starts (`source`), with its font properties. |
 | `inline-box` | The rect of an inline box (or `<br>`) differs while its contents don't. This is a `getBoundingClientRect` or font content-area difference, usually invisible. |
 | `missing`, `extra` | A visible element exists only in Chrome, or only in Snowlark. |
+
+"The same text" is the text of the element and its descendants (not its absolutely positioned ones, which take
+no part in its size), as the DOM holds it, with runs of white space collapsed. So white space and
+`text-transform` do not make texts differ, and the same text laid out from other fonts is the same text. A
+snapshot holds a hash of each element's own text and its first 120 characters.
 
 The same difference repeated on similar elements (`×30 similar elements`) is listed once.
 
