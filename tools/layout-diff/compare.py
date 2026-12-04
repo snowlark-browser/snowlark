@@ -19,8 +19,10 @@
    - position from the previous in-flow sibling (it grew or moved), from a missing/extra sibling, or
      from the parent's size change (centring, end alignment) or its own size change (centred box).
    Whatever is left unexplained is a root cause. Text height changes at an unchanged width are "text-wrap"
-   roots (line breaking or font metrics), width changes of content-sized boxes with own text are
-   "text-width" roots (glyph advances), visible elements present on one side only are "missing"/"extra".
+   roots (line breaking or font metrics), and so are width changes of content-sized boxes whose own text
+   takes another number of lines (an inline box's rect is the union of its fragments). Their other width
+   changes are "text-width" roots (glyph advances). Visible elements present on one side only are
+   "missing"/"extra".
    All the text kinds are about one text laid out twice: where the text in the box is not the same in both
    snapshots (the page served or built something else), such a root is "content" instead.
 4. Two lists come out: root causes in document order (the first one is "the first difference"), and the
@@ -345,7 +347,10 @@ class Diff:
                 else:
                     w = from_parent or (from_content if self._content_child_is_stf(ia) else None)
                 if w is None and "tx" in n and self.stf[ia]:
-                    w = "CONTENT" if self._text_difference(ia) else "TEXT-WIDTH"
+                    if self._text_difference(ia):
+                        w = "CONTENT"
+                    else:
+                        w = "TEXT-WRAP" if self._lines_differ(ia) else "TEXT-WIDTH"
                 if w is None:
                     w = self._from_containing_block(ia, 2)
                 why["width"] = w
@@ -476,6 +481,13 @@ class Diff:
                 return sa, sb
         return None
 
+    def _lines_differ(self, ia):
+        """Whether the box's own text takes another number of lines in the two snapshots. False where one
+        of them has no count."""
+        na = self.a.nodes[ia].get("tn")
+        nb = self.b.nodes[self.pairs[ia]].get("tn")
+        return na is not None and nb is not None and na != nb
+
     def _width_from_content(self, ia):
         a, b, d = self.a, self.b, self.d
         kids = [c for c in a.children[ia] if c in self.pairs and self._in_flow(c)]
@@ -563,8 +575,9 @@ class Diff:
         for ia in sorted(self.why):
             why = self.why[ia]
             kinds = []
-            if "width" in why and why["width"] in (None, "TEXT-WIDTH", "CONTENT"):
-                kinds.append({"TEXT-WIDTH": "text-width", "CONTENT": "content"}.get(why["width"], "size"))
+            if "width" in why and why["width"] in (None, "TEXT-WIDTH", "TEXT-WRAP", "CONTENT"):
+                kinds.append({"TEXT-WIDTH": "text-width", "TEXT-WRAP": "text-wrap",
+                              "CONTENT": "content"}.get(why["width"], "size"))
             if "height" in why and why["height"] in (None, "TEXT-WRAP", "TEXT-HEIGHT", "CONTENT"):
                 kinds.append({"TEXT-WRAP": "text-wrap", "TEXT-HEIGHT": "text-height",
                               "CONTENT": "content"}.get(why["height"], "size"))

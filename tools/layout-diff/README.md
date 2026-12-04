@@ -102,9 +102,9 @@ these kinds:
 | `size` | The box's width or height differs and nothing around it accounts for that. |
 | `position` | The box moved within its parent for no visible reason. |
 | `baseline` | An atomic inline (form control, image, inline-block) on a baseline moved within its line. Or: its line box changed height around it while the control's size and its offset from the line top did not, so the text's baseline moved against it. |
-| `text-wrap` | The same text needs a different number of lines at the same width: line breaking or glyph widths. |
+| `text-wrap` | The same text needs a different number of lines: line breaking or glyph widths. Either its height differs at the same width, or a content-sized box's width differs and its own text takes another number of lines (an inline box's rect is the union of its fragments, so it changes by far more than the glyph widths do). |
 | `text-height` | The same text is taller or shorter by less than a line: line-height `normal` or font metrics. |
-| `text-width` | A content-sized box with own text is wider or narrower around the same text: glyph advances. |
+| `text-width` | A content-sized box with own text is wider or narrower around the same text on the same number of lines: glyph advances. |
 | `content` | A box that would be one of the three text kinds, but whose text differs between the two snapshots: a rotated headline, a count, a date, a bot check page. The difference says nothing about layout. The item shows the first text that differs. |
 | `accumulated` | Siblings each differ by less than `--tol`, and their sum crosses it here. The item names the element where the small difference starts (`source`), with its font properties. |
 | `inline-box` | The rect of an inline box (or `<br>`) differs while its contents don't. This is a `getBoundingClientRect` or font content-area difference, usually invisible. |

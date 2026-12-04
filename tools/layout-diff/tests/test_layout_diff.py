@@ -157,6 +157,33 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(changed["a"]["words"], {"chrome": "Story", "snowlark": "Another story"})
         self.assertEqual(changed["p"]["kinds"], ["content"])
 
+    def test_another_number_of_lines_is_text_wrap_not_text_width(self):
+        # An inline box's rect is the union of its fragments: where its text breaks elsewhere, the width
+        # differs by far more than any glyph advance does.
+        def page(width, height, lines, title="Story"):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 100))
+            a = s.add(html, "a", (0, 0, width, height), text=title, display="inline")
+            s.nodes[a]["th"], s.nodes[a]["tn"] = height, lines
+            return s.snap()
+
+        def first(a, b):
+            return compare.Diff(a, b).roots()[0]
+
+        before = page(100, 20, 1)
+        self.assertEqual(first(before, page(130, 20, 1))["kinds"], ["text-width"])
+        # Another line: in a taller box, and in one whose height stayed within the tolerance.
+        self.assertEqual(first(before, page(400, 40, 2))["kinds"], ["text-wrap"])
+        self.assertEqual(first(before, page(400, 20.5, 2))["kinds"], ["text-wrap"])
+        # One line fewer in Snowlark is the same difference.
+        self.assertEqual(first(page(400, 40, 2), before)["kinds"], ["text-wrap"])
+        # Other text comes first: its line count says nothing about layout.
+        self.assertEqual(first(before, page(400, 40, 2, "Another story"))["kinds"], ["content"])
+        # A snapshot without line counts on one side stays text-width.
+        unknown = page(400, 20, 1)
+        del unknown["nodes"][1]["th"], unknown["nodes"][1]["tn"]
+        self.assertEqual(first(before, unknown)["kinds"], ["text-width"])
+
     def test_text_of_descendants_counts_for_the_box_around_it(self):
         # A shrink-to-fit box with text of its own around a child; the child's text differs, and so does
         # its own width by more than the child's.
