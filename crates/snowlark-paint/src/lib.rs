@@ -72,6 +72,8 @@ pub mod font_files;
 #[cfg(windows)]
 mod ink;
 pub mod input;
+#[cfg(windows)]
+mod legacy_kern;
 #[cfg_attr(not(windows), path = "linux/location.rs")]
 pub mod location;
 #[cfg_attr(not(windows), path = "linux/os_crypt.rs")]

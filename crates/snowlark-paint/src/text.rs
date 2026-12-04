@@ -24,6 +24,7 @@ use windows_core::{ComObject, OutRef, Ref, BOOL};
 pub use snowlark_graphics::text::*;
 
 use crate::display_list::{FontId, GlyphOffset};
+use crate::legacy_kern::LegacyKern;
 use crate::raster::FontResolver;
 use crate::raster_tables::{FontFile, FontSource};
 use crate::text_cache::{SharedTextCaches, WordCache};
@@ -43,6 +44,8 @@ struct Face {
     adjust: FaceMetricsOverride,
     /// Whether it is used as an `@font-face` face (a web font, or an installed face `local()` names).
     web: bool,
+    /// Its `kern` table pairs, read on first use (`None`: it has none).
+    kern: OnceLock<Option<LegacyKern>>,
 }
 
 /// One family of a resolved list.
@@ -1308,6 +1311,7 @@ impl TextEngine {
                 family,
                 adjust,
                 web,
+                kern: OnceLock::new(),
             });
             state.by_pointer.insert(pointer, id);
             state.by_identity.insert(identity, id);
@@ -1728,8 +1732,80 @@ impl TextEngine {
                     .cast::<DWRITE_GLYPH_OFFSET>(),
             )?;
         }
+        if !run.upright && !run.rtl && count > 1 && !kerning_off(run.features) {
+            self.apply_legacy_kern(
+                run,
+                &glyph_ids[..count as usize],
+                &glyph_props[..count as usize],
+                &mut out.advances[g0..],
+            );
+        }
         map.extend(cluster_map.iter().map(|&g| u32::from(g)));
         Ok(())
+    }
+
+    /// Adds the pairs of the run's font's `kern` table to the advances of a horizontal
+    /// left-to-right run, where shaping applies that table ([`LegacyKern`]): to the first glyph
+    /// of each pair, marks skipped.
+    fn apply_legacy_kern(
+        &self,
+        run: &RunShape,
+        glyphs: &[u16],
+        props: &[DWRITE_SHAPING_GLYPH_PROPERTIES],
+        advances: &mut [f32],
+    ) {
+        let state = self.state.read().unwrap();
+        let Some(face) = state.faces.get(run.font.0 as usize) else {
+            return;
+        };
+        let kern = face
+            .kern
+            .get_or_init(|| read_legacy_kern(&face.face, face.metrics.designUnitsPerEm));
+        let Some(kern) = kern else {
+            return;
+        };
+        if !kern.applies(&self.script_tags(run.script)) {
+            return;
+        }
+        let scale = run.size / f32::from(kern.units_per_em);
+        let mut previous: Option<usize> = None;
+        for (i, &glyph) in glyphs.iter().enumerate() {
+            // (isDiacritic)
+            if (props[i]._bitfield >> 5) & 1 != 0 {
+                continue;
+            }
+            if let Some(p) = previous {
+                let value = kern.pair(glyphs[p], glyph);
+                if value != 0 {
+                    advances[p] += value as f32 * scale;
+                }
+            }
+            previous = Some(i);
+        }
+    }
+
+    /// The OpenType script tag of a script DirectWrite's analysis found (none for the common and
+    /// inherited scripts, which a font's `DFLT` script stands for).
+    fn script_tags(&self, script: DWRITE_SCRIPT_ANALYSIS) -> smallvec::SmallVec<[[u8; 4]; 1]> {
+        let mut tags = smallvec::SmallVec::new();
+        let mut properties = DWRITE_SCRIPT_PROPERTIES::default();
+        // SAFETY: a plain query on the stateless analyzer, writing one struct it is given.
+        let found = self
+            .analyzer
+            .cast::<IDWriteTextAnalyzer1>()
+            .and_then(|a| unsafe { a.GetScriptProperties(script, &mut properties) });
+        if found.is_err() {
+            return tags;
+        }
+        let mut tag = properties.isoScriptCode.to_le_bytes();
+        tag.make_ascii_lowercase();
+        match &tag {
+            b"zyyy" | b"zinh" | b"zzzz" => {}
+            b"hira" => tags.push(*b"kana"),
+            b"hans" | b"hant" => tags.push(*b"hani"),
+            _ => tags.push(tag),
+        }
+        tags
     }
 
     /// Fills `font_of` (one entry per UTF-16 unit) with the font for each character.
@@ -1998,6 +2074,59 @@ fn alternate_family(name: &str) -> Option<&'static str> {
         "arial" => "Helvetica",
         _ => return None,
     })
+}
+
+/// Whether the features turn kerning off (`font-kerning: none`, or `"kern" 0`; the last setting
+/// of a tag wins).
+fn kerning_off(features: &[DWRITE_FONT_FEATURE]) -> bool {
+    let kern = DWRITE_FONT_FEATURE_TAG(u32::from_le_bytes(*b"kern"));
+    features
+        .iter()
+        .rev()
+        .find(|f| f.nameTag == kern)
+        .is_some_and(|f| f.parameter == 0)
+}
+
+/// A face's `kern` table, when it has one of horizontal pairs (its `GPOS` script list read only
+/// then, in place).
+fn read_legacy_kern(face: &IDWriteFontFace, units_per_em: u16) -> Option<LegacyKern> {
+    let kern = with_font_table(face, b"kern", <[u8]>::to_vec)?;
+    let gpos = || {
+        with_font_table(face, b"GPOS", |g| {
+            crate::legacy_kern::gpos_kern_scripts(g).unwrap_or_default()
+        })
+    };
+    LegacyKern::parse(kern, gpos, units_per_em)
+}
+
+/// What `read` makes of a face's OpenType table `tag`, if it has one.
+fn with_font_table<T>(
+    face: &IDWriteFontFace,
+    tag: &[u8; 4],
+    read: impl FnOnce(&[u8]) -> T,
+) -> Option<T> {
+    let mut data = std::ptr::null_mut();
+    let mut size = 0u32;
+    let mut context = std::ptr::null_mut();
+    let mut exists = BOOL(0);
+    // SAFETY: DirectWrite keeps the table's `size` bytes valid until the context is released,
+    // and `read` sees them only before that.
+    unsafe {
+        face.TryGetFontTable(
+            u32::from_le_bytes(*tag),
+            &mut data,
+            &mut size,
+            &mut context,
+            &mut exists,
+        )
+        .ok()?;
+        if !exists.as_bool() {
+            return None;
+        }
+        let out = read(std::slice::from_raw_parts(data as *const u8, size as usize));
+        face.ReleaseFontTable(context);
+        Some(out)
+    }
 }
 
 /// `name` without a trailing weight word, and the weight it names (DirectWrite's weight names,
@@ -2945,6 +3074,51 @@ mod tests {
         assert_eq!(with.clusters[0].text, (0, 3));
         // kerning pulls "AV" together
         assert!(with.width() < without.width());
+    }
+
+    /// Fonts that kern Latin through their `kern` table, their `GPOS` table having no `kern`
+    /// feature for it (Tahoma, Segoe UI Italic), or having no `GPOS` table (Bell MT), are kerned
+    /// as shaping applies that table; `font-kerning: none` turns it off.
+    #[test]
+    fn the_kern_table_kerns_where_gpos_has_no_kern_feature() {
+        let e = engine();
+        let kerned = |family: &str, style: FontStyle, features: &[FontFeature]| {
+            let l = e
+                .font_list(&FontQuery {
+                    families: &[family],
+                    weight: 400,
+                    style,
+                    stretch: FontStretch::NORMAL,
+                    variation: Default::default(),
+                })
+                .unwrap();
+            let mut out = ShapedText::default();
+            let options = ShapeOptions {
+                features,
+                size: 32.0,
+                ..Default::default()
+            };
+            e.shape("AVAWATo", l, &options, &mut out).unwrap();
+            let pairs = out.width();
+            e.shape("A V A W A T o", l, &options, &mut out).unwrap();
+            let space = e.measure(" ", l, 32.0).unwrap();
+            pairs - (out.width() - 6.0 * space)
+        };
+        let off = [FontFeature::new(b"kern", 0)];
+        // (Arial kerns through its GPOS table, as before.)
+        for (family, style, least) in [
+            ("Tahoma", FontStyle::Normal, 4.0),
+            ("Segoe UI", FontStyle::Italic, 4.0),
+            ("Arial", FontStyle::Normal, 2.0),
+        ] {
+            let on = kerned(family, style, &[]);
+            let none = kerned(family, style, &off);
+            assert!(on < -least, "{family}: {on}");
+            assert!(none.abs() < 0.01, "{family}: {none}");
+        }
+        if e.has_family("Bell MT") {
+            assert!(kerned("Bell MT", FontStyle::Normal, &[]) < -4.0);
+        }
     }
 
     #[test]
