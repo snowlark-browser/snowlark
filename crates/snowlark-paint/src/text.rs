@@ -53,6 +53,10 @@ struct Family {
     /// For a web font, its index in [`State::web`]: its faces are made as CSS resolves them for the
     /// list's request (axis values, synthesis), not as DirectWrite's matching made them.
     web: Option<usize>,
+    /// The weight and width the family is matched at instead of the list's, when its name only
+    /// matched with a weight or width suffix taken off ([ind_family](TextEngine::find_family)).
+    weight: Option<DWRITE_FONT_WEIGHT>,
+    stretch: Option<DWRITE_FONT_STRETCH>,
 }
 
 struct FontList {
@@ -483,9 +487,9 @@ impl TextEngine {
     /// (ASCII case-insensitively) as a web font of that one face, as an `@font-face` `src: local()`
     /// names it (CSS Fonts 4 §4.3.2: a single face, not a family), and returns the internal family
     /// name to use in [`FontQuery::families`]; `None` when no such face is installed.
-    /// A standard font family (`ui-serif`, `ui-monospace` and the like, CSS Fonts 4 §2.1.3) names
-    /// the whole family it maps to, its bold and italic faces too (as the system font families
-    /// do where they are installed), and is returned as it is.
+    /// A standard font family (`ui-monospace` and the like, CSS Fonts 4 §4.2) that Windows has a
+    /// font for names the whole family it maps to, its bold and italic faces too (as the system
+    /// font families do where they are installed), and is returned as it is.
     pub fn add_local_face(&self, name: &str) -> Option<String> {
         let key = name.trim().to_ascii_lowercase();
         if key.starts_with("ui-") && generic_family(&key).is_some() {
@@ -745,7 +749,11 @@ impl TextEngine {
             first
                 .collection
                 .GetFontFamily(index)?
-                .GetFirstMatchingFont(weight, stretch, style)?
+                .GetFirstMatchingFont(
+                    first.weight.unwrap_or(weight),
+                    first.stretch.unwrap_or(stretch),
+                    style,
+                )?
         };
         let base = self.intern(&font)?;
         let any_web = families.iter().any(|f| f.web.is_some());
@@ -772,7 +780,7 @@ impl TextEngine {
         };
         let used = |level: usize| UsedFace {
             web: families[level].web,
-            weight: weight.0 as f32,
+            weight: families[level].weight.unwrap_or(weight).0 as f32,
             request: &key_query.variation,
         };
         let primary = self.css_face(&font, &used(level))?.unwrap_or(base);
@@ -837,7 +845,11 @@ impl TextEngine {
             let l = &state.lists[list.0 as usize];
             (
                 l.families.get(level).and_then(|f| f.web),
-                l.weight.0,
+                l.families
+                    .get(level)
+                    .and_then(|f| f.weight)
+                    .unwrap_or(l.weight)
+                    .0,
                 l.variation.clone(),
             )
         };
@@ -1134,16 +1146,32 @@ impl TextEngine {
                     collection: w.collection.clone(),
                     name: w.family.clone(),
                     web: Some(n),
+                    weight: None,
+                    stretch: None,
                 }));
         }
         let name = generic_family(name).unwrap_or(name);
-        match self.find_installed(name)? {
-            Some(f) => Ok(Some(f)),
-            None => match alternate_family(name) {
-                Some(other) => self.find_installed(other),
-                None => Ok(None),
-            },
+        if let Some(f) = self.find_installed(name)? {
+            return Ok(Some(f));
         }
+        if let Some(other) = alternate_family(name) {
+            return self.find_installed(other);
+        }
+        // A name of one face of a family, as GDI listed them ("Segoe UI Semibold", "Arial
+        // Narrow"): the family without its weight or width word, at that weight or width.
+        if let Some((family, weight)) = weight_suffix(name) {
+            return Ok(self.find_installed(family)?.map(|f| Family {
+                weight: Some(DWRITE_FONT_WEIGHT(weight)),
+                ..f
+            }));
+        }
+        if let Some((family, stretch)) = stretch_suffix(name) {
+            return Ok(self.find_installed(family)?.map(|f| Family {
+                stretch: Some(DWRITE_FONT_STRETCH(stretch)),
+                ..f
+            }));
+        }
+        Ok(None)
     }
 
     /// The installed (or locally added) family `name`.
@@ -1164,6 +1192,8 @@ impl TextEngine {
                             collection: collection.clone(),
                             name: family_name_w(&collection.GetFontFamily(index)?)?,
                             web: None,
+                            weight: None,
+                            stretch: None,
                         }));
                     }
                 }
@@ -1174,6 +1204,8 @@ impl TextEngine {
                 collection: self.system.clone(),
                 name: canonical,
                 web: None,
+                weight: None,
+                stretch: None,
             }))
         }
     }
@@ -1718,6 +1750,8 @@ impl TextEngine {
                     collection: f.collection.clone(),
                     name: f.name.clone(),
                     web: f.web.is_some(),
+                    weight: f.weight,
+                    stretch: f.stretch,
                     range: f
                         .web
                         .map(|w| state.web[w].unicode_range.clone())
@@ -1767,9 +1801,9 @@ impl TextEngine {
                         Some(b) => PCWSTR(b.name.as_ptr()),
                         None => PCWSTR::null(),
                     },
-                    ctx.weight,
+                    base.and_then(|b| b.weight).unwrap_or(ctx.weight),
                     ctx.style,
-                    ctx.stretch,
+                    base.and_then(|b| b.stretch).unwrap_or(ctx.stretch),
                     &mut mapped_len,
                     &mut mapped,
                     &mut scale,
@@ -1944,6 +1978,9 @@ struct MapFamily {
     name: Vec<u16>,
     /// Whether it is a web font.
     web: bool,
+    /// As [Family::weight] and [Family::stretch].
+    weight: Option<DWRITE_FONT_WEIGHT>,
+    stretch: Option<DWRITE_FONT_STRETCH>,
     /// A web font's `unicode-range` (empty: every character).
     range: Box<[(u32, u32)]>,
 }
@@ -1963,16 +2000,66 @@ fn alternate_family(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The CSS generic families, as Windows browsers map them.
+/// `name` without a trailing weight word, and the weight it names (DirectWrite's weight names,
+/// as GDI named the faces of a family: "Segoe UI Light", "Arial Black"). "Bold" is not among
+/// them: GDI never listed a style-linked bold face apart.
+fn weight_suffix(name: &str) -> Option<(&str, i32)> {
+    const SUFFIXES: [(&str, i32); 12] = [
+        (" thin", 100),
+        (" extralight", 200),
+        (" ultralight", 200),
+        (" light", 300),
+        (" regular", 400),
+        (" medium", 500),
+        (" demibold", 600),
+        (" semibold", 600),
+        (" extrabold", 800),
+        (" ultrabold", 800),
+        (" black", 900),
+        (" heavy", 900),
+    ];
+    strip_suffix(name, &SUFFIXES)
+}
+
+/// `name` without a trailing width word, and the `DWRITE_FONT_STRETCH` it names ("Narrow" is
+/// condensed, as in Arial Narrow).
+fn stretch_suffix(name: &str) -> Option<(&str, i32)> {
+    const SUFFIXES: [(&str, i32); 9] = [
+        (" ultracondensed", 1),
+        (" extracondensed", 2),
+        (" condensed", 3),
+        (" narrow", 3),
+        (" semicondensed", 4),
+        (" semiexpanded", 6),
+        (" expanded", 7),
+        (" extraexpanded", 8),
+        (" ultraexpanded", 9),
+    ];
+    strip_suffix(name, &SUFFIXES)
+}
+
+fn strip_suffix<'a>(name: &'a str, suffixes: &[(&str, i32)]) -> Option<(&'a str, i32)> {
+    suffixes.iter().find_map(|&(suffix, value)| {
+        let cut = name.len().checked_sub(suffix.len())?;
+        let tail = name.get(cut..)?;
+        (cut > 0 && tail.eq_ignore_ascii_case(suffix)).then(|| (&name[..cut], value))
+    })
+}
+
+/// The CSS generic families, as Windows browsers map them, and the standard font families
+/// (CSS Fonts 4 §4.2) Windows has a system font for: its UI font for `ui-sans-serif` and
+/// `ui-rounded`, its console font for `ui-monospace`. `ui-serif` "is not expected to map to any
+/// font on platforms without an appropriate system font", and Windows has no serif UI font: like
+/// any family name that is not installed it is skipped, as are other systems' names for their
+/// UI font (`-apple-system`, `BlinkMacSystemFont`), which are no CSS keywords.
 fn generic_family(name: &str) -> Option<&'static str> {
     Some(match name.to_ascii_lowercase().as_str() {
-        "serif" | "ui-serif" => "Times New Roman",
+        "serif" => "Times New Roman",
         "sans-serif" => "Arial",
         "monospace" | "ui-monospace" => "Consolas",
         "cursive" => "Comic Sans MS",
         "fantasy" => "Impact",
-        "system-ui" | "ui-sans-serif" | "-apple-system" => "Segoe UI",
-        "ui-rounded" => "Segoe UI",
+        "system-ui" | "ui-sans-serif" | "ui-rounded" => "Segoe UI",
         "emoji" => "Segoe UI Emoji",
         "math" => "Cambria Math",
         "fangsong" => "FangSong",
@@ -2218,6 +2305,55 @@ mod tests {
         );
     }
 
+    /// A family name that names one face of a family by a weight or width word, as GDI listed
+    /// faces ("Segoe UI Semibold", "Arial Black", "Arial Narrow"), is that family at that weight
+    /// or width, whatever weight the list asks for.
+    #[test]
+    fn face_names_with_a_weight_or_width_word_match_their_family() {
+        let e = engine();
+        let width = |families: &[&str], weight: u16| {
+            e.measure("charge (s) Wiggly", list(&e, families, weight), 20.0)
+                .unwrap()
+        };
+        assert_eq!(
+            width(&["Segoe UI Semibold"], 400),
+            width(&["Segoe UI"], 600)
+        );
+        assert_eq!(
+            width(&["Segoe UI Light", "serif"], 700),
+            width(&["Segoe UI"], 300)
+        );
+        assert_eq!(width(&["arial black"], 400), width(&["Arial"], 900));
+        let narrow = width(&["Arial Narrow"], 400);
+        assert!(narrow < width(&["Arial"], 400) - 5.0, "{narrow}");
+        assert_ne!(narrow, width(&["serif"], 400));
+        // (a word alone is no family name)
+        assert_eq!(width(&[" Light", "serif"], 400), width(&["serif"], 400));
+        assert_eq!(
+            width(&["No Such Black", "serif"], 400),
+            width(&["serif"], 400)
+        );
+    }
+
+    /// Other systems' names for their UI fonts, and `ui-serif` (Windows has no serif UI font),
+    /// are family names that are not installed: the list goes on to the next family
+    /// (`-apple-system, Georgia` is Georgia, not Segoe UI).
+    #[test]
+    fn other_systems_ui_font_names_are_skipped() {
+        let e = engine();
+        let width = |families: &[&str]| {
+            e.measure("charge (s) Wiggly", list(&e, families, 400), 20.0)
+                .unwrap()
+        };
+        let georgia = width(&["Georgia"]);
+        assert_ne!(georgia, width(&["system-ui"]));
+        assert_ne!(georgia, width(&["serif"]));
+        for name in ["-apple-system", "BlinkMacSystemFont", "ui-serif"] {
+            assert_eq!(width(&[name, "Georgia"]), georgia, "{name}");
+        }
+        assert_eq!(width(&["ui-sans-serif", "Georgia"]), width(&["system-ui"]));
+    }
+
     /// Splitting the shaping of "AVA" after "A" keeps the "AV" kerning in the first part (narrower
     /// than "A" shaped alone), gives each part clusters, runs and glyphs of its own with text offsets
     /// from its start and a wrap opportunity at its end, and loses no advance; a cluster across a
@@ -2402,11 +2538,13 @@ mod tests {
             width(list(&e, &["Arial"], 400))
         );
         assert!(e.add_local_face("Arial No Such Face").is_none());
-        // A standard font family names the family it maps to; a generic family nothing.
+        // A standard font family names the family it maps to; one Windows has no font for, and
+        // a generic family, nothing.
         assert_eq!(
             width(list(&e, &[face("ui-monospace").as_str()], 400)),
             width(list(&e, &["Consolas"], 400))
         );
+        assert!(e.add_local_face("ui-serif").is_none());
         assert!(e.add_local_face("monospace").is_none());
     }
 
