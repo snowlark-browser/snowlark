@@ -2320,6 +2320,8 @@ fn layout_lines<S: Style>(
                        out: &mut InlineOutput<S>,
                        item: usize,
                        top: f32| {
+        // (a float after a line-clamp container's clamp point is suppressed)
+        let suppressed = cx.clamp.as_ref().is_some_and(|c| c.reached);
         let (p, frag, f_oof) = layout_float(
             cx,
             items[item].box_id,
@@ -2339,6 +2341,7 @@ fn layout_lines<S: Style>(
             offset: off,
             fragment: frag,
             stacking_owner: 0,
+            suppressed,
         });
     };
 
@@ -2365,19 +2368,11 @@ fn layout_lines<S: Style>(
 
     // An empty IFC with an outside marker still makes one line for the marker.
     let mut marker_pending = marker_result.is_some();
+    // A line-clamp container's clamp point in this content (it can be before all of it), from the
+    // content-box top: the lines after it are visually suppressed (CSS Overflow 4 §5.3.1), laid
+    // out but not counted in the height.
+    let mut clamp_y = cx.clamp.as_ref().filter(|c| c.reached).map(|_| 0.0f32);
     while pos.item < n || marker_pending {
-        // Past a line-clamp container's clamp point (it can be before all content), only
-        // out-of-flow boxes get their candidates.
-        if cx.clamp.as_ref().is_some_and(|c| c.reached) {
-            for it in &items[pos.item.min(n)..] {
-                if it.kind == ItemKind::OutOfFlow {
-                    let c = cx.oof_candidate(it.box_id, StaticPos::at(0.0), StaticPos::at(y));
-                    out.oof.push(c);
-                }
-            }
-            deferred_floats.clear();
-            break;
-        }
         // Floats deferred from the previous line go at this line's top.
         for f in std::mem::take(&mut deferred_floats) {
             place_float(cx, bfc, &mut out, f, y);
@@ -2600,39 +2595,32 @@ fn layout_lines<S: Style>(
         (fit_height, prev_fit, refits) = (0.0, None, 0);
         if real {
             let line_top = y;
-            if first_line {
-                out.start_trim = built.trimmed;
+            let suppressed = clamp_y.is_some();
+            if !suppressed {
+                if first_line {
+                    out.start_trim = built.trimmed;
+                }
+                if out.first_baseline.is_none() {
+                    out.first_baseline = Some(line_top + built.baseline);
+                }
+                out.last_baseline = Some(line_top + built.baseline);
+                out.has_content = true;
             }
-            if out.first_baseline.is_none() {
-                out.first_baseline = Some(line_top + built.baseline);
-            }
-            out.last_baseline = Some(line_top + built.baseline);
-            out.has_content = true;
             out.children.push(FragmentChild {
                 offset: Point::new(spec.left, line_top),
                 fragment: built.fragment,
                 stacking_owner: 0,
+                suppressed,
             });
             y += built.height;
             first_line = false;
             indented = (each_line && forced) != hanging;
             if let Some(c) = cx.clamp.as_mut() {
-                if c.point(true, origin.y + y) {
-                    // The clamp point: what follows is not laid out, but out-of-flow boxes still
-                    // get their candidates (their containing block may come before the clamp
-                    // point or contain it).
-                    for it in &items[end.item.min(n)..] {
-                        if it.kind == ItemKind::OutOfFlow {
-                            let c = cx.oof_candidate(
-                                it.box_id,
-                                StaticPos::at(spec.left),
-                                StaticPos::at(y),
-                            );
-                            out.oof.push(c);
-                        }
-                    }
-                    deferred_floats.clear();
-                    break;
+                if !suppressed && c.point(true, origin.y + y) {
+                    // The clamp point: what follows is suppressed, and floats placed from here
+                    // on are not counted in the container's height.
+                    clamp_y = Some(y);
+                    c.floats_at.get_or_insert(bfc.len());
                 }
             }
             // A <br> with `clear` (HTML's `clear` attribute maps to it, HTML §15.3.10): the next
@@ -2653,6 +2641,7 @@ fn layout_lines<S: Style>(
                 offset: Point::new(spec.left, y),
                 fragment: built.fragment,
                 stacking_owner: 0,
+                suppressed: clamp_y.is_some(),
             });
         }
         if end == pos && !real {
@@ -2673,7 +2662,7 @@ fn layout_lines<S: Style>(
     for f in deferred_floats {
         place_float(cx, bfc, &mut out, f, y);
     }
-    out.height = y;
+    out.height = clamp_y.unwrap_or(y);
     out
 }
 
@@ -2930,6 +2919,12 @@ fn break_line<'a, S: Style>(
             }
         }
     }
+    // An inline box that starts right before the collapsible spaces at a soft break starts on the
+    // next line (not one that also ends there: its end stays on this line, and so does its start).
+    let end = match end {
+        Some(e) if !forced && past_closes(m, e) == e => Some(before_open_edges(m, start, e)),
+        e => e,
+    };
     // Close tags right after the break stay on this line.
     let end = past_closes(m, end.unwrap_or(p));
     LineEnd {
@@ -3102,6 +3097,64 @@ fn balance_paragraph<'a, S: Style>(
 }
 
 /// `p`, or past the ends of inline boxes right after it: they stay on the line that ends at `p`.
+/// Where a line that ends at soft wrap opportunity `end` (and starts at `start`) really ends: before
+/// the start of an inline box whose only content on the line is collapsible spaces that the line's
+/// end removes (CSS Text 3 §4.1.2). Such a box would have an empty fragment there; it starts on
+/// the next line instead, where those spaces go away at the line start (§4.1.1). Only when the
+/// line keeps other content.
+fn before_open_edges<S: Style>(m: &Measure<'_, S>, start: Pos, end: Pos) -> Pos {
+    let mut p = end;
+    let mut found = None;
+    while p > start {
+        let prev = if p.cluster > 0 {
+            Pos {
+                item: p.item,
+                cluster: p.cluster - 1,
+            }
+        } else {
+            let item = p.item - 1;
+            Pos {
+                item,
+                cluster: m.units(item).saturating_sub(1),
+            }
+        };
+        if prev < start {
+            break;
+        }
+        let it = &m.items[prev.item];
+        match it.kind {
+            ItemKind::Text if m.units(prev.item) == 0 => {}
+            ItemKind::Text if it.collapsible && m.is_space(prev.item, prev.cluster) => {}
+            ItemKind::Open => found = Some(prev),
+            _ => break,
+        }
+        p = prev;
+    }
+    match found {
+        Some(f) if has_content_between(m, start, f) => f,
+        _ => end,
+    }
+}
+
+/// Whether the units from `from` to `to` hold content that keeps a line from being phantom (as
+/// [`content_after`] decides).
+fn has_content_between<S: Style>(m: &Measure<'_, S>, from: Pos, to: Pos) -> bool {
+    (from.item..to.item.saturating_add(1).min(m.items.len())).any(|i| {
+        let it = &m.items[i];
+        let first = if i == from.item { from.cluster } else { 0 };
+        let last = if i == to.item { to.cluster } else { m.units(i) };
+        match it.kind {
+            ItemKind::Text => {
+                (first..last.min(m.clusters(i))).any(|c| !(it.collapsible && m.is_space(i, c)))
+            }
+            _ if i == to.item => false,
+            ItemKind::Atomic | ItemKind::Tab | ItemKind::Break => true,
+            ItemKind::Open | ItemKind::Close => has_inline_edge(it, m.cb_width),
+            ItemKind::Float | ItemKind::OutOfFlow => false,
+        }
+    })
+}
+
 fn past_closes<S: Style>(m: &Measure<'_, S>, mut p: Pos) -> Pos {
     while p.item < m.items.len() && m.items[p.item].kind == ItemKind::Close && p.cluster == 0 {
         p.item += 1;
@@ -3895,6 +3948,7 @@ fn build_line<S: Style>(
             offset: Point::new(x, baseline - mb),
             fragment: f.clone(),
             stacking_owner: 0,
+            suppressed: false,
         });
     }
     // Out-of-flow static positions: inline-level ones at their place on the line, block-level ones at
@@ -4800,6 +4854,7 @@ fn place_nodes<S: Style>(
                     offset: Point::new(x0 - origin.x + rel.x, frag_top - origin.y + rel.y),
                     fragment: frag,
                     stacking_owner: 0,
+                    suppressed: false,
                 });
                 *cursor += width + extra;
             }
@@ -4863,6 +4918,7 @@ fn place_nodes<S: Style>(
                     offset: Point::new(*cursor - origin.x, bl - a - origin.y),
                     fragment: frag,
                     stacking_owner: 0,
+                    suppressed: false,
                 });
                 *cursor += w;
             }
@@ -4904,6 +4960,7 @@ fn place_nodes<S: Style>(
                     offset: Point::new(at.x - origin.x, at.y - origin.y),
                     fragment: f.clone(),
                     stacking_owner: 0,
+                    suppressed: false,
                 });
                 *cursor += width;
             }
@@ -4952,6 +5009,7 @@ fn place_nodes<S: Style>(
                             offset: Point::new(*cursor - origin.x, bl - a - origin.y),
                             fragment: frag,
                             stacking_owner: 0,
+                            suppressed: false,
                         });
                     }
                 }
@@ -5022,6 +5080,7 @@ fn place_nodes<S: Style>(
                             offset: Point::new(x - origin.x, bl - a - origin.y),
                             fragment: frag,
                             stacking_owner: 0,
+                            suppressed: false,
                         });
                         x += w;
                     }

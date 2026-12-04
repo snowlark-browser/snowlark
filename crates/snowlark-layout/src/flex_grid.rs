@@ -2429,6 +2429,7 @@ fn build_fragment<S: Style>(
                 offset,
                 fragment: frag,
                 stacking_owner: 0,
+                suppressed: false,
             },
         ));
     }

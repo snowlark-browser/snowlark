@@ -441,6 +441,7 @@ impl<S: Style> LayoutTree<S> {
             offset: Point::new(result.margin.left, result.margin.top),
             fragment: result.fragment.clone(),
             stacking_owner: 0,
+            suppressed: false,
         }];
         let icb = Rect::new(0.0, 0.0, icb_size.width, icb_size.height);
         let mut pending: Vec<_> = result

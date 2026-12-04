@@ -582,6 +582,7 @@ pub(crate) fn layout_block_container<S: Style>(
                 after: Some(after),
                 // (no point fits: nothing is shown)
                 reached: after == 0,
+                floats_at: (after == 0).then_some(0),
                 planned: counted.points,
                 ellipsis: clamp.ellipsis,
                 ..Clamp::default()
@@ -717,6 +718,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
                 ),
                 fragment: r.fragment,
                 stacking_owner: 0,
+                suppressed: false,
             });
         }
     }
@@ -770,7 +772,7 @@ pub(crate) fn layout_block_container_box<S: Style>(
         for mut c in out.children {
             c.offset.x += inset.x;
             c.offset.y += inset.y;
-            if let Some(r) = c.fragment.inflow {
+            if let Some(r) = c.fragment.inflow.filter(|_| !c.suppressed) {
                 let r = r.translate(c.offset.x, c.offset.y);
                 inflow = Some(inflow.map_or(r, |a| unite(a, r)));
             }
@@ -883,7 +885,12 @@ pub(crate) fn layout_block_container_box<S: Style>(
     // A BFC root's auto height includes its floats (CSS 2 §10.6.7).
     let mut auto_content = content_bottom;
     if independent {
-        if let Some(fb) = bfc.bottom() {
+        // (in a clamped line-clamp container, not the floats after its clamp point)
+        let fb = match cx.clamp.as_ref().and_then(|c| c.floats_at) {
+            Some(n) => bfc.bottom_of_first(n),
+            None => bfc.bottom(),
+        };
+        if let Some(fb) = fb {
             auto_content = auto_content.max(fb - content_origin.y);
         }
     }
@@ -1179,6 +1186,9 @@ pub(crate) fn layout_block_children<S: Style>(
     let mut last_baseline = None;
     let mut inflow_x: Option<(f32, f32)> = None;
     let mut spanner = false;
+    // Once past a line-clamp container's clamp point: where the suppressed children start in
+    // `out`, the clamp taken away meanwhile, and the state the clamp point left.
+    let mut suppressed_from = None;
     let place_float = |cx: &mut Cx<'_, S>,
                        bfc: &mut Exclusions,
                        f: BoxId,
@@ -1204,6 +1214,7 @@ pub(crate) fn layout_block_children<S: Style>(
             offset: off,
             fragment: frag,
             stacking_owner: 0,
+            suppressed: false,
         });
     };
 
@@ -1213,10 +1224,21 @@ pub(crate) fn layout_block_children<S: Style>(
             // Laid out by the fieldset in its border.
             continue;
         }
-        // CSS Overflow 4 §4: past a line-clamp container's clamp point, in-flow content and
-        // floats are not laid out.
-        if cx.clamp.as_ref().is_some_and(|c| c.reached) && !cb.is_out_of_flow() {
-            continue;
+        // CSS Overflow 4 §5.3.1: past a line-clamp container's clamp point, in-flow content and
+        // floats are visually suppressed. They are laid out as without the clamp (they no longer
+        // take part in it), and the content height, margins and baselines stay as the clamp point
+        // left them.
+        if suppressed_from.is_none() && cx.clamp.as_ref().is_some_and(|c| c.reached) {
+            let mut clamp = cx.clamp.take();
+            if let Some(c) = clamp.as_mut() {
+                c.floats_at.get_or_insert(bfc.len());
+            }
+            suppressed_from = Some((
+                out.len(),
+                clamp,
+                (at_top, top_strut, pending, pending_sealed, y),
+                (first_baseline, last_baseline, inflow_x, spanner),
+            ));
         }
         if cb.is_out_of_flow() {
             let sy = if at_top { 0.0 } else { y + pending.resolve() };
@@ -1277,6 +1299,7 @@ pub(crate) fn layout_block_children<S: Style>(
                 offset: Point::new(0.0, y),
                 fragment: mark,
                 stacking_owner: 0,
+                suppressed: false,
             });
             continue;
         }
@@ -1567,7 +1590,16 @@ pub(crate) fn layout_block_children<S: Style>(
             offset,
             fragment: result.fragment,
             stacking_owner: 0,
+            suppressed: false,
         });
+    }
+    if let Some((from, clamp, state, more)) = suppressed_from {
+        for c in &mut out[from..] {
+            c.suppressed = true;
+        }
+        cx.clamp = clamp;
+        (at_top, top_strut, pending, pending_sealed, y) = state;
+        (first_baseline, last_baseline, inflow_x, spanner) = more;
     }
     let empty = at_top;
     let (height, bottom_strut) = if empty {
@@ -1692,5 +1724,6 @@ pub(crate) fn layout_outside_marker<S: Style>(
         offset: Point::new(x, y),
         fragment: f,
         stacking_owner: 0,
+        suppressed: false,
     }
 }

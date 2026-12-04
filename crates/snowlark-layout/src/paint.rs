@@ -1358,7 +1358,7 @@ impl<K> Painter<'_, K> {
             .and_then(|b| b.node)
             .and_then(|n| self.scroll.and_then(|m| m.get(&n).copied()));
         self.sticky_cb.set(sticky_cb(f, at, outer_cb, scrolled));
-        let owned = f.visible_children().iter().any(|c| c.stacking_owner != 0);
+        let owned = f.visible_children().any(|c| c.stacking_owner != 0);
         let passes = if owned { 2 } else { 1 };
         for pass in 0..passes {
             for child in f.visible_children() {
@@ -1512,7 +1512,7 @@ impl<K> Painter<'_, K> {
                     path.push(cb.hit_node());
                     self.collect(cf, cat, clips, lists, path, anchor, port, adopted, owner);
                     path.pop();
-                } else if !cf.visible_children().is_empty() {
+                } else if cf.visible_children().next().is_some() {
                     path.push(None);
                     self.collect(cf, cat, clips, lists, path, anchor, port, adopted, owner);
                     path.pop();
@@ -1659,7 +1659,7 @@ impl<K> Painter<'_, K> {
                         p.sink.leave();
                     }
                     None => {
-                        if !cf.visible_children().is_empty() {
+                        if cf.visible_children().next().is_some() {
                             p.floats(cf, cat, false);
                         }
                     }

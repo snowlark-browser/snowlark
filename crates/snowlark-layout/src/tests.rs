@@ -85,7 +85,8 @@ pub(crate) fn rect(f: &F, node: NodeId) -> Rect {
 pub(crate) fn lines(f: &F, node: NodeId) -> Vec<Rect> {
     let (at, fr) = f.find(node).expect("fragment");
     let mut out = Vec::new();
-    for c in &fr.children {
+    // (the lines shown: not those a line clamp suppresses)
+    for c in fr.children.iter().filter(|c| !c.suppressed) {
         if let FragmentKind::Line { .. } = c.fragment.kind {
             if c.fragment.size.height > 0.0 {
                 out.push(Rect::new(
@@ -1236,7 +1237,7 @@ fn text_overflow_ellipsis() {
 }
 
 /// CSS Overflow 4 §5.2 legacy line clamping: the first N lines are kept, the last of them ends
-/// with the block ellipsis, and nothing after the clamp point is laid out (the box is as tall as
+/// with the block ellipsis, and what follows the clamp point is suppressed (the box is as tall as
 /// the kept lines).
 #[test]
 fn line_clamp_keeps_n_lines_and_ends_with_an_ellipsis() {
@@ -1255,10 +1256,13 @@ fn line_clamp_keeps_n_lines_and_ends_with_an_ellipsis() {
     let f = t.run(200.0, 200.0);
     assert_eq!(lines(&f, p).len(), 2);
     assert_eq!(rect(&f, p).height, 20.0);
-    // Lines "aaa bbb" and "ccc" + "…" (the rest is not rendered).
+    // Lines "aaa bbb" and "ccc" + "…"; the rest, "ddd eee" and "fff", is laid out below them but
+    // not rendered.
     let tx = texts(&f, a);
-    assert_eq!(tx.len(), 2, "{tx:?}");
+    assert_eq!(tx.iter().filter(|r| r.y < 20.0).count(), 2, "{tx:?}");
+    assert_eq!(tx.len(), 4, "{tx:?}");
     let (_, pf) = f.find(p).unwrap();
+    assert!(pf.children[2..].iter().all(|c| c.suppressed));
     let last = &pf.children[1].fragment;
     assert!(
         last.children.len() >= 2,

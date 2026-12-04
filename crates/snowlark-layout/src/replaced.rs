@@ -511,6 +511,7 @@ pub(crate) fn layout_replaced<S: Style>(
             offset: Point::new(content_box.x, content_box.y),
             fragment: r.fragment,
             stacking_owner: 0,
+            suppressed: false,
         });
     }
     let fragment = box_fragment(

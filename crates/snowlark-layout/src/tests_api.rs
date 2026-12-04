@@ -106,6 +106,54 @@ fn geometry_and_client_rects() {
 }
 
 #[test]
+fn an_inline_box_that_starts_with_the_space_a_line_breaks_at_starts_on_the_next_line() {
+    // CSS Text 3 §4.1.2: the space at the end of the first line is removed, so the span has
+    // nothing there and no fragment: its client rects are on the second line only.
+    let mut t = T::new();
+    let r0 = t.root();
+    let d = t.doc.block(r0, |s| s.width = SizeValue::px(120.0));
+    let a = t.doc.span(d, |_| {});
+    t.doc.text(a, "aaaaaaaaaaa");
+    let span = t.doc.span(d, |_| {});
+    t.doc.text(span, " (");
+    let b = t.doc.span(span, |_| {});
+    t.doc.text(b, "bbbbbbbb");
+    t.doc.text(span, ")");
+    t.run(800.0, 600.0);
+    assert_eq!(t.layout.client_rects(span), vec![r(0.0, 10.0, 100.0, 10.0)]);
+    assert_eq!(t.layout.client_rects(a), vec![r(0.0, 0.0, 110.0, 10.0)]);
+}
+
+#[test]
+fn an_empty_inline_box_mid_line_keeps_its_rect() {
+    // CSSOM View getClientRects(): an empty inline box has a (zero-width) fragment where it is.
+    let mut t = T::new();
+    let r0 = t.root();
+    let d = t.doc.block(r0, |s| s.width = SizeValue::px(120.0));
+    t.doc.text(d, "aa");
+    let span = t.doc.span(d, |_| {});
+    t.doc.text(d, "bb");
+    t.run(800.0, 600.0);
+    assert_eq!(t.layout.client_rects(span), vec![r(20.0, 0.0, 0.0, 10.0)]);
+}
+
+#[test]
+fn an_inline_box_that_ends_at_the_break_stays_on_its_line() {
+    // `<span> </span>` at a line end: its end is on the line too, so the box stays there.
+    let mut t = T::new();
+    let r0 = t.root();
+    let d = t.doc.block(r0, |s| s.width = SizeValue::px(120.0));
+    t.doc.text(d, "aaaaaaaaaaa");
+    let span = t.doc.span(d, |_| {});
+    t.doc.text(span, " ");
+    t.doc.text(d, "bbbb");
+    t.run(800.0, 600.0);
+    let rects = t.layout.client_rects(span);
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].y, 0.0);
+}
+
+#[test]
 fn flex_items_with_z_index_stack_without_positioning() {
     let mut t = T::new();
     let r0 = t.root();

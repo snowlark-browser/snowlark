@@ -323,7 +323,8 @@ pub struct LayoutStats {
 /// independent formatting contexts, which take this away while they are laid out). A first pass
 /// records them; when the container has more lines than `max-lines` (or content past its block
 /// size, for `auto`), a second pass puts the clamp point after the chosen one: a line there gets
-/// the block overflow ellipsis, and what follows is not laid out (out-of-flow boxes aside).
+/// the block overflow ellipsis, and what follows is visually suppressed (§5.3.1): laid out, but
+/// neither painted nor counted in the container's automatic height or scrollable overflow.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Clamp {
     /// The possible clamp points seen so far: whether each follows a line box (else a block-level
@@ -342,6 +343,10 @@ pub(crate) struct Clamp {
     pub ellipsis: Option<String>,
     /// The clamp point has been passed.
     pub reached: bool,
+    /// How many floats the block formatting context had when the clamp point was passed: those
+    /// placed after it are suppressed, and the container's automatic height leaves them out
+    /// (CSS Overflow 4 §5.3.1).
+    pub floats_at: Option<usize>,
 }
 
 impl Clamp {

@@ -1265,6 +1265,7 @@ pub(crate) fn layout_multicol<S: Style>(
             offset,
             fragment: sr.fragment,
             stacking_owner: 0,
+            suppressed: false,
         });
     }
     y += strut.resolve();
@@ -1311,6 +1312,7 @@ pub(crate) fn layout_multicol<S: Style>(
                 ),
                 fragment: piece,
                 stacking_owner: child.stacking_owner,
+                suppressed: child.suppressed,
             });
         }
     }
@@ -2110,6 +2112,7 @@ fn split_box<S: Style>(
                 offset: Point::new(child.offset.x, t - piece_top),
                 fragment: piece,
                 stacking_owner: child.stacking_owner,
+                suppressed: child.suppressed,
             });
         }
     }
@@ -2191,6 +2194,7 @@ fn split_nested<S: Style>(
             offset: Point::new(c.offset.x, c.offset.y - origin(j)),
             fragment: c.fragment.clone(),
             stacking_owner: c.stacking_owner,
+            suppressed: c.suppressed,
         });
     }
     let mut gaps: Vec<Vec<ColumnGap>> = rows.iter().map(|_| Vec::new()).collect();

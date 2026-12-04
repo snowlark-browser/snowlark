@@ -223,6 +223,14 @@ impl Exclusions {
         self.clearance_y(ClearSide::Both)
     }
 
+    /// [`Self::bottom`] of the first `n` floats placed.
+    pub fn bottom_of_first(&self, n: usize) -> Option<f32> {
+        self.floats[..n.min(self.floats.len())]
+            .iter()
+            .map(|f| f.rect.bottom())
+            .reduce(f32::max)
+    }
+
     /// Places a float whose margin box is `width` × `height` (CSS 2 §9.5.1): as high as possible but
     /// not above `min_top` (the current line or block position) nor above earlier floats, then as far
     /// to its side as possible, within `left..right` (its containing block's content edges). Returns

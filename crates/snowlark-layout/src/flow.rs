@@ -59,6 +59,7 @@ fn map_child<S: Style>(
             Arc::new(map_fragment_inner(&c.fragment, m, view, line))
         },
         stacking_owner: c.stacking_owner,
+        suppressed: c.suppressed,
     }
 }
 

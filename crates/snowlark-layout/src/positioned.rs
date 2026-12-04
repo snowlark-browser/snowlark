@@ -844,6 +844,7 @@ fn place_absolute<S: Style>(
                 offset,
                 fragment: result.fragment,
                 stacking_owner: stacking_owner(cx.tree, id, oof.cb),
+                suppressed: false,
             },
             rest,
         ),

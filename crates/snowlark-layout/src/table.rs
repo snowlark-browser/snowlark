@@ -1138,6 +1138,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
             offset: offset_in_row,
             fragment: frag,
             stacking_owner: 0,
+            suppressed: false,
         });
     }
 
@@ -1172,6 +1173,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
             offset: Point::new(left, rows_top),
             fragment: f,
             stacking_owner: 0,
+            suppressed: false,
         });
     }
     // A row's baseline is that of its baseline-aligned cells; a row with cells but none of them
@@ -1259,6 +1261,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
                         offset: Point::new(off.x - row_left, off.y - gy),
                         fragment: f,
                         stacking_owner: 0,
+                        suppressed: false,
                     });
                 }
                 let gsize = Size::new(row_width, gh.max(0.0));
@@ -1282,6 +1285,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
                     offset: goff,
                     fragment: f,
                     stacking_owner: 0,
+                    suppressed: false,
                 });
                 ri = last.max(ri + 1);
             }
@@ -1294,6 +1298,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
                     offset: off,
                     fragment: f,
                     stacking_owner: 0,
+                    suppressed: false,
                 });
                 ri += 1;
             }
@@ -1356,6 +1361,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
             offset: at,
             fragment: r.fragment.clone(),
             stacking_owner: 0,
+            suppressed: false,
         });
         y += r.fragment.size.height + r.margin.bottom;
     }
@@ -1365,6 +1371,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
         offset: Point::new(0.0, table_y),
         fragment: table_frag,
         stacking_owner: 0,
+        suppressed: false,
     });
     for o in &mut oof {
         *o = o.shifted(0.0, table_y);
@@ -1380,6 +1387,7 @@ pub(crate) fn layout_table_wrapper<S: Style>(
             offset: at,
             fragment: r.fragment.clone(),
             stacking_owner: 0,
+            suppressed: false,
         });
         y += r.fragment.size.height + r.margin.bottom;
     }
@@ -1477,6 +1485,7 @@ fn adjust_cell<S: Style>(
                 offset: Point::new(c.offset.x, c.offset.y + dy),
                 fragment: c.fragment.clone(),
                 stacking_owner: c.stacking_owner,
+                suppressed: c.suppressed,
             }
         })
         .collect();

@@ -328,9 +328,14 @@ fn line_clamp_shows_max_lines_with_an_ellipsis() {
     let f = t.run(800.0, 600.0);
     assert_eq!(rect(&f, c).height, 40.0);
     assert_eq!(lines(&f, c).len(), 4);
-    // The last line holds "L4" and the ellipsis: three Ahem glyphs.
+    // The last line shown holds "L4" and the ellipsis: three Ahem glyphs.
     let (_, cf) = f.find(c).unwrap();
-    let last = &cf.children.last().unwrap().fragment;
+    let last = &cf
+        .children
+        .iter()
+        .rfind(|c| !c.suppressed)
+        .unwrap()
+        .fragment;
     assert_eq!(last.inflow.unwrap().width, 30.0);
 }
 
@@ -349,7 +354,7 @@ fn line_clamp_does_nothing_when_the_lines_fit() {
 #[test]
 fn line_clamp_counts_lines_through_nested_blocks() {
     // The clamp point is after the container's third line, in its second child; the third child
-    // is not laid out.
+    // is suppressed.
     let mut t = T::new();
     let r0 = t.root();
     let c = t.doc.block(r0, |s| s.line_clamp = clamp(Some(3), false));
@@ -361,7 +366,86 @@ fn line_clamp_counts_lines_through_nested_blocks() {
     let f = t.run(800.0, 600.0);
     assert_eq!(rect(&f, c).height, 30.0);
     assert_eq!(lines(&f, b).len(), 2);
-    assert!(f.find(after).is_none());
+    assert_eq!(rect(&f, b).height, 20.0);
+    let (_, cf) = f.find(c).unwrap();
+    assert!(cf.children.last().unwrap().suppressed);
+}
+
+#[test]
+fn content_after_the_clamp_point_is_laid_out_but_suppressed() {
+    // CSS Overflow 4 §5.3.1: the lines after the clamp point and the boxes after it keep their
+    // geometry (client rects), but are neither painted nor counted in the container's height or
+    // scrollable overflow.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t.doc.block(r0, |s| {
+        s.line_clamp = clamp(Some(2), false);
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+    });
+    t.doc.text(
+        c, "L1
+L2
+",
+    );
+    let span = t.doc.span(c, |_| {});
+    let hidden = t.doc.text(
+        span, "L3
+L4",
+    );
+    let after = t.doc.block(c, |_| {});
+    t.doc.text(after, "Z");
+    let f = t.run(800.0, 600.0);
+    assert_eq!(rect(&f, c).height, 20.0);
+    // (the span's two lines, below the clamp point)
+    let rects = t.layout.client_rects(span);
+    assert_eq!(rects.len(), 2);
+    assert_eq!((rects[0].y, rects[1].y), (20.0, 30.0));
+    // (the anonymous block holding the lines ends at the clamp point, as if nothing followed it;
+    // the block after it starts there)
+    assert_eq!(rect(&f, after).y, 20.0);
+    assert_eq!(scroll_size(&t, c).1, 20.0);
+    // Nothing past the clamp point is painted, though the container does not clip: only the
+    // first two lines' text (baselines above 20).
+    let mut b = DisplayListBuilder::new();
+    paint(&f, &t.text, t.viewport, &mut b);
+    let list = b.build();
+    let baselines: Vec<f32> = list
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text(run) => Some(run.origin.y),
+            _ => None,
+        })
+        .collect();
+    assert!(!baselines.is_empty());
+    assert!(baselines.iter().all(|&y| y < 20.0), "{baselines:?}");
+    // Nor hit tested.
+    let hit = hit_test(&f, Point::new(5.0, 25.0), t.viewport).map(|h| h.node);
+    assert!(hit != Some(hidden) && hit != Some(span), "{hit:?}");
+}
+
+#[test]
+fn floats_after_the_clamp_point_do_not_grow_the_container() {
+    // CSS Overflow 4 §5.3.1: a float after the clamp point is suppressed; the container's
+    // automatic height (a block formatting context root's, which includes floats) leaves it out.
+    let mut t = T::new();
+    let r0 = t.root();
+    let c = t.doc.block(r0, |s| {
+        s.line_clamp = clamp(Some(1), false);
+        s.white_space_collapse = WhiteSpaceCollapse::Preserve;
+    });
+    t.doc.text(
+        c, "L1
+L2",
+    );
+    let fl = t.doc.block(c, |s| {
+        s.float = Float::Left;
+        s.width = SizeValue::px(10.0);
+        s.height = SizeValue::px(100.0);
+    });
+    let f = t.run(800.0, 600.0);
+    assert_eq!(rect(&f, c).height, 10.0);
+    assert!(f.find(fl).is_some());
 }
 
 #[test]
@@ -414,7 +498,9 @@ fn line_clamp_auto_can_clamp_between_blocks() {
     t.doc.text(z, "Z1");
     let f = t.run(800.0, 600.0);
     assert_eq!(rect(&f, c).height, 20.0);
-    assert!(f.find(z).is_none());
+    let (_, cf) = f.find(c).unwrap();
+    assert!(cf.children.last().unwrap().suppressed);
+    assert!(f.find(z).is_some());
     // (no ellipsis: "A1" is two glyphs wide)
     let (_, af) = f.find(a).unwrap();
     assert_eq!(af.children[0].fragment.inflow.unwrap().width, 20.0);

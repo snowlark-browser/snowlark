@@ -34,6 +34,11 @@ pub struct FragmentChild<S: Style> {
     /// by their nearest ancestor stacking context, which need not contain their containing
     /// block); 0 for the stacking context the containing block is in.
     pub stacking_owner: u32,
+    /// Visually suppressed (CSS Overflow 4 §5.3.1): a line box, in-flow block-level box or float
+    /// after a line-clamp container's clamp point. It is laid out, so geometry queries see it, but
+    /// it is not painted, hit tested, selected or found, and it adds nothing to its parent's
+    /// scrollable overflow.
+    pub suppressed: bool,
 }
 
 impl<S: Style> Clone for FragmentChild<S> {
@@ -42,6 +47,7 @@ impl<S: Style> Clone for FragmentChild<S> {
             offset: self.offset,
             fragment: self.fragment.clone(),
             stacking_owner: self.stacking_owner,
+            suppressed: self.suppressed,
         }
     }
 }
@@ -481,13 +487,15 @@ impl<S: Style> TextFragment<S> {
 
 impl<S: Style> Fragment<S> {
     /// The children that painting, hit testing, selection and finding visit: none for the box of an
-    /// element whose contents are skipped (CSS Contain 2 `content-visibility: hidden`). Their
-    /// fragments stay in `children`, laid out, so that geometry queries give real sizes.
-    pub fn visible_children(&self) -> &[FragmentChild<S>] {
-        match self.as_box() {
+    /// element whose contents are skipped (CSS Contain 2 `content-visibility: hidden`), and not
+    /// the ones a line clamp suppresses ([`FragmentChild::suppressed`]). Their fragments stay in
+    /// `children`, laid out, so that geometry queries give real sizes.
+    pub fn visible_children(&self) -> impl Iterator<Item = &FragmentChild<S>> + Clone {
+        let all: &[FragmentChild<S>] = match self.as_box() {
             Some(b) if b.style.contents_skipped() => &[],
             _ => &self.children,
-        }
+        };
+        all.iter().filter(|c| !c.suppressed)
     }
 
     /// The box fragment data, for box fragments.
@@ -959,6 +967,11 @@ pub(crate) fn add_overflow<S: Style>(
     bounds: &mut Rect,
     child: &FragmentChild<S>,
 ) {
+    // (suppressed content is not painted, and its overflow is not scrollable: CSS Overflow 4
+    // §5.3.1)
+    if child.suppressed {
+        return;
+    }
     let f = &child.fragment;
     let transform = f.as_box().and_then(|b| b.used_transform(f.size));
     let mut pb = f.paint_bounds;
