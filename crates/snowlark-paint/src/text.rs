@@ -1529,11 +1529,25 @@ impl TextEngine {
                     0
                 };
                 let first = breaks[unit_a]._bitfield;
+                // (between printable ASCII characters the tailored rules decide, not UAX #14)
+                let ascii = if unit_b < n {
+                    ascii_soft_wrap(
+                        unit_b.checked_sub(2).map_or(0, |k| wide[k] as u32),
+                        wide[unit_b - 1] as u32,
+                        wide[unit_b] as u32,
+                    )
+                } else {
+                    None
+                };
                 out.clusters.push(Cluster {
                     text: (byte_of[unit_a], byte_of[unit_b]),
                     glyphs: ((g0 + first_glyph) as u32, (g0 + last_glyph) as u32),
                     advance,
-                    break_after: combine_breaks(after, before_next, unit_b == n),
+                    break_after: match ascii {
+                        Some(true) => BreakAfter::Allowed,
+                        Some(false) => BreakAfter::Never,
+                        None => combine_breaks(after, before_next, unit_b == n),
+                    },
                     whitespace: first & 0x10 != 0,
                     soft_hyphen: first & 0x20 != 0,
                 });

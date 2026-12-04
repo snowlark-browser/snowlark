@@ -478,6 +478,58 @@ pub enum BreakAfter {
     Mandatory,
 }
 
+/// Whether a soft wrap opportunity lies between `last` and `next` when both are printable ASCII
+/// characters (U+0021 to U+007F; `before` is the character before `last`, 0 for none), `None`
+/// otherwise, where UAX #14 decides.
+///
+/// CSS Text 3 §5.1 leaves the rules to the UA, which tailors UAX #14. Between printable ASCII
+/// characters this tailoring replaces it, as web engines have done for compatibility, so text such
+/// as URLs and paths wraps where pages expect:
+///
+/// - none between letters, digits and punctuation in general: `bsky.app/name`, `and/or` and
+///   `wow!yes` stay whole (UAX #14 breaks after `/` (SY) and `!` (EX) before letters);
+/// - after `|` (BA) UAX #14 still decides: a break after it, as CSS Text's tests expect;
+/// - one before `(`, `<`, `[` and `{`, unless a letter, a digit or one of `$ ' ( / < @ [ ^ _ \` {`
+///   and U+007F comes before it;
+/// - one after `-` and `?`, but never before `! ) , . / : ; ? ] }`, nor between `-` and `$`, nor
+///   between `?` and a quotation mark;
+/// - between `-` and a digit only when a letter or digit comes before the `-`, so a minus sign
+///   stays with its number while `ABCD-1234` and `1234-5678` may break.
+pub fn ascii_soft_wrap(before: u32, last: u32, next: u32) -> Option<bool> {
+    const PRINTABLE: std::ops::RangeInclusive<u32> = 0x21..=0x7F;
+    if !PRINTABLE.contains(&last) || !PRINTABLE.contains(&next) || last == u32::from(b'|') {
+        return None;
+    }
+    let (a, b) = (last as u8, next as u8);
+    let closing = matches!(
+        b,
+        b'!' | b')' | b',' | b'.' | b'/' | b':' | b';' | b'?' | b']' | b'}'
+    );
+    Some(match a {
+        b'-' if b.is_ascii_digit() => before < 0x80 && (before as u8).is_ascii_alphanumeric(),
+        b'-' => !closing && b != b'$',
+        b'?' => !closing && !matches!(b, b'"' | b'\''),
+        _ => {
+            matches!(b, b'(' | b'<' | b'[' | b'{')
+                && !matches!(
+                    a,
+                    b'$' | b'\''
+                        | b'('
+                        | b'/'
+                        | b'0'..=b'9'
+                        | b'<'
+                        | b'@'
+                        | b'A'..=b'Z'
+                        | b'['
+                        | b'^'..=b'`'
+                        | b'a'..=b'z'
+                        | b'{'
+                        | 0x7F
+                )
+        }
+    })
+}
+
 /// The smallest unit that can't be split: one or more characters drawn by one or more glyphs
 /// (a ligature, a base with combining marks, an emoji ZWJ sequence).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -684,6 +736,47 @@ pub fn visual_order(levels: &[u8]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`ascii_soft_wrap`] between the last two characters of `s` (with the one before them).
+    fn wraps(s: &str) -> Option<bool> {
+        let c: Vec<u32> = s.chars().map(|c| c as u32).collect();
+        let n = c.len();
+        let before = if n >= 3 { c[n - 3] } else { 0 };
+        ascii_soft_wrap(before, c[n - 2], c[n - 1])
+    }
+
+    #[test]
+    fn ascii_soft_wraps() {
+        // No break after a slash, a vertical line or an exclamation mark before letters or digits.
+        for s in ["p/s", "p/1", "a!b", "a}b", "a,+", "a+b", "b(|"] {
+            assert_eq!(wraps(s), Some(false), "{s}");
+        }
+        // Before an opening bracket after punctuation, not after a letter, digit or slash.
+        for s in ["a.(", "a=[", "a>{", "a*<", "a?(", "a-(", "a\"("] {
+            assert_eq!(wraps(s), Some(true), "{s}");
+        }
+        for s in ["ab(", "a1[", "a/(", "a$(", "a_(", "a@<"] {
+            assert_eq!(wraps(s), Some(false), "{s}");
+        }
+        // After a hyphen or question mark, but not before closing punctuation or (`?`) quotes.
+        for s in ["a-b", "a?b", "a-#", "a?-"] {
+            assert_eq!(wraps(s), Some(true), "{s}");
+        }
+        for s in ["a-)", "a-.", "a-/", "a-$", "a?!", "a?\"", "a?'", "a?]"] {
+            assert_eq!(wraps(s), Some(false), "{s}");
+        }
+        // Between `-` and a digit only after a letter or digit.
+        assert_eq!(wraps("a-1"), Some(true));
+        assert_eq!(wraps("9-1"), Some(true));
+        assert_eq!(wraps(" -1"), Some(false));
+        assert_eq!(wraps("--1"), Some(false));
+        assert_eq!(wraps("-1"), Some(false));
+        // Outside printable ASCII the Unicode rules decide.
+        // After `|` too (UAX #14 class BA).
+        for s in ["a b", "a/é", "a/中", "a\u{AD}b", "a\nb", "a|b", "a|("] {
+            assert_eq!(wraps(s), None, "{s}");
+        }
+    }
 
     fn value(out: &[FontVariation], tag: &[u8; 4]) -> Option<f32> {
         out.iter().find(|v| &v.tag == tag).map(|v| v.value)

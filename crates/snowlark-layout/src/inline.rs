@@ -37,9 +37,9 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 use snowlark_paint::{
-    visual_order, BreakAfter, FontFeature, FontId, FontListId, FontMetrics, FontQuery, Point, Rect,
-    ShapeKey, ShapeOptions, ShapedText, Sides, Size, TextCache, TextEngine, VerticalText,
-    WordCache,
+    ascii_soft_wrap, visual_order, BreakAfter, FontFeature, FontId, FontListId, FontMetrics,
+    FontQuery, Point, Rect, ShapeKey, ShapeOptions, ShapedText, Sides, Size, TextCache, TextEngine,
+    VerticalText, WordCache,
 };
 
 use crate::block::layout_float;
@@ -1567,7 +1567,18 @@ impl<S: Style> Measure<'_, S> {
             return matches!(next.kind, ItemKind::Text | ItemKind::Atomic | ItemKind::Tab);
         }
         match next.kind {
-            ItemKind::Text => junction_break(last, self.first_char(j)),
+            ItemKind::Text => {
+                let first = self.first_char(j);
+                // Between printable ASCII characters the tailored rules decide, as inside a text.
+                if let (Some(a), Some(b)) = (last, first) {
+                    let t = self.items[i].text.as_bytes();
+                    let before = t.len().checked_sub(2).map_or(0, |k| t[k] as u32);
+                    if let Some(allowed) = ascii_soft_wrap(before, a as u32, b as u32) {
+                        return allowed;
+                    }
+                }
+                junction_break(last, first)
+            }
             ItemKind::Atomic | ItemKind::Tab => junction_break(last, Some('\u{FFFC}')),
             _ => false,
         }
@@ -2728,6 +2739,11 @@ struct LineEnd {
     emergency: bool,
 }
 
+/// How far a line's content may pass the available width and still fit: one unit of the 1/64 px
+/// grid layout positions snap to, so text measured a fraction over a width it fills on that grid
+/// (15 characters of a 6.001 px advance in 90 px) still fits.
+const FIT_TOLERANCE: f32 = 1.0 / 64.0;
+
 /// Decides the line that starts at `start`: greedy over units, it ends at the last soft wrap
 /// opportunity before the content overflows `avail - reserve`, or after the first unit that
 /// overflows when there is none (CSS Text 3 §5); or at `stop`, a soft wrap opportunity chosen
@@ -2821,7 +2837,7 @@ fn break_line<'a, S: Style>(
             let c = word_run(
                 it,
                 p.cluster,
-                avail - reserve + 0.01,
+                avail - reserve + FIT_TOLERANCE,
                 overflowing,
                 &mut width,
                 &mut has_content,
@@ -2857,7 +2873,7 @@ fn break_line<'a, S: Style>(
         } else {
             new_width
         };
-        if fit_width > avail - reserve + 0.01 && has_content && !overflowing {
+        if fit_width > avail - reserve + FIT_TOLERANCE && has_content && !overflowing {
             if let Some(bp) = last_break {
                 end = Some(bp);
                 break;
@@ -2898,7 +2914,7 @@ fn break_line<'a, S: Style>(
             } else {
                 0.0
             };
-            if hyphen == 0.0 || width + hyphen <= avail - reserve + 0.01 {
+            if hyphen == 0.0 || width + hyphen <= avail - reserve + FIT_TOLERANCE {
                 last_break = Some(next);
                 if let Some(b) = breaks.as_deref_mut().filter(|_| !overflowing) {
                     b.push((next, width - trailing + hyphen));

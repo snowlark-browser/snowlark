@@ -156,8 +156,6 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 
 ## Text and fonts
 
-- A line can break after a `/` that letters follow, as in `example.com/path`, where other browsers keep the
-  word whole and break before it. (ref 1128)
 - **Ideographic baselines.** OpenType `BASE` tables are not read, which affects `text-box-trim` with ideographic edges
   and vertical text metrics. (ref 37)
 - **Variable fonts with `avar` version 2.** Their axes are mapped as `avar` version 1 describes, so text in them is

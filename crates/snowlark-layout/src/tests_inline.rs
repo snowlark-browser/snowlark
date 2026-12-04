@@ -846,6 +846,77 @@ fn wbr_is_a_line_break_opportunity() {
     assert_eq!(texts(&fr, a), vec![r(0.0, 0.0, 50.0, 10.0)]);
 }
 
+/// The widths of the lines `text` takes in a 150px wide block of 10px Ahem (`word-break` from `f`).
+fn line_widths(text: &str, f: impl FnOnce(&mut crate::testing::TestStyle)) -> Vec<f32> {
+    let (rects, _) = white_space_block(text, 150.0, f);
+    let mut lines: Vec<(f32, f32)> = Vec::new();
+    for r in rects {
+        match lines.iter_mut().find(|l| l.0 == r.y) {
+            Some(l) => l.1 += r.width,
+            None => lines.push((r.y, r.width)),
+        }
+    }
+    lines.into_iter().map(|l| l.1).collect()
+}
+
+#[test]
+fn no_wrap_after_a_slash_that_letters_follow() {
+    // Between printable ASCII characters the UA's tailoring of UAX #14 (CSS Text 3 §5.1) allows no
+    // break after `/` or `!`: `bsky.app/steverattner` moves to the next line whole (and overflows
+    // it) instead of breaking after `bsky.app/`, which would have filled the first line.
+    assert_eq!(
+        line_widths("aaaaa bsky.app/steverattner", |_| {}),
+        vec![50.0, 210.0]
+    );
+    assert_eq!(line_widths("aaaaa and/orxxxxx", |_| {}), vec![50.0, 110.0]);
+    assert_eq!(
+        line_widths("aaaaaaaaa b!cdefghij", |_| {}),
+        vec![90.0, 100.0]
+    );
+    // UAX #14 still breaks after `|` (class BA).
+    assert_eq!(
+        line_widths("aaaaaaaaa b|cdefghij", |_| {}),
+        vec![120.0, 80.0]
+    );
+    // A break after a hyphen before a letter, and between `-` and a digit when a letter or digit
+    // comes before the `-` (`ABCD-1234`, which UAX #14 LB25 keeps whole), but not after a hyphen
+    // that may be a minus sign.
+    assert_eq!(
+        line_widths("aaaaaaaaa b-cdefghij", |_| {}),
+        vec![120.0, 80.0]
+    );
+    assert_eq!(
+        line_widths("aaaaaaaaa b-12345678", |_| {}),
+        vec![120.0, 80.0]
+    );
+    assert_eq!(
+        line_widths("aaaaaaaaa -123456789", |_| {}),
+        vec![90.0, 100.0]
+    );
+    // A break before an opening bracket after punctuation, none after a letter.
+    assert_eq!(
+        line_widths("aaaaaaaaaaaa.(bbbbbb", |_| {}),
+        vec![130.0, 70.0]
+    );
+    assert_eq!(line_widths("aaaaaaaaaaaaa(bbbbbb", |_| {}), vec![200.0]);
+    // `break-all` still breaks between letters around the slash.
+    let break_all = |s: &mut crate::testing::TestStyle| s.word_break = WordBreak::BreakAll;
+    assert_eq!(
+        line_widths("aaaaa bsky.app/steverattner", break_all),
+        vec![150.0, 120.0]
+    );
+}
+
+#[test]
+fn a_line_fits_within_a_sixty_fourth_of_a_pixel() {
+    // Content up to 1/64 px wider than the line still fits (the layout grid's unit): 150px of
+    // text on one line in 149.986px, two lines in 149.98px.
+    let (_, height) = white_space_block("aaaaa bbbbbbbbb", 149.986, |_| {});
+    assert_eq!(height, 10.0);
+    let (_, height) = white_space_block("aaaaa bbbbbbbbb", 149.98, |_| {});
+    assert_eq!(height, 20.0);
+}
+
 #[test]
 fn break_all_does_not_break_before_a_space() {
     // `word-break: break-all` breaks between letters, but UAX #14 LB7 still forbids a break before

@@ -1507,6 +1507,14 @@ impl TextEngine {
                 breaks[b] = true;
             }
         }
+        // Between printable ASCII characters the tailored rules decide, not UAX #14.
+        let bytes = text.as_bytes();
+        for b in 1..bytes.len() {
+            let before = b.checked_sub(2).map_or(0, |k| bytes[k] as u32);
+            if let Some(allowed) = ascii_soft_wrap(before, bytes[b - 1] as u32, bytes[b] as u32) {
+                breaks[b] = allowed;
+            }
+        }
 
         let features: Vec<hb_feature_t> = options
             .features
