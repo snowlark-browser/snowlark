@@ -9,7 +9,8 @@ use super::alignment::{align_and_position_item, align_tracks};
 use super::explicit_grid::{AutoRepeatStrategy, compute_explicit_grid_size_in_axis_with, initialize_grid_tracks};
 use super::subgrid;
 use super::track_sizing::{
-    determine_if_item_crosses_flexible_or_intrinsic_tracks, resolve_item_track_indexes, track_sizing_algorithm,
+    determine_if_item_crosses_flexible_or_intrinsic_tracks, resolve_item_baselines, resolve_item_track_indexes,
+    track_sizing_algorithm,
 };
 use super::types::{GridItem, GridTrack, NamedLineResolver, TrackCounts};
 use super::{
@@ -318,6 +319,13 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
             rows_are_grid,
         );
     }
+    // §6.5: baseline alignment in the grid axis works as in a grid container, and §3.4.2 adds the items'
+    // shims to their contributions: items that start in the same row share a baseline. (Baselines are
+    // horizontal, so only rows as the grid axis have them; the stacking axis has none.)
+    if rows_are_grid && sizing_items.iter().any(|item| item.participates_in_baseline_alignment()) {
+        // (`Inline`: the items are grouped by their placement in the other axis, the rows)
+        resolve_item_baselines(tree, AbstractAxis::Inline, &mut sizing_items, inner_node_size);
+    }
     track_sizing_algorithm(
         tree,
         grid_axis,
@@ -518,6 +526,10 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
         reversed: Point { x: is_rtl, y: false },
         padding,
     };
+    // §6.5: the placed items that start in the same row share a baseline (as when sizing the tracks)
+    if rows_are_grid && items.iter().any(|item| item.participates_in_baseline_alignment()) {
+        resolve_item_baselines(tree, AbstractAxis::Inline, &mut items, inner_node_size);
+    }
     let stack_extent = stack_space.into_option().unwrap_or(f32::INFINITY);
     let container_alignment_styles = InBothAbsAxis { horizontal: justify_items, vertical: align_items };
     let mut first_baseline: Option<f32> = None;
@@ -545,7 +557,7 @@ pub(super) fn grid_lanes_layout<Tree: LayoutGridContainer>(
             grid_area,
             containing_block,
             container_alignment_styles,
-            Line { start: 0.0, end: 0.0 },
+            Line { start: item.baseline_shim, end: item.last_baseline_shim },
             direction,
             Some(stack_abs),
             #[cfg(feature = "content_size")]

@@ -2908,6 +2908,7 @@ fn break_line<'a, S: Style>(
         }
         let next = advance(m, p);
         if m.break_after(p) {
+            let next = past_out_of_flow(m, next);
             // A break at a soft hyphen needs room for the hyphen it adds.
             let hyphen = if m.hyphenates_after(p) {
                 shape_hyphen(cx, it, rtl).map_or(0.0, |h| h.width())
@@ -3176,6 +3177,55 @@ fn past_closes<S: Style>(m: &Measure<'_, S>, mut p: Pos) -> Pos {
         p.item += 1;
     }
     p
+}
+
+/// A soft wrap opportunity at `p`, moved past the out-of-flow boxes right after it (and inline
+/// box ends before them) when collapsible white space follows them. Out-of-flow boxes take no
+/// part in line breaking (CSS Text 3 §5.1): between two spaces, one of which collapses away
+/// (§4.1.1), such a box has a wrap opportunity on either side at the same width, and the line
+/// takes the later one, so the box's static position is at the end of the line, not at the start
+/// of the next. One that the next word follows directly goes with that word.
+fn past_out_of_flow<S: Style>(m: &Measure<'_, S>, p: Pos) -> Pos {
+    if p.cluster != 0 {
+        return p;
+    }
+    let mut q = p.item;
+    let mut end = p;
+    while q < m.items.len() && matches!(m.items[q].kind, ItemKind::Close | ItemKind::OutOfFlow) {
+        q += 1;
+        if m.items[q - 1].kind == ItemKind::OutOfFlow {
+            end = Pos {
+                item: q,
+                cluster: 0,
+            };
+        }
+    }
+    // (a space there, or one collapsing removed from the item's start, through inline box edges
+    // and empty text)
+    let mut q = end.item;
+    while q < m.items.len()
+        && (matches!(m.items[q].kind, ItemKind::Open | ItemKind::Close)
+            || m.items[q].kind == ItemKind::Text
+                && m.items[q].text.is_empty()
+                && m.items[q].collapsed.is_none())
+    {
+        q += 1;
+    }
+    let space_follows = m.items.get(q).is_some_and(|it| {
+        it.kind == ItemKind::Text
+            && it.collapsible
+            && (it.text.starts_with(' ')
+                || it
+                    .collapsed
+                    .as_ref()
+                    .and_then(|c| c.first())
+                    .is_some_and(|&(at, removed)| at == 0 && removed > 0))
+    });
+    if space_follows {
+        end
+    } else {
+        p
+    }
 }
 
 /// The most lines at a paragraph's end that `text-wrap: pretty` chooses breaks for.
@@ -3898,11 +3948,19 @@ fn build_line<S: Style>(
         top = 0.0;
         bottom = 0.0;
     }
-    // top/bottom aligned subtrees may enlarge the line.
-    for (h, _, _) in &deferred {
-        if bottom - top < *h {
-            bottom = top + *h;
+    // top/bottom aligned subtrees may enlarge the line (CSS 2 §10.8). The aligned subtree keeps its
+    // place at the edge the tallest of them is aligned with: a `top` box taller than the line
+    // extends it downward, a `bottom` box upward (the first of equal heights decides).
+    let mut tallest: Option<(f32, bool)> = None;
+    for &(h, _, top_aligned) in &deferred {
+        if h > tallest.map_or(bottom - top, |(t, _)| t) {
+            tallest = Some((h, top_aligned));
         }
+    }
+    match tallest {
+        Some((h, true)) => bottom = top + h,
+        Some((h, false)) => top = bottom - h,
+        None => {}
     }
     if !real {
         // A phantom line box (CSS Inline 3 §2.4) is treated as zero-height: so are the inline

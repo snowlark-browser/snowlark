@@ -142,6 +142,10 @@ class Chrome:
             f"--user-data-dir={self.profile}",
             f"--window-size={width},{height}",
             "--hide-scrollbars",
+            # Overlay scroll bars, as Snowlark's automatic ones: they take no layout space, so
+            # `scrollbar-gutter: stable` reserves none (CSS Overflow 4, scrollbar-gutter). Hidden classic bars
+            # would still reserve it.
+            "--enable-features=OverlayScrollbar",
             "--force-device-scale-factor=1",
             "--no-first-run",
             "--no-default-browser-check",

@@ -244,6 +244,14 @@ class Diff:
                 dy -= self.d[ref][1]
             elif a.style(ia, "position") == "fixed":
                 pass  # the viewport did not move
+            if a.style(ia, "position") == "absolute":
+                # An axis whose insets are auto takes the static position, which moves with the
+                # parent in the flow (the snapshot holds resolved insets, so test the delta).
+                p = self._box_ancestor(a.nodes[ia]["pa"])
+                if p >= 0 and p in self.pairs and p != ref:
+                    sx, sy = self.d[ia][0] - self.d[p][0], self.d[ia][1] - self.d[p][1]
+                    dx = sx if abs(sx) < abs(dx) else dx
+                    dy = sy if abs(sy) < abs(dy) else dy
             self.rel[ia] = (dx, dy)
         # Content-sized context: content-sized boxes and the block boxes inside them.
         self.stf = {}
@@ -259,10 +267,19 @@ class Diff:
         p = a.nodes[ia]["pa"]
         if pos == "fixed":
             return None
+        p = self._box_ancestor(p)
         if pos == "absolute":
             while p >= 0 and a.style(p, "position") in ("static", "") and a.nodes[p]["t"] != "html":
-                p = a.nodes[p]["pa"]
+                p = self._box_ancestor(a.nodes[p]["pa"])
         return p if p >= 0 and p in self.pairs else None
+
+    def _box_ancestor(self, p):
+        """`p`, or its nearest ancestor that has a box: an element with `display: contents` has none
+        (its rect is empty), and its children are laid out in its parent's box."""
+        a = self.a
+        while p >= 0 and a.style(p, "display") == "contents":
+            p = a.nodes[p]["pa"]
+        return p
 
     def differs(self, ia):
         dx, dy, dw, dh = self.d[ia]
@@ -545,7 +562,8 @@ class Diff:
                 jprev = self.pairs[prev] if prev is not None else -1
                 if jprev < i < jb:
                     return "extra sibling (" + self.b.label(i) + ")"
-        pd = d[p]
+        box = self._box_ancestor(p)
+        pd = d[box] if box in self.pairs else d[p]
         if prev is not None:
             sx, sy = self.rel[prev]
             sd = d[prev]

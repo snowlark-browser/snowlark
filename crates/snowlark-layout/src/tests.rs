@@ -1190,6 +1190,48 @@ fn nested_top_and_bottom_aligned_boxes_align_with_the_line_box() {
     assert_eq!(texts(&f, a)[0].y, 0.0);
 }
 
+/// CSS 2 §10.8: a line box enlarged by its tallest top- or bottom-aligned box grows away from the
+/// edge that box is aligned with, so the aligned subtree stays at that edge: at the bottom of the
+/// line for a `bottom` box, at its top for a `top` box.
+#[test]
+fn the_tallest_top_or_bottom_aligned_box_decides_where_the_line_grows() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let mut lines = Vec::new();
+    for boxes in [
+        &[(50.0, VerticalAlign::Bottom)][..],
+        &[(50.0, VerticalAlign::Top)],
+        &[(50.0, VerticalAlign::Bottom), (70.0, VerticalAlign::Top)],
+        &[(30.0, VerticalAlign::Top), (50.0, VerticalAlign::Bottom)],
+    ] {
+        let p = t.doc.block(r0, |_| {});
+        let x = t.doc.text(p, "x");
+        let ids: Vec<_> = boxes
+            .iter()
+            .map(|&(h, va)| {
+                t.doc.element(p, "span", |s| {
+                    s.display = Display::INLINE_BLOCK;
+                    s.width = SizeValue::px(10.0);
+                    s.height = SizeValue::px(h);
+                    s.vertical_align = va;
+                })
+            })
+            .collect();
+        lines.push((p, x, ids));
+    }
+    let f = t.run(200.0, 400.0);
+    let at = |i: usize| {
+        let (p, x, ids) = &lines[i];
+        let top = rect(&f, *p).y;
+        let boxes: Vec<f32> = ids.iter().map(|&b| rect(&f, b).y - top).collect();
+        (rect(&f, *p).height, texts(&f, *x)[0].y - top, boxes)
+    };
+    assert_eq!(at(0), (50.0, 40.0, vec![0.0]));
+    assert_eq!(at(1), (50.0, 0.0, vec![0.0]));
+    assert_eq!(at(2), (70.0, 0.0, vec![20.0, 0.0]));
+    assert_eq!(at(3), (50.0, 40.0, vec![0.0, 0.0]));
+}
+
 #[test]
 fn line_height_and_inline_box_edges() {
     let mut t = T::new();

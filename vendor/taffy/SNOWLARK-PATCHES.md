@@ -121,8 +121,11 @@ the source; `git log -p vendor/taffy` shows the diff.
     (`GridItem::keyword_adjusted_available_space`, now `pub(crate)`). The auto-fit heuristic counts its N
     tracks from the first track of the grid, occupied or not (the reading WPT's auto-fit tests take). An
     empty container with rows as its grid axis takes no block size from its tracks, unless it is measured
-    without its children for size containment (`LayoutGridContainer::children_ignored`). Not yet: dense packing,
-    stacking-axis self-alignment, the baseline sharing of §6.5, fragmentation. A subgrid item (§3.2) is
+    without its children for size containment (`LayoutGridContainer::children_ignored`). With rows as the
+    grid axis, items that start in the same row share a baseline (§6.5) and their shims add to their
+    contributions to the rows' sizes (§3.4.2), through grid's `resolve_item_baselines` (now `pub(super)`),
+    once for the sizing items and once for the placed ones. Not yet: dense packing, stacking-axis
+    self-alignment, baselines with columns as the grid axis, fragmentation. A subgrid item (§3.2) is
     subgridded in the grid axis only: its items take part in the grid axis's track sizing from each place it
     could have (`subgrid::collect_lanes_subgrids`), and once placed it is told the tracks it spans
     (`subgrid::set_lanes_subgrid_tracks`); an auto-placed one takes none of the container's line names, its

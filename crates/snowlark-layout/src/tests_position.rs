@@ -248,6 +248,70 @@ fn inline_level_abspos_among_blocks_is_placed_as_on_a_line() {
 }
 
 #[test]
+fn an_abspos_box_after_a_soft_wrap_opportunity_stays_on_the_line_before_it() {
+    // CSS Text 3 §5.1: out-of-flow boxes take no part in line breaking. A wrap at the space before
+    // one falls after it, so its static position is on the line the space ends (at that line's
+    // end, where the collapsible space is removed), not at the start of the next line.
+    let mut t = T::new();
+    let r0 = t.root();
+    let cb = t.doc.block(r0, |s| {
+        s.position = Position::Relative;
+        s.width = SizeValue::px(100.0);
+    });
+    t.doc.text(cb, "aaa ");
+    let abs = t.doc.element(cb, "span", |s| {
+        s.display = Display::BLOCK;
+        s.original_display = Some(Display::INLINE);
+        s.position = Position::Absolute;
+        s.width = SizeValue::px(5.0);
+        s.height = SizeValue::px(5.0);
+    });
+    t.doc.text(cb, " bbbbbbbb ");
+    let block = t.doc.block(cb, |s| {
+        s.position = Position::Absolute;
+        s.width = SizeValue::px(5.0);
+        s.height = SizeValue::px(5.0);
+    });
+    t.doc.text(cb, " cccc");
+    // One the next word follows directly goes with that word.
+    let cb2 = t.doc.block(r0, |s| {
+        s.position = Position::Relative;
+        s.width = SizeValue::px(100.0);
+    });
+    t.doc.text(cb2, "aaa ");
+    let glued = t.doc.element(cb2, "span", |s| {
+        s.display = Display::BLOCK;
+        s.original_display = Some(Display::INLINE);
+        s.position = Position::Absolute;
+        s.width = SizeValue::px(5.0);
+        s.height = SizeValue::px(5.0);
+    });
+    t.doc.text(cb2, "bbbbbbbb");
+    // The space after it may start the next inline box.
+    let cb3 = t.doc.block(r0, |s| {
+        s.position = Position::Relative;
+        s.width = SizeValue::px(100.0);
+    });
+    t.doc.text(cb3, "aaa ");
+    let before_box = t.doc.element(cb3, "span", |s| {
+        s.display = Display::BLOCK;
+        s.original_display = Some(Display::INLINE);
+        s.position = Position::Absolute;
+        s.width = SizeValue::px(5.0);
+        s.height = SizeValue::px(5.0);
+    });
+    t.doc.text(cb3, "   ");
+    let span = t.doc.span(cb3, |_| {});
+    t.doc.text(span, " bbbbbbbb");
+    let f = t.run(300.0, 300.0);
+    assert_eq!(rect(&f, before_box), r(30.0, 50.0, 5.0, 5.0));
+    assert_eq!(rect(&f, abs), r(30.0, 0.0, 5.0, 5.0));
+    // (a block-level one after content on its line: below that line, CSS 2 §10.3.7)
+    assert_eq!(rect(&f, block), r(0.0, 20.0, 5.0, 5.0));
+    assert_eq!(rect(&f, glued), r(0.0, 40.0, 5.0, 5.0));
+}
+
+#[test]
 fn abspos_with_negative_inset_modified_containing_block() {
     // WPT position-absolute-with-negative-sized-imcb case 1 and 3.
     let mut t = T::new();

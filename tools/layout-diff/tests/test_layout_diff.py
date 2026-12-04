@@ -119,6 +119,38 @@ class CompareTests(unittest.TestCase):
         self.assertEqual(roots[0]["kinds"], ["accumulated"])
         self.assertEqual(roots[0]["source"]["label"], "div")
 
+    def test_a_display_contents_parent_is_skipped(self):
+        # A button whose label sits in a `display: contents` span: the header above it grew, so the
+        # button and its label moved together. The span has no box (an empty rect), so the label is
+        # placed in the button's box, not in the span's.
+        def button(header_h):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 200))
+            s.add(html, "h1", (0, 0, 800, header_h), text="Title")
+            a = s.add(html, "a", (0, header_h, 200, 50), display="flex")
+            span = s.add(a, "span", (0, 0, 0, 0), display="contents")
+            s.add(span, "span", (10, header_h + 16, 180, 18), text="Download")
+            return s.snap()
+
+        roots = compare.Diff(button(40), button(28)).roots()
+        self.assertEqual([r["label"] for r in roots], ["h1"])
+
+    def test_an_absolute_box_at_its_static_position_follows_its_parent(self):
+        # A visually hidden heading (position: absolute, auto insets) at the top of a footer column;
+        # the containing block is the page. The text above the column took another line, so the
+        # column and the heading moved together.
+        def footer(intro_h):
+            s = Snap()
+            html = s.add(-1, "html", (0, 0, 800, 400), position="relative")
+            s.add(html, "p", (0, 0, 800, intro_h), text="Intro")
+            col = s.add(html, "div", (0, intro_h, 400, 100))
+            s.add(col, "h2", (0, intro_h, 1, 1), position="absolute", text="Links")
+            s.add(col, "ul", (0, intro_h, 400, 100), text="a b c")
+            return s.snap()
+
+        roots = compare.Diff(footer(40), footer(44)).roots()
+        self.assertEqual([r["label"] for r in roots], ["p"])
+
     def test_overlay_follows_its_containing_block(self):
         # A dropdown: a block holding an inline-flex button, and a checkbox overlay sized to the block
         # (position: absolute; height: 100%). The line box grows around the unchanged button.

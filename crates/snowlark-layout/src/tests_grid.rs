@@ -527,6 +527,42 @@ fn a_row_lanes_items_sizing_keyword_width_counts_in_the_containers_min_content_w
 }
 
 #[test]
+fn row_lanes_items_in_one_row_share_a_baseline_that_sizes_the_row() {
+    // css-grid-3 §6.5 and §3.4.2 (grid-lanes-baseline-alignment-affects-intrinsic-size-001): with rows
+    // as the grid axis, `align-items: baseline` aligns the items that start in the same row as in a grid
+    // container, and the shim adds to the row's size. Ahem 10px: a line's baseline is 8px down.
+    let mut t = T::new();
+    let r0 = t.root();
+    let grid = t.doc.block(r0, |s| {
+        s.display = Display::GRID;
+        s.grid_lanes = true;
+        s.width = SizeValue::px(100.0);
+        s.align_items = Align::Baseline;
+        s.grid_template_rows = tracks(vec![TrackListItem::Track(TrackSize::Breadth(
+            TrackBreadth::Auto,
+        ))]);
+    });
+    let item = |t: &mut T, height: f32, above: f32| {
+        let item = t.doc.block(grid, |s| {
+            s.width = SizeValue::px(40.0);
+            s.height = SizeValue::px(height);
+            s.grid_row_start = GridLine::Line(1);
+        });
+        t.doc.block(item, |s| s.height = SizeValue::px(above));
+        t.doc.text(item, "x");
+        item
+    };
+    // baselines 58 and 8
+    let tall = item(&mut t, 60.0, 50.0);
+    let short = item(&mut t, 30.0, 0.0);
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, tall).y, 0.0);
+    assert_eq!(rect(&f, short).x, 40.0);
+    assert_eq!(rect(&f, short).y, 50.0);
+    assert_eq!(rect(&f, grid).height, 80.0);
+}
+
+#[test]
 fn auto_repetitions_count_a_percentage_min_width_of_a_shrink_to_fit_grid() {
     // css-grid-2 §7.2.3.2 (grid-lanes column-auto-repeat-006): an inline grid with `min-width: 60%`
     // of a 100px containing block has the smallest number of 50px repetitions that fills 60px, two,
