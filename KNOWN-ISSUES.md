@@ -169,6 +169,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (spaces hanging at line ends, `break-spaces`) and `word-break` have no effect inside it. (ref 1108)
 - **Synthesized subscripts and superscripts.** `font-variant-position: sub | super` turns on the font's `subs` /
   `sups` glyphs only; where the font has none, the text is drawn at its normal size and position. (ref 1120)
+- **Text widths in a few system fonts.** Synthesized bold of SimSun and MS PGothic is not widened, right-to-left text
+  in synthesized bold is set slightly wide, and Cambria Math (the `math` generic) differs in width. (ref 1121)
 
 ## DOM and HTML
 
