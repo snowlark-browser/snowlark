@@ -167,6 +167,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   emphasis marks are drawn. (ref 971)
 - **Text in a `textarea`.** A textarea lays its text out by its own simple rules: `text-align`, `white-space`
   (spaces hanging at line ends, `break-spaces`) and `word-break` have no effect inside it. (ref 1108)
+- **Synthesized subscripts and superscripts.** `font-variant-position: sub | super` turns on the font's `subs` /
+  `sups` glyphs only; where the font has none, the text is drawn at its normal size and position. (ref 1120)
 
 ## DOM and HTML
 

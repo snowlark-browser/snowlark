@@ -466,6 +466,32 @@ fn system_font_keywords_compute_to_a_family_and_size() {
     assert_eq!(d.s("s").font_size(), 20.0);
 }
 
+/// CSS Text 3 §8.2: letter-spacing other than zero turns the common ligatures and the
+/// contextual alternates off; a `font-feature-settings` that asks for them still has them.
+#[test]
+fn letter_spacing_turns_the_optional_ligatures_off() {
+    use snowlark_paint::FontFeature;
+    let d = doc("<!DOCTYPE html><style>
+          #a { letter-spacing: 2px } #b { letter-spacing: -0.05em } #z { letter-spacing: 0 }
+          #f { letter-spacing: 1px; font-feature-settings: 'liga' 1 }
+          #j { text-align: justify; text-justify: inter-character }
+          #l { text-align-last: justify; text-justify: inter-character }
+          #w { text-align: justify; text-justify: inter-word }
+        </style><div id=a></div><div id=b></div><div id=z></div><div id=f></div>
+        <div id=j></div><div id=l></div><div id=w></div>");
+    assert!(d.s("w").font_features().is_empty());
+    for id in ["a", "b", "j", "l"] {
+        let f = d.s(id).font_features().into_owned();
+        assert!(f.contains(&FontFeature::new(b"liga", 0)), "{id}");
+        assert!(f.contains(&FontFeature::new(b"clig", 0)), "{id}");
+        assert!(f.contains(&FontFeature::new(b"calt", 0)), "{id}");
+    }
+    assert!(d.s("z").font_features().is_empty());
+    let f = d.s("f").font_features().into_owned();
+    let last_liga = f.iter().rev().find(|x| x.tag == *b"liga").unwrap();
+    assert_eq!(last_liga.value, 1);
+}
+
 #[test]
 fn font_variant_longhands_enable_their_opentype_features() {
     let d = doc("<!DOCTYPE html><style>

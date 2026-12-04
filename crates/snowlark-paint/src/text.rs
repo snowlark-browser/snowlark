@@ -1428,15 +1428,9 @@ impl TextEngine {
             None => self.itemize(&analysis, &source, list, options, orient.as_deref())?,
         };
 
-        // The features, applied to each run whole.
-        let feature_list: Vec<DWRITE_FONT_FEATURE> = options
-            .features
-            .iter()
-            .map(|f| DWRITE_FONT_FEATURE {
-                nameTag: DWRITE_FONT_FEATURE_TAG(u32::from_le_bytes(f.tag)),
-                parameter: f.value,
-            })
-            .collect();
+        // The features, applied to each run whole (upright runs also take the vertical forms).
+        let feature_list = shaping_features(options.features, false);
+        let upright_features = shaping_features(options.features, true);
 
         let breaks = analysis.breaks.borrow();
         let wide = &analysis.text;
@@ -1466,7 +1460,11 @@ impl TextEngine {
                 script,
                 rtl,
                 locale: &analysis.locale,
-                features: &feature_list,
+                features: if upright {
+                    &upright_features
+                } else {
+                    &feature_list
+                },
                 size,
                 upright,
             };
@@ -2074,6 +2072,40 @@ fn alternate_family(name: &str) -> Option<&'static str> {
         "arial" => "Helvetica",
         _ => return None,
     })
+}
+
+/// The features on by default in OpenType shaping (the required ones, and the optional ones a
+/// font's text uses unless they are turned off: CSS Fonts 4 §6.4, §6.5, §7.1).
+const DEFAULT_FEATURES: [&[u8; 4]; 14] = [
+    b"abvm", b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig", b"calt", b"clig", b"curs",
+    b"dist", b"kern", b"liga", b"rclt",
+];
+
+/// The features DirectWrite is to shape with, for `features` (later settings of a tag replace
+/// earlier ones): none when there are none, which leaves DirectWrite its defaults. A feature list
+/// replaces those defaults rather than adding to them, so a non-empty one starts from
+/// [`DEFAULT_FEATURES`] (and, for upright text, the vertical forms), and holds each tag once.
+fn shaping_features(features: &[FontFeature], upright: bool) -> Vec<DWRITE_FONT_FEATURE> {
+    if features.is_empty() {
+        return Vec::new();
+    }
+    let vertical: &[&[u8; 4]] = if upright { &[b"vert", b"vrt2"] } else { &[] };
+    let mut list: Vec<DWRITE_FONT_FEATURE> = Vec::with_capacity(DEFAULT_FEATURES.len() + 4);
+    let defaults = DEFAULT_FEATURES
+        .iter()
+        .chain(vertical)
+        .map(|&&tag| (tag, 1));
+    for (tag, value) in defaults.chain(features.iter().map(|f| (f.tag, f.value))) {
+        let tag = DWRITE_FONT_FEATURE_TAG(u32::from_le_bytes(tag));
+        match list.iter_mut().find(|f| f.nameTag == tag) {
+            Some(f) => f.parameter = value,
+            None => list.push(DWRITE_FONT_FEATURE {
+                nameTag: tag,
+                parameter: value,
+            }),
+        }
+    }
+    list
 }
 
 /// Whether the features turn kerning off (`font-kerning: none`, or `"kern" 0`; the last setting
@@ -3119,6 +3151,34 @@ mod tests {
         if e.has_family("Bell MT") {
             assert!(kerned("Bell MT", FontStyle::Normal, &[]) < -4.0);
         }
+    }
+
+    /// Setting one feature leaves the others at their defaults: `font-kerning: none` keeps the
+    /// ligatures, and a later setting of a tag replaces an earlier one.
+    #[test]
+    fn a_feature_setting_keeps_the_default_features() {
+        let e = engine();
+        let l = list(&e, &["Calibri"], 400);
+        let glyphs = |features: &[FontFeature]| {
+            let mut out = ShapedText::default();
+            let options = ShapeOptions {
+                features,
+                size: 32.0,
+                ..Default::default()
+            };
+            e.shape("office fifty flow", l, &options, &mut out).unwrap();
+            out.glyphs.len()
+        };
+        let ligated = glyphs(&[]);
+        let plain = "office fifty flow".chars().count();
+        assert!(ligated < plain);
+        assert_eq!(glyphs(&[FontFeature::new(b"kern", 0)]), ligated);
+        assert_eq!(glyphs(&[FontFeature::new(b"ss01", 1)]), ligated);
+        assert_eq!(glyphs(&[FontFeature::new(b"liga", 0)]), plain);
+        let on_then_off = [FontFeature::new(b"liga", 1), FontFeature::new(b"liga", 0)];
+        assert_eq!(glyphs(&on_then_off), plain);
+        let off_then_on = [FontFeature::new(b"liga", 0), FontFeature::new(b"liga", 1)];
+        assert_eq!(glyphs(&off_then_on), ligated);
     }
 
     #[test]

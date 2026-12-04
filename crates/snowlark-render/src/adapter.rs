@@ -2686,8 +2686,21 @@ impl ls::Style for RenderStyle {
         let east_asian = font.font_variant_east_asian;
         let position = font.font_variant_position;
         let alternates = &font.font_variant_alternates;
+        // CSS Text 3 §8.2: where letter-spacing or justification between characters
+        // (`text-justify: inter-character` on justified text, §7.3) spaces the characters apart,
+        // optional ligatures are not used: the common ligatures and the contextual alternates are
+        // turned off (the discretionary and historical ones are off unless asked for).
+        let between_characters = {
+            use style::values::computed::{TextAlignLast, TextJustify};
+            let text = self.values.get_inherited_text();
+            text.text_justify == TextJustify::InterCharacter
+                && (self.text_align() == ls::TextAlign::Justify
+                    || text.text_align_last == TextAlignLast::Justify)
+        };
+        let spaced = self.letter_spacing() != 0.0 || between_characters;
         if settings.is_empty()
             && lig == L::NORMAL
+            && !spaced
             && !kerning_off
             && caps == Caps::Normal
             && numeric == N::NORMAL
@@ -2707,7 +2720,7 @@ impl ls::Style for RenderStyle {
                 out.push(FontFeature::new(tag, 0));
             }
         } else {
-            if lig.contains(L::NO_COMMON_LIGATURES) {
+            if lig.contains(L::NO_COMMON_LIGATURES) || spaced {
                 out.push(FontFeature::new(b"liga", 0));
                 out.push(FontFeature::new(b"clig", 0));
             }
@@ -2717,7 +2730,7 @@ impl ls::Style for RenderStyle {
             if lig.contains(L::HISTORICAL_LIGATURES) {
                 out.push(FontFeature::new(b"hlig", 1));
             }
-            if lig.contains(L::NO_CONTEXTUAL) {
+            if lig.contains(L::NO_CONTEXTUAL) || spaced {
                 out.push(FontFeature::new(b"calt", 0));
             }
         }
