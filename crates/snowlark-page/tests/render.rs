@@ -2973,22 +2973,145 @@ fn a_control_of_a_document_not_rendered_does_not_hold_up_geometry_reads() {
     assert_eq!(r, "60");
 }
 
-/// CSSOM View §6.1 `getBoundingClientRect()`: the union leaves out only rects whose width and
-/// height are both zero, so an inline box's 0-wide piece on a line holding only a `<br>` counts.
+/// CSSOM View §6.1 `getBoundingClientRect()`: the union leaves out every rect with a zero width or
+/// a zero height: an inline box's 0-wide piece on a line holding only a `<br>`, and the 0-tall
+/// block an inline box holds (CSS 2 §9.2.1.1); with nothing else, the first rect is the answer.
 #[test]
-fn bounding_rect_keeps_zero_width_boxes() {
+fn bounding_rect_leaves_out_empty_boxes() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut page = rendered(
         &net,
-        "<!doctype html><style>body { margin: 0; font: 20px/20px monospace }</style>\
-         <div><span id=s><br>x</span></div>",
+        "<!doctype html><style>body { margin: 0; font: 20px/20px monospace }</style>         <div><span id=s><br>x</span></div>         <div style='width: 300px'><span id=t>x<div></div></span></div>         <div style='width: 300px'><span id=u><div></div></span></div>",
     );
     let r = eval(
         &mut page,
         "const rs = [...s.getClientRects()]; const b = s.getBoundingClientRect();
-         [rs.length, rs[0].width, b.y === Math.min(...rs.map(r => r.y)), b.bottom >= 40].join('|')",
+         const t1 = t.getBoundingClientRect(), u1 = u.getBoundingClientRect(), u0 = u.getClientRects()[0];
+         const t0 = t.getClientRects()[0];
+         [rs.length, rs[0].width, b.y === rs[1].y, b.height === rs[1].height, b.width === rs[1].width,
+          t.getClientRects().length > 1, t1.width === t0.width, t1.height === t0.height,
+          u1.width, u1.height, u1.y === u0.y].join('|')",
     );
-    assert_eq!(r, "2|0|true|true");
+    assert_eq!(r, "2|0|true|true|true|true|true|true|0|0|true");
+}
+
+/// An inline box split around a block-level `::before` or `::after` (CSS 2 §9.2.1.1) reports
+/// the block's anonymous wrapper box among its client rects, between its own pieces, as it does
+/// for an element block (as browsers report them).
+#[test]
+fn inline_client_rects_include_generated_blocks() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>body { margin: 0; font: 16px/20px monospace } div { width: 300px }          #a::before { content: ''; display: block; width: 24px; height: 24px }          #b::after { content: ''; display: block; height: 30px }</style>         <div><a id=a></a></div><div><a id=b>x</a></div>",
+    );
+    let r = eval(
+        &mut page,
+        "const f = e => [...e.getClientRects()].map(r => r.width + 'x' + r.height).join(',');
+         [f(a), a.getBoundingClientRect().height, b.getClientRects()[1].height].join('|')",
+    );
+    assert_eq!(r, "0x0,300x24,0x0|24|30");
+}
+
+/// The baseline an atomic inline gives its line: a `button` keeps its content's whatever its
+/// `overflow`, and without one it is its content box's bottom edge (as browsers lay buttons
+/// out); layout containment takes it away (CSS Contain 2 §3.2), so the bottom margin edge is on
+/// the baseline; `overflow: clip` keeps the content's (no scroll container).
+#[test]
+fn atomic_inline_baselines_of_buttons_and_contained_boxes() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>body { margin: 0; font: 14px/21px Arial }          button { font: inherit; height: 38px; padding: 3px 6px 5px; border: 2px solid }</style>         <div id=a><button style='overflow: hidden'>x</button></div>         <div id=b><span style='display: inline-block; overflow: hidden; height: 38px'>x</span></div>         <div id=c><span style='display: inline-block; overflow: clip; height: 38px'>x</span></div>         <div id=d><span style='display: inline-block; height: 38px'>x</span></div>         <div id=e><span style='display: inline-flex; contain: layout'>x</span></div>         <div id=f><span style='display: inline-block'>x</span></div>         <div id=g><button style='height: 30px'></button></div>",
+    );
+    let r = eval(
+        &mut page,
+        "[a, b, c, d, e, f, g].map(e => e.getBoundingClientRect().height).join('|')",
+    );
+    let h: Vec<f64> = r.split('|').map(|v| v.parse().unwrap()).collect();
+    // (the hidden inline-block and the contained one have the strut's descent below them)
+    assert_eq!(h[0], h[3], "button with overflow: hidden");
+    assert!(h[1] > h[3], "inline-block with overflow: hidden: {r}");
+    assert_eq!(h[2], h[3], "inline-block with overflow: clip");
+    assert!(h[4] > h[5], "inline-flex with contain: layout: {r}");
+    // (an empty 30px button: its content box ends 7px above its bottom, which leaves room for
+    // the strut's descent)
+    assert_eq!(h[6], 30.0, "empty button");
+}
+
+/// HTML §4.10.5.1.19: an input in the Image Button state fetches its `src`, fires `load` or
+/// `error` at itself, and shows the image as an `img` would (its natural size, or the `width` and
+/// `height` attributes, its bottom margin edge on the baseline); it shows its alt text only when
+/// the image fails. Parsed, inserted inside a subtree, made by a `type` change or by a `src` change.
+#[test]
+fn an_image_button_shows_its_image() {
+    const ONE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    const TWO: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII=";
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        &format!(
+            "<!doctype html><style>body {{ margin: 0; font: 20px/30px Arial }}              input {{ margin: 0; padding: 0; border: 0 }}</style><script>window.ev = [];              function note(e) {{ ev.push(e.target.id + ':' + e.type) }}</script>             <div id=a><span id=s>x</span><input id=i type=image src='{TWO}' width=40 height=20              alt=Go onload=note(event)></div>             <div><input id=n type=image src='{TWO}' alt=Go></div>             <div><input id=b type=image src='data:image/png;base64,AAAA' alt=Broken              onerror=note(event)></div><div id=holder></div>             <div><input id=t type=text src='{ONE}' alt=Go></div>"
+        ),
+    );
+    eval(
+        &mut page,
+        &format!(
+            "holder.innerHTML = \"<p><input id=d type=image src='{TWO}' alt=Go></p>\";              t.type = 'image'; n.src = '{ONE}'; 'ok'"
+        ),
+    );
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    page.update_the_rendering();
+    let r = eval(
+        &mut page,
+        "const w = id => document.getElementById(id).getBoundingClientRect();          [w('i').width, w('i').height, w('i').bottom, w('s').bottom, w('n').width, w('d').width,           w('t').width, w('b').width > 20, ev.sort().join()].join('|')",
+    );
+    let v: Vec<&str> = r.split('|').collect();
+    assert_eq!(&v[..2], ["40", "20"], "the dimension attributes: {r}");
+    let (bottom, text): (f64, f64) = (v[2].parse().unwrap(), v[3].parse().unwrap());
+    assert!(text > bottom, "the image sits on the baseline: {r}");
+    assert_eq!(&v[4..7], ["1", "2", "1"], "natural sizes: {r}");
+    assert_eq!(
+        &v[7..],
+        ["true", "b:error,i:load"],
+        "alt text and events: {r}"
+    );
+}
+
+/// A color well's baseline is its swatch's bottom edge, 4px above its content box's bottom,
+/// whatever its `overflow` (as browsers lay the control out).
+#[test]
+fn a_color_inputs_baseline_is_its_swatchs_bottom() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>body { margin: 0; font: 14px/21px Arial }          input { box-sizing: border-box; height: 60px; padding: 10px; margin: 0 }</style>         <div id=a><span id=s>x</span><input type=color></div>         <div id=b><input type=color style='overflow: hidden'></div>",
+    );
+    let r = eval(
+        &mut page,
+        "[a.getBoundingClientRect().height, b.getBoundingClientRect().height, s.getBoundingClientRect().bottom].join('|')",
+    );
+    let v: Vec<f64> = r.split('|').map(|v| v.parse().unwrap()).collect();
+    // (the baseline is 1 + 10 + 4 = 15px above the bottom, room for the strut's descent)
+    assert_eq!(v[0], 60.0, "{r}");
+    assert_eq!(v[1], 60.0, "overflow: hidden: {r}");
+    assert!(v[2] < 50.0, "the text sits on the swatch's bottom: {r}");
+}
+
+/// Quirks Mode: every line of a list item keeps the root inline box's strut, with or without a
+/// marker (as browsers do), where other blocks drop it.
+#[test]
+fn quirks_mode_list_items_keep_the_strut() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<html><body style='margin: 0; font: 20px/30px Arial'>         <ul style='list-style: none; margin: 0'><li id=a><a style='font-size: 12px; line-height: 18px'>x</a></li></ul>         <div id=b><a style='font-size: 12px; line-height: 18px'>x</a></div>",
+    );
+    let r = eval(
+        &mut page,
+        "[document.compatMode, a.getBoundingClientRect().height, b.getBoundingClientRect().height].join('|')",
+    );
+    assert_eq!(r, "BackCompat|30|18");
 }
 
 /// CSS Scoping 1 §3.2.1 in DOM APIs: `:host` matches from within the shadow tree (`matches`,

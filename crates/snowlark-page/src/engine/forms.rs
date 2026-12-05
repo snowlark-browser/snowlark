@@ -2724,10 +2724,15 @@ impl HTMLInputElementImpl for Engine {
     fn form_action(&self, this: Handle) -> DomStr<'_> {
         self.form_action_of(self.n(this))
     }
+    /// HTML §4.10.5.1.19: an image button's image's rendered (else natural) height; another
+    /// input has no image (0).
     fn height(&self, this: Handle) -> u32 {
-        self.attr_str(self.n(this), "height")
-            .and_then(|v| rt::parse_non_negative_integer(&v))
-            .unwrap_or(0) as u32
+        let el = self.n(this);
+        if self.is_image_button(el) {
+            self.img_dimension(el, false)
+        } else {
+            0
+        }
     }
     fn indeterminate(&self, this: Handle) -> bool {
         Engine::indeterminate(self, self.n(this))
@@ -2889,10 +2894,15 @@ impl HTMLInputElementImpl for Engine {
         self.set_value_from_api(el, &kind, s);
         Ok(())
     }
+    /// HTML §4.10.5.1.19: an image button's image's rendered (else natural) width; another input
+    /// has no image (0).
     fn width(&self, this: Handle) -> u32 {
-        self.attr_str(self.n(this), "width")
-            .and_then(|v| rt::parse_non_negative_integer(&v))
-            .unwrap_or(0) as u32
+        let el = self.n(this);
+        if self.is_image_button(el) {
+            self.img_dimension(el, true)
+        } else {
+            0
+        }
     }
     validation_members!();
     fn labels(&self, this: Handle) -> Option<Handle> {

@@ -97,6 +97,16 @@ fn descendant_bits(e: &ElementData) -> u8 {
             | local_name!("canvas")
             | local_name!("details") => REPORT,
             local_name!("object") => REPORT | FORM,
+            // (an input in the Image Button state fetches its image once inserted)
+            local_name!("input")
+                if e.attrs().iter().any(|a| {
+                    *a.local_name() == local_name!("type")
+                        && a.namespace() == &ns!()
+                        && a.value().eq_ignore_ascii_case("image")
+                }) =>
+            {
+                REPORT | FORM
+            }
             local_name!("button")
             | local_name!("fieldset")
             | local_name!("input")
@@ -671,6 +681,15 @@ impl Engine {
                     {
                         self.update_the_image_data(cx, element);
                     }
+                    // HTML §4.10.5.1.19: an image button's `src`, and its `type` entering or
+                    // leaving the Image Button state.
+                    self.image_button_attribute_changed(
+                        cx,
+                        element,
+                        &local_name,
+                        old_value.as_deref(),
+                        new_value.as_deref(),
+                    );
                     self.media_attribute_changed(cx, element, &local_name, new_value.is_some());
                     if self
                         .dom()
@@ -728,8 +747,10 @@ impl Engine {
                 if !self.dom().is_element(node) {
                     return;
                 }
-                // (an `img` adopted into another document: a relevant mutation)
-                if self.dom().is_html_element_named(node, &local_name!("img")) {
+                // (an `img` or an image button adopted into another document: a relevant mutation)
+                if self.dom().is_html_element_named(node, &local_name!("img"))
+                    || self.is_image_button(node)
+                {
                     self.update_the_image_data(cx, node);
                 }
                 if self.dom().custom_element_state(node) == snowlark_dom::CustomElementState::Custom

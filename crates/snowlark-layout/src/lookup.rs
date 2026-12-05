@@ -107,12 +107,20 @@ type Entries<S, P> = SmallVec<[Entry<S, P>; 1]>;
 /// For each inline split around blocks (CSS 2 §9.2.1.1), the nodes of those blocks.
 pub(crate) type Splits = FxHashMap<NodeId, SmallVec<[NodeId; 2]>>;
 
+/// For each inline split around generated block boxes (`::before`, `::after`), the rectangles of
+/// the inline beside them (their anonymous wrapper boxes) in the root fragment's coordinates,
+/// without transforms, each with whether it is an `::after`: a generated box has no node to find
+/// its fragments by.
+pub(crate) type GeneratedSplits = FxHashMap<NodeId, SmallVec<[(bool, snowlark_paint::Rect); 2]>>;
+
 /// The lookup state of one fragment tree (reset by each layout that produces a new tree).
 pub(crate) struct Lookup<S: Style> {
     offsets: Mutex<State<S, Point>>,
     transformed: Mutex<State<S, Transformed>>,
     /// The tree's split inlines and their blocks, made at the first read of one.
     splits: Mutex<Option<Arc<Splits>>>,
+    /// Where the tree's generated split blocks are, made at the first read that needs them.
+    generated_splits: Mutex<Option<Arc<GeneratedSplits>>>,
     /// The fragments the reads since the tree was made visited (searches, index builds and the
     /// walks passed to [`Lookup::count`]): what reads cost, for tests.
     searched: AtomicUsize,
@@ -139,6 +147,7 @@ impl<S: Style> Default for Lookup<S> {
             offsets: Mutex::default(),
             transformed: Mutex::default(),
             splits: Mutex::default(),
+            generated_splits: Mutex::default(),
             searched: AtomicUsize::new(0),
         }
     }
@@ -160,12 +169,28 @@ impl<S: Style> Lookup<S> {
             .get_mut()
             .unwrap_or_else(|e| e.into_inner()) = State::default();
         *self.splits.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        *self
+            .generated_splits
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         *self.searched.get_mut() = 0;
     }
 
     /// The tree's split inlines and the nodes of their blocks (`make` makes them, once per tree).
     pub(crate) fn splits(&self, make: impl FnOnce() -> Splits) -> Arc<Splits> {
         self.splits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert_with(|| Arc::new(make()))
+            .clone()
+    }
+
+    /// The tree's generated split blocks and where they are (`make` makes them, once per tree).
+    pub(crate) fn generated_splits(
+        &self,
+        make: impl FnOnce() -> GeneratedSplits,
+    ) -> Arc<GeneratedSplits> {
+        self.generated_splits
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_or_insert_with(|| Arc::new(make()))

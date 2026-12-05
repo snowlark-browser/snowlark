@@ -582,10 +582,11 @@ impl<'a> DocumentStyles<'a> {
                 .dom
                 .get_attribute(el, "type")
                 .is_some_and(|t| t.eq_ignore_ascii_case("image"));
+        // (an image button that never asked for an image represents none)
         let shows_alt = if img {
             matches!(self.images.get(&el), Some(ImageState::Failed))
         } else {
-            image_button && !matches!(self.images.get(&el), Some(ImageState::Loaded(_)))
+            image_button && matches!(self.images.get(&el), None | Some(ImageState::Failed))
         };
         if !shows_alt {
             return None;
@@ -651,9 +652,18 @@ impl<'a> DocumentStyles<'a> {
             let v = v.strip_suffix("px").unwrap_or(v);
             v.parse::<f32>().ok().filter(|v| v.is_finite() && *v >= 0.0)
         };
+        // HTML §15.5: an `input` in the Image Button state that represents an image is a replaced
+        // element showing it, sized as an `img` is (its `width` and `height` attributes are
+        // dimension hints); one that represents its alt text is not replaced.
+        let image_button = name.ns == ns!(html)
+            && name.local == local_name!("input")
+            && self
+                .dom
+                .get_attribute(el, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("image"));
         if name.ns == ns!(html) {
             match name.local {
-                local_name!("img") => {
+                _ if image_button || name.local == local_name!("img") => {
                     if self.img_alt_text(el).is_some() {
                         return None;
                     }

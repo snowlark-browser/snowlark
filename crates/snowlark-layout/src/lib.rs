@@ -912,7 +912,7 @@ impl<S: Style> LayoutTree<S> {
         }
         let boxes = tree.len();
         let wrappers = &tree.split_wrappers;
-        if transforms {
+        let mut out = if transforms {
             self.lookup
                 .with_many_transformed(root, &targets, ancestors, boxes, |found| {
                     rects(found, node, wrappers, |p: lookup::Transformed, r| {
@@ -928,7 +928,64 @@ impl<S: Style> LayoutTree<S> {
                 .with_many(root, &targets, ancestors, boxes, |found| {
                     rects(found, node, wrappers, |p: Point, r| r.translate(p.x, p.y))
                 })
+        };
+        // (a generated block, `::before` or `::after`, between the inline's pieces: the first
+        // piece comes before a `::before`, the last after an `::after`; known without transforms)
+        if !transformed {
+            let generated = self
+                .lookup
+                .generated_splits(|| self.generated_split_blocks(root));
+            for &(after, r) in generated.get(&node).into_iter().flatten() {
+                let at = if after {
+                    out.len().saturating_sub(1)
+                } else {
+                    out.len().min(1)
+                };
+                out.insert(at, r);
+            }
         }
+        out
+    }
+
+    /// Where the anonymous wrapper boxes of the generated block boxes inline boxes were split
+    /// around are, by the elements of those inline boxes (one walk of the tree, only when there
+    /// are such blocks).
+    fn generated_split_blocks(&self, root: &Fragment<S>) -> lookup::GeneratedSplits {
+        let tree = &self.tree;
+        let mut out = lookup::GeneratedSplits::default();
+        let generated: rustc_hash::FxHashMap<BoxId, (&[NodeId], bool)> = tree
+            .split_owners
+            .iter()
+            .filter(|(&b, _)| tree.b(b).node.is_none() && tree.b(b).pseudo_of.is_some())
+            .map(|(&b, owners)| {
+                let after = tree.b(b).pseudo == Some(style::PseudoElement::After);
+                (b, (&owners[..], after))
+            })
+            .collect();
+        if generated.is_empty() {
+            return out;
+        }
+        let mut walked = 0;
+        root.walk(&mut |f, at| {
+            walked += 1;
+            let Some(id) = f.as_box().and_then(|b| b.box_id) else {
+                return;
+            };
+            let Some(&(owners, after)) = generated.get(&id) else {
+                return;
+            };
+            let r = tree
+                .split_wrappers
+                .get(&id)
+                .copied()
+                .unwrap_or(Rect::new(0.0, 0.0, f.size.width, f.size.height))
+                .translate(at.x, at.y);
+            for &o in owners {
+                out.entry(o).or_default().push((after, r));
+            }
+        });
+        self.lookup.count(walked);
+        out
     }
 
     /// The rectangles of the part of text node `node` between DOM byte offsets `start` and `end`

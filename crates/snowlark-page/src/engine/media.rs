@@ -85,8 +85,9 @@ impl HTMLImageElementImpl for Engine {
 }
 
 impl Engine {
-    /// An `img` element's `width` (or `height`) IDL attribute's value.
-    fn img_dimension(&self, el: NodeId, width: bool) -> u32 {
+    /// An `img` element's `width` (or `height`) IDL attribute's value, and an image button's: the
+    /// rendered size, else the dimension attribute, else the image's natural size, else 0.
+    pub(crate) fn img_dimension(&self, el: NodeId, width: bool) -> u32 {
         let rendered = self
             .with_layout(el, |r, _| {
                 r.geometry(el).map(|g| {

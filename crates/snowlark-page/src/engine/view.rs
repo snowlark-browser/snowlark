@@ -555,15 +555,16 @@ fn utf16_to_byte(s: &str, utf16: u32) -> usize {
 }
 
 /// CSSOM View §6.1/§6.2 `getBoundingClientRect()` of a list of client rects: the union of those
-/// whose width or height is not zero (a `<br>`'s 0-wide box counts), else the first one, else a
-/// zero rect.
+/// whose width and height are both not zero, else the first one, else a zero rect. (A rect with a
+/// zero width or a zero height is left out, as browsers read "of which the height or width is not
+/// zero": an inline's 0-wide piece beside a `<br>`, the 0-tall block an inline box holds.)
 pub(crate) fn bounding_rect(rects: Vec<geometry::Rect>) -> geometry::Rect {
     let Some(first) = rects.first().copied() else {
         return geometry::Rect::new(0.0, 0.0, 0.0, 0.0);
     };
     let sized: Vec<&geometry::Rect> = rects
         .iter()
-        .filter(|r| r.width != 0.0 || r.height != 0.0)
+        .filter(|r| r.width != 0.0 && r.height != 0.0)
         .collect();
     if sized.is_empty() {
         return geometry::Rect {

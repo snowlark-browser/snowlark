@@ -134,6 +134,9 @@ pub(crate) struct Item<S: Style> {
     /// Text items: `shaped` is this item's part of a shaping across inline box boundaries
     /// ([`shape_across_boxes`]): it depends on the neighbours' text, so it is not reused alone.
     pub joined: bool,
+    /// An atomic inline that is a `button` element: its baseline is its content's whatever its
+    /// `overflow` (HTML §15.5.3 button layout, as browsers lay a button out).
+    pub button: bool,
 }
 
 /// A block container's prepared inline content.
@@ -451,6 +454,7 @@ impl<S: Style> Prepare<'_, S> {
             word_spacing,
             can_hang: collapsible || ws == WhiteSpaceCollapse::Preserve && wrap,
             joined: false,
+            button: false,
             style,
         }
     }
@@ -696,6 +700,7 @@ fn prepare_items<S: Style>(
                     // common ancestor of the two sides controls breaking), not its own, which
                     // applies inside it.
                     it.wrap = tree.b(id).style.text_wrap_mode() == TextWrapMode::Wrap;
+                    it.button = b.has(flags::BUTTON);
                     p.items.push(it);
                     p.after_space = false;
                 }
@@ -2896,6 +2901,24 @@ fn break_line<'a, S: Style>(
             }
             overflowing = true;
             emergency = true;
+        } else if content_unit
+            && !has_content
+            && !overflowing
+            && fit_width > avail - reserve + FIT_TOLERANCE
+        {
+            // The line's first piece of content does not fit either: beside floats the line
+            // moves down until some content fits or no floats are left (CSS 2 §9.5); without
+            // floats it overflows.
+            if let LineAnswer::MovedDown = events(cx, LineEvent::NoFit) {
+                return LineEnd {
+                    end: start,
+                    forced: false,
+                    has_content: false,
+                    avail,
+                    moved_down: true,
+                    emergency: false,
+                };
+            }
         }
         width = new_width;
         if hangs {
@@ -3911,9 +3934,17 @@ fn build_line<S: Style>(
     let root_vb = strut(&root_font, root_lh, 0.0);
     // The root inline box's strut (CSS 2 §10.8.1). In quirks mode the blocks-ignore-line-height
     // quirk drops it unless the root inline box itself holds text (Quirks Mode §3.3, §3.4), or the
-    // line holds the list marker.
+    // line holds the list marker, or (as browsers do) the lines are a list item's, whether or not
+    // it has a marker: every line of a list item keeps the strut.
     let quirk = cx.tree.line_height_quirk;
-    let root_contributes = !quirk || has_text(&root) || marker.is_some();
+    let list_item = matches!(
+        style.display(),
+        Display::Box {
+            list_item: true,
+            ..
+        }
+    );
+    let root_contributes = !quirk || has_text(&root) || marker.is_some() || list_item;
     let (mut top, mut bottom) = if real && root_contributes {
         (root_vb.top, root_vb.bottom)
     } else {
@@ -4589,20 +4620,24 @@ fn compute_vertical<S: Style>(
                 let r = &m.atomics[item];
                 let f = &r.fragment;
                 let h = f.size.height + r.margin.top + r.margin.bottom;
-                // The baseline: an inline-block's last line box (unless it clips), else the bottom
-                // margin edge (CSS 2 §10.8.1). (The clipping rule is the inline-block's: a flex or
-                // grid container keeps its items' baseline, css-flexbox-1 §8.5, css-grid-2 §11.8.)
+                // The baseline: an inline-block's last line box (unless it is a scroll
+                // container), else the bottom margin edge (CSS 2 §10.8.1, css-align-3 §9.1:
+                // `overflow: clip` makes no scroll container and keeps the line's baseline). (The
+                // rule is the inline-block's: a flex or grid container keeps its items' baseline,
+                // css-flexbox-1 §8.5, css-grid-2 §11.8; and a `button` keeps its content's.)
                 let b = m.items[*item].box_id;
-                let clips = f.as_box().is_some_and(|bf| {
-                    bf.flags & (fragment_flags::CLIP_X | fragment_flags::CLIP_Y) != 0
-                        && matches!(
-                            bf.style.display(),
-                            Display::Box {
-                                inside: DisplayInside::Flow | DisplayInside::FlowRoot,
-                                ..
-                            }
-                        )
-                });
+                let clips = !m.items[*item].button
+                    && f.as_box().is_some_and(|bf| {
+                        (bf.style.overflow_x().is_scroll_container()
+                            || bf.style.overflow_y().is_scroll_container())
+                            && matches!(
+                                bf.style.display(),
+                                Display::Box {
+                                    inside: DisplayInside::Flow | DisplayInside::FlowRoot,
+                                    ..
+                                }
+                            )
+                    });
                 let is_replaced = matches!(
                     f.as_box().map(|bf| &bf.content),
                     Some(BoxContent::Replaced { .. })
@@ -4646,11 +4681,22 @@ fn compute_vertical<S: Style>(
                 } else {
                     f.last_baseline.or(f.baseline)
                 };
+                // A box with layout containment has no baseline for `vertical-align` (CSS
+                // Contain 2 §3.2).
+                let fb = fb.filter(|_| !f.as_box().is_some_and(|bf| bf.style.layout_containment()));
                 let fb = fb.map(|b| m.line_y(b, f.size.height));
                 let above = match fb {
                     Some(v) => v + r.margin.top,
                     // (a central baseline is that of the border box, css-align-3 §9.1)
                     None if m.central => r.margin.top + m.synthesized_baseline(f.size.height),
+                    // (a button without one: its content box's bottom edge, as browsers
+                    // synthesize it for buttons)
+                    None if m.items[*item].button && !m.mirrored => {
+                        let end = f
+                            .as_box()
+                            .map_or(0.0, |bf| bf.border.bottom + bf.padding.bottom);
+                        r.margin.top + f.size.height - end
+                    }
                     None => m.synthesized_baseline(h),
                 };
                 let below = h - above;

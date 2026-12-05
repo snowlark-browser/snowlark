@@ -339,6 +339,46 @@ fn lines_move_below_floats_when_nothing_fits_beside_them() {
 }
 
 #[test]
+fn a_line_whose_first_atomic_inline_does_not_fit_beside_floats_moves_below_them() {
+    // CSS 2 §9.5: an inline-block wider than the room a float leaves goes below the float, as
+    // text does, including when the float takes the whole width.
+    for float_width in [40.0, 60.0] {
+        let mut t = T::new();
+        let r0 = t.root();
+        let p = t.doc.block(r0, |s| s.width = SizeValue::px(60.0));
+        t.doc.block(p, |s| {
+            s.float = Float::Right;
+            s.width = SizeValue::px(float_width);
+            s.height = SizeValue::px(15.0);
+        });
+        let ib = t.doc.element(p, "span", |s| {
+            s.display = Display::INLINE_BLOCK;
+            s.width = SizeValue::px(30.0);
+            s.height = SizeValue::px(10.0);
+        });
+        let f = t.run(200.0, 200.0);
+        assert_eq!(rect(&f, ib).y, 15.0, "float {float_width}px");
+        assert_eq!(rect(&f, ib).x, 0.0);
+    }
+    // One that fits stays beside it.
+    let mut t = T::new();
+    let r0 = t.root();
+    let p = t.doc.block(r0, |s| s.width = SizeValue::px(60.0));
+    t.doc.block(p, |s| {
+        s.float = Float::Right;
+        s.width = SizeValue::px(20.0);
+        s.height = SizeValue::px(15.0);
+    });
+    let ib = t.doc.element(p, "span", |s| {
+        s.display = Display::INLINE_BLOCK;
+        s.width = SizeValue::px(30.0);
+        s.height = SizeValue::px(10.0);
+    });
+    let f = t.run(200.0, 200.0);
+    assert_eq!(rect(&f, ib).y, 0.0);
+}
+
+#[test]
 fn intrinsic_widths_drive_shrink_to_fit() {
     let mut t = T::new();
     let r0 = t.root();

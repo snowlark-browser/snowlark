@@ -196,8 +196,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   what `Date.now()` returns right after it. (ref 920)
 - A `fetch()` or XMLHttpRequest whose header value holds a control byte (other than tab) fails instead of sending it.
   (ref 902)
-- **Service workers.** `navigator.serviceWorker` is missing: no registration, no worker that controls pages, no fetch
-  interception. The Cache API (`caches`) works in windows and dedicated workers, but its storage is per origin (not
+- **Service workers.** A page can register a service worker, which installs, activates, claims its clients and
+  imports scripts (classic and module), but it does not intercept the fetches of the pages it controls yet, and
+  `postMessage` to and from it, `clients.matchAll()` and `clients.get()`, and `InstallEvent.addRoutes()` are
+  missing. The Cache API (`caches`) works in windows and workers, but its storage is per origin (not
   partitioned by the top-level site), it does not count towards `navigator.storage.estimate()`, and a cache name with
   an unpaired surrogate is stored with U+FFFD. (ref 770)
 - **Cross-origin objects.** `[[SetPrototypeOf]]` and `[[PreventExtensions]]` on a cross-origin object throw a

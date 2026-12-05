@@ -146,9 +146,58 @@ impl Engine {
         f(self.images.borrow_mut().elements.entry(el).or_default())
     }
 
+    /// Whether `el` is an `input` element in the Image Button state (HTML §4.10.5.1.19), whose
+    /// image goes through the same requests as an `img`'s: from its `src` alone (no `srcset`,
+    /// `picture` or lazy loading).
+    pub(crate) fn is_image_button(&self, el: NodeId) -> bool {
+        // (the image data outlives a removed element whose image is still on its way)
+        let dom = self.dom();
+        dom.is_alive(el)
+            && dom.is_html_element_named(el, &local_name!("input"))
+            && dom
+                .attr(el, &ns!(), &local_name!("type"))
+                .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+    }
+
+    /// HTML §4.10.5.1.19: an input element's attribute changed. In the Image Button state, the
+    /// image is fetched when the `type` attribute enters that state with a `src` present, and
+    /// when `src` is set or changed (its removal shows no image). An input that leaves the state
+    /// drops its image and the events still queued for it.
+    pub(crate) fn image_button_attribute_changed(
+        &self,
+        cx: &mut snowlark_bindings::rt::Cx,
+        el: NodeId,
+        local: &snowlark_dom::LocalName,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) {
+        if !self.dom().is_html_element_named(el, &local_name!("input")) {
+            return;
+        }
+        let image = |v: Option<&str>| v.is_some_and(|t| t.eq_ignore_ascii_case("image"));
+        match &**local {
+            "src" if self.is_image_button(el) => self.update_the_image_data(cx, el),
+            "type" if image(old) != image(new) => {
+                if image(new) {
+                    self.update_the_image_data(cx, el);
+                } else if self.images.borrow_mut().elements.remove(&el).is_some() {
+                    self.with_node_renderer(el, |r, st| {
+                        r.set_img_delays_load(el, false);
+                        r.set_img_request(el, None);
+                        st.dirty = true;
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the element "uses srcset or picture": it has a `srcset` attribute, or a `picture`
-    /// parent.
+    /// parent (never an image button, whose image is its `src`'s).
     fn uses_srcset_or_picture(&self, el: NodeId) -> bool {
+        if self.is_image_button(el) {
+            return false;
+        }
         let dom = self.dom();
         dom.attr(el, &ns!(), &local_name!("srcset")).is_some()
             || dom
@@ -295,15 +344,20 @@ impl Engine {
             let doc = self.dom().node_document(el);
             self.sync_frame_viewport(doc);
         }
-        let selected = match self.with_node_renderer(el, |r, _| {
-            (r.select_image_source(el, auto, &base), r.media_generation())
-        }) {
+        let renderer = if self.is_image_button(el) {
+            None
+        } else {
+            self.with_node_renderer(el, |r, _| {
+                (r.select_image_source(el, auto, &base), r.media_generation())
+            })
+        };
+        let selected = match renderer {
             Some((Some(s), media_gen)) => {
                 self.img(el, |d| d.media_gen = Some(media_gen));
                 s
             }
             _ => {
-                // (no renderer: the `src` alone, at density 1)
+                // (an image button, or no renderer: the `src` alone, at density 1)
                 let src = self
                     .dom()
                     .attr(el, &ns!(), &local_name!("src"))
@@ -413,6 +467,9 @@ impl Engine {
     /// HTML "will lazy load element steps": `loading=lazy` in a document where scripting is
     /// enabled.
     fn will_lazy_load(&self, el: NodeId) -> bool {
+        if self.is_image_button(el) {
+            return false;
+        }
         self.dom()
             .attr(el, &ns!(), &snowlark_dom::LocalName::from("loading"))
             .is_some_and(|l| l.eq_ignore_ascii_case("lazy"))
@@ -559,7 +616,13 @@ impl Engine {
 
     /// Queues the element task that fires `load` or `error` (unless a later run superseded it).
     fn queue_img_event(&self, el: NodeId, gen: u32, ok: bool) {
-        self.queue_task(TaskSource::DomManipulation, move |e, cx| {
+        // (an image button's events are on the user interaction task source)
+        let source = if self.is_image_button(el) {
+            TaskSource::UserInteraction
+        } else {
+            TaskSource::DomManipulation
+        };
+        self.queue_task(source, move |e, cx| {
             if !e.dom().is_alive(el) || e.img(el, |d| d.generation) != gen {
                 return;
             }
@@ -768,6 +831,11 @@ impl Engine {
         if is_img {
             let known = self.images.borrow().elements.contains_key(&node);
             if (in_picture && root) || !known {
+                self.update_the_image_data(cx, node);
+            }
+        } else if self.is_image_button(node) {
+            // (an image button made by the parser or cloned fetches its image once inserted)
+            if !self.images.borrow().elements.contains_key(&node) {
                 self.update_the_image_data(cx, node);
             }
         } else if is_source && in_picture && root {

@@ -930,3 +930,61 @@ fn break_all_does_not_break_before_a_space() {
     assert_eq!(rects.len(), 2, "{rects:?}");
     assert_eq!((rects[0].width, rects[1].width), (30.0, 30.0), "{rects:?}");
 }
+
+#[test]
+fn quirks_list_item_lines_keep_the_strut() {
+    // Quirks mode: every line of a list item keeps the root inline box's strut, with or without
+    // a marker (Chrome: <li style="list-style: none" lh50><span lh20>X</span></li> is 50).
+    let case = |t: &mut T, p: NodeId| {
+        t.doc.restyle(p, |s| {
+            s.display = Display::LIST_ITEM;
+            s.list_style_type = ListStyleType::None;
+        });
+        let s = t.doc.span(p, |s| lh(s, 20.0));
+        t.doc.text(s, "X");
+    };
+    assert_eq!(quirks_block(true, case), 50.0);
+    // Two lines: both keep it.
+    assert_eq!(
+        quirks_block(true, |t, p| {
+            case(t, p);
+            t.doc.element(p, "br", |_| {});
+            let s = t.doc.span(p, |s| lh(s, 20.0));
+            t.doc.text(s, "X");
+        }),
+        100.0
+    );
+    // A plain block still drops it.
+    assert_eq!(
+        quirks_block(true, |t, p| {
+            let s = t.doc.span(p, |s| lh(s, 20.0));
+            t.doc.text(s, "X");
+        }),
+        20.0
+    );
+}
+
+#[test]
+fn overflow_clip_keeps_an_inline_blocks_baseline() {
+    // CSS 2 §10.8.1 with css-align-3 §9.1: only a scroll container puts the bottom margin edge on
+    // the baseline; `overflow: clip` makes none, so the line's baseline is the content's (Chrome:
+    // the block is 20 tall with clip, 22 with hidden: Ahem 10px, the strut's descent 2 below).
+    let line = |overflow: Overflow| {
+        let mut t = T::new();
+        let r0 = t.root();
+        let p = t.doc.block(r0, |s| lh(s, 10.0));
+        let ib = t.doc.element(p, "span", |s| {
+            s.display = Display::INLINE_BLOCK;
+            s.overflow_x = overflow;
+            s.overflow_y = overflow;
+            s.height = SizeValue::px(20.0);
+            s.line_height = LineHeight::Length(10.0);
+        });
+        t.doc.text(ib, "x");
+        let f = t.run(400.0, 400.0);
+        rect(&f, p).height
+    };
+    assert_eq!(line(Overflow::Visible), 20.0);
+    assert_eq!(line(Overflow::Clip), 20.0);
+    assert_eq!(line(Overflow::Hidden), 22.0);
+}

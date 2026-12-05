@@ -407,6 +407,9 @@ pub(crate) fn layout_text<S: Style>(
             }
             out.baseline = Some(centered);
         }
+        // A color well's baseline is its swatch's bottom edge (the swatch fills its wrapper's
+        // content box, inside 4px of block padding), whatever the control's `overflow`.
+        ControlKind::Color(_) => out.baseline = Some(content.bottom() - 4.0),
         ControlKind::Select {
             options,
             list_rows: Some(_),
