@@ -317,24 +317,22 @@ impl<'a, Src: StyleSource> Builder<'a, Src> {
         }
     }
 
-    /// Quirks Mode §3.7: the box of the `body` element that is a child of the `html` root, which
-    /// fills the root (see [`crate::sizing::quirk_percentage_basis`]).
+    /// Quirks Mode §3.7: the box of the first `body` element child of the root, which fills the
+    /// root (see [`crate::sizing::fills_quirk`]). Whatever the root element is, as
+    /// quirks/percentage-height-calculation expects of a `div` or an `HTML` root (the spec's
+    /// "document's body element" asks for an `html` root).
     pub fn find_quirky_body(&mut self, root_el: NodeId) {
         self.tree.quirky_body = None;
-        if !self.tree.percentage_height_quirk
-            || !self
-                .dom
-                .is_html_element_named(root_el, &local_name!("html"))
-        {
+        if !self.tree.percentage_height_quirk {
             return;
         }
-        let Some(body) = self.dom.body(self.dom.node_document(root_el)) else {
-            return;
-        };
-        if self.dom.is_html_element_named(body, &local_name!("body"))
-            && self.dom.parent(body) == Some(root_el)
-        {
-            self.tree.quirky_body = self.tree.box_of(body);
+        let mut child = self.dom.first_child(root_el);
+        while let Some(c) = child {
+            if self.dom.is_html_element_named(c, &local_name!("body")) {
+                self.tree.quirky_body = self.tree.box_of(c);
+                return;
+            }
+            child = self.dom.next_sibling(c);
         }
     }
 

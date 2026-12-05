@@ -645,7 +645,11 @@ pub(crate) fn layout_block_container_box<S: Style>(
     let content_height = sizes.height.map(|h| (h - edges.pb_v()).max(0.0));
     // Percentages of children's heights resolve against a definite height only (in quirks mode, an
     // `auto` height passes its own basis on: `quirk_percentage_basis`).
-    let child_cb_height = if space.fixed_height.is_some() && !space.fixed_height_definite {
+    // A cell measured for its row has no definite height yet: its `height` is only a minimum of
+    // the row's (CSS 2 §17.5.3), so its content's percentages are `auto` until the row is sized.
+    let child_cb_height = if (space.fixed_height.is_some() && !space.fixed_height_definite)
+        || (cx.tree.b(id).kind == BoxKind::TableCell && space.fixed_height.is_none())
+    {
         None
     } else {
         content_height
@@ -899,9 +903,27 @@ pub(crate) fn layout_block_container_box<S: Style>(
     let contained = style.size_containment();
     if contained.height && cx.tree.b(id).kind == BoxKind::Block {
         auto_content = contained.intrinsic_height.unwrap_or(0.0);
+    } else if sizes.height.is_none() && crate::sizing::fills_quirk(cx.tree, id) {
+        // Quirks Mode §3.6, §3.7: the root fills the initial containing block and the body the
+        // root's content box, less their margins (the body's as they collapse, with its content's
+        // when they adjoin), as their auto height's minimum
+        if let Some(h) = space.cb_height.filter(|_| !space.content_height) {
+            let margins = if independent {
+                edges.margin_v()
+            } else if let Some(t) = through_bottom {
+                start.join(end).join(t).resolve()
+            } else {
+                start.resolve() + bottom_strut.map_or(end, |s| end.join(s)).resolve()
+            };
+            let fill = (h - margins).max(0.0) - edges.pb_v() - legend_shift;
+            auto_content = auto_content.max(fill);
+        }
     }
+    // (CSS 2 §17.5.3: a cell's height is a minimum, so a cell measured for its row, which has no
+    // row height to take yet, is at least its content's height)
+    let measured_cell = cx.tree.b(id).kind == BoxKind::TableCell && space.fixed_height.is_none();
     let used_height = match sizes.height {
-        Some(h) if sizes.ratio_min_content => {
+        Some(h) if sizes.ratio_min_content || measured_cell => {
             let content = auto_content.max(0.0) + edges.pb_v() + legend_shift;
             h.max(sizes.max_height.map_or(content, |m| content.min(m)))
         }

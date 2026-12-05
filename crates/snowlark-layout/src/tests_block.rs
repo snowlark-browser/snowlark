@@ -142,6 +142,87 @@ fn quirks_mode_passes_percentage_heights_through_auto_heights() {
     }
 }
 
+/// Quirks Mode §3.6, §3.7: in quirks mode an auto-height root fills the viewport less its margins,
+/// and the body the root's content box less its margins, as they collapse with its content's
+/// (quirks/html-fills-viewport-quirk, body-fills-html-quirk); not a floated body, nor in standards
+/// mode.
+#[test]
+fn quirks_mode_html_fills_the_viewport_and_body_the_html() {
+    let margins = |s: &mut crate::testing::TestStyle, m: [f32; 4]| {
+        for (i, v) in m.into_iter().enumerate() {
+            s.margin[i] = LengthPercentageAuto::px(v);
+        }
+    };
+    // (root margins, root height, body margins, body float, child margins) -> (root, body heights)
+    let case = |quirks: bool, root_h: Option<f32>, body_m: [f32; 4], float: bool, child_m: f32| {
+        let mut t = T::new();
+        if quirks {
+            t.doc
+                .dom
+                .set_quirks_mode(t.doc.document, snowlark_dom::QuirksMode::Quirks);
+        }
+        let r0 = t.root();
+        t.doc.restyle(r0, |s| {
+            margins(s, [10.0, 11.0, 12.0, 14.0]);
+            s.padding[0] = LengthPercentage::px(3.0);
+            s.padding[2] = LengthPercentage::px(5.0);
+            if let Some(h) = root_h {
+                s.height = SizeValue::px(h);
+            }
+        });
+        let body = t.doc.element(r0, "body", |s| {
+            s.display = Display::BLOCK;
+            margins(s, body_m);
+            if float {
+                s.float = Float::Left;
+            }
+        });
+        t.doc.block(body, |s| {
+            s.height = SizeValue::px(100.0);
+            s.margin[0] = LengthPercentageAuto::px(child_m);
+            s.margin[2] = LengthPercentageAuto::px(child_m);
+        });
+        let f = t.run(800.0, 600.0);
+        (rect(&f, r0).height, rect(&f, body).height)
+    };
+    // the root: 600 less its margins (22); the body (no margins): its content box (578 - 8)
+    assert_eq!(case(true, None, [0.0; 4], false, 0.0), (578.0, 570.0));
+    // the body in a 200 px root: 200 less its margins
+    let m = [10.0, 11.0, 12.0, 14.0];
+    assert_eq!(case(true, Some(200.0), m, false, 0.0).1, 178.0);
+    // margins collapsed with the content's: 200 less 16 and 20
+    let m = [8.0, 8.0, 20.0, 8.0];
+    assert_eq!(case(true, Some(200.0), m, false, 16.0).1, 164.0);
+    // a floated body, and standards mode: the content's height
+    assert_eq!(case(true, Some(200.0), [0.0; 4], true, 0.0).1, 100.0);
+    assert_eq!(case(false, None, [0.0; 4], false, 0.0), (108.0, 100.0));
+}
+
+/// Quirks Mode §3.7: a flex or grid body fills the html less its margins as a block body does
+/// (css-flexbox/flexbox_quirks_body), and still grows to content taller than that.
+#[test]
+fn quirks_mode_flex_and_grid_bodies_fill_the_html() {
+    let case = |display: Display, child_h: f32| {
+        let mut t = T::new();
+        t.doc
+            .dom
+            .set_quirks_mode(t.doc.document, snowlark_dom::QuirksMode::Quirks);
+        let r0 = t.root();
+        let body = t.doc.element(r0, "body", |s| {
+            s.display = display;
+            s.margin[0] = LengthPercentageAuto::px(10.0);
+            s.margin[2] = LengthPercentageAuto::px(20.0);
+            s.padding[0] = LengthPercentage::px(5.0);
+        });
+        t.doc.block(body, |s| s.height = SizeValue::px(child_h));
+        let f = t.run(800.0, 600.0);
+        rect(&f, body).height
+    };
+    assert_eq!(case(Display::FLEX, 100.0), 570.0);
+    assert_eq!(case(Display::GRID, 100.0), 570.0);
+    assert_eq!(case(Display::FLEX, 900.0), 905.0);
+}
+
 /// §8.3.1: the last child's bottom margin collapses through its parent only while the parent's
 /// used height is its auto height. A `min-height` above the content or a `max-height` below it
 /// drops the margin; a `min-height` below the content leaves the collapsing as it is

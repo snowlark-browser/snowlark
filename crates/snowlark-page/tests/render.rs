@@ -3078,6 +3078,27 @@ fn an_image_button_shows_its_image() {
     );
 }
 
+/// HTML §4.10.5.1.19: an image button with no image and no `alt` attribute shows an
+/// implementation-defined label, as the reference browser does: its `title`, else its `value`, else
+/// "Submit". An `alt` attribute wins, and an empty one shows nothing.
+#[test]
+fn an_image_button_without_alt_shows_its_title_value_or_submit() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>body { margin: 0; font: 16px Arial } input { font: inherit; margin: 0 }</style>          <div><input type=image id=a title='Search the whole site' value=Go></div>          <div><input type=image id=c></div><div><input type=image id=b value=Go></div>          <div><input type=image id=e alt=X title='Search the whole site'></div>          <div><input type=image id=d alt=''></div>",
+    );
+    let r = eval(
+        &mut page,
+        "['a', 'c', 'b', 'e', 'd'].map(i => document.getElementById(i).getBoundingClientRect().width).join('|')",
+    );
+    let w: Vec<f64> = r.split('|').map(|v| v.parse().unwrap()).collect();
+    assert!(
+        w[0] > w[1] && w[1] > w[2] && w[2] > w[3] && w[3] > w[4],
+        "title > Submit > value > alt > empty alt: {r}"
+    );
+}
+
 /// A color well's baseline is its swatch's bottom edge, 4px above its content box's bottom,
 /// whatever its `overflow` (as browsers lay the control out).
 #[test]

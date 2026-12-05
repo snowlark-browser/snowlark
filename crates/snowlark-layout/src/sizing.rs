@@ -251,10 +251,27 @@ pub(crate) fn quirk_percentage_basis<S: Style>(
         return None;
     }
     let h = cb_height?;
-    if b.has(crate::boxes::flags::ROOT) || tree.quirky_body == Some(id) {
+    if fills_quirk(tree, id) {
         return Some((h - edges.margin_v() - edges.pb_v()).max(0.0));
     }
     passes_through(tree, id).then_some(h)
+}
+
+/// Quirks Mode §3.6 and §3.7: in a document in quirks mode, the root `html` element and the `body`
+/// element that is its child, with an `auto` height, fill their containing block (the root the
+/// initial containing block, the body the root's content box) less their margins, unless the box
+/// is floated, absolutely positioned or inline-level.
+pub(crate) fn fills_quirk<S: Style>(
+    tree: &crate::boxes::BoxTree<S>,
+    id: crate::boxes::BoxId,
+) -> bool {
+    let b = tree.b(id);
+    tree.percentage_height_quirk
+        && (b.has(crate::boxes::flags::ROOT) || tree.quirky_body == Some(id))
+        && matches!(b.style.height(), SizeValue::Auto)
+        && !b.is_out_of_flow_or_float()
+        && !b.is_atomic_inline()
+        && !matches!(b.style.position(), Position::Absolute | Position::Fixed)
 }
 
 /// Whether the auto-height box `id` passes its own percentage basis to its children as it is
@@ -270,7 +287,7 @@ pub(crate) fn passes_through<S: Style>(
         && matches!(b.style.height(), SizeValue::Auto)
         && !b.is_out_of_flow()
         && !b.has(flags::ROOT)
-        && tree.quirky_body != Some(id)
+        && !fills_quirk(tree, id)
         && !matches!(b.style.position(), Position::Absolute | Position::Fixed)
         && b.parent
             .is_none_or(|p| tree.b(p).kind != BoxKind::TableCell)

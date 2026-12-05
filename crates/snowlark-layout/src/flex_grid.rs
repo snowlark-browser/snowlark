@@ -1930,6 +1930,25 @@ pub(crate) fn layout_container<S: Style>(
                 .map(|h| clamp(h, sizes.min_height, sizes.max_height));
         }
     }
+    // Quirks Mode §3.6-3.7: an `auto` height html, and the body, are at least the viewport's (the
+    // html's) height less their margins, as a minimum the container's layout grows its content to.
+    let mut quirk_min: Option<taffy::LengthPercentageAuto> = None;
+    if sizes.height.is_none() && crate::sizing::fills_quirk(cx.tree, id) {
+        if let Some(h) = space.cb_height.filter(|_| !space.content_height) {
+            let edges = &sizes.edges;
+            let fill = clamp(h - edges.margin_v(), sizes.min_height, sizes.max_height);
+            let own = match cx.tree.b(id).style.box_sizing() {
+                BoxSizing::BorderBox => fill,
+                BoxSizing::ContentBox => fill - edges.pb_v(),
+            };
+            let node = cx.tree.b_mut(id).cache.taffy.as_mut().unwrap();
+            quirk_min = Some(std::mem::replace(
+                &mut node.style.min_size.height,
+                taffy::LengthPercentageAuto::length(own.max(0.0)),
+            ));
+            node.cache.clear();
+        }
+    }
     let inputs = LayoutInput {
         run_mode: RunMode::PerformLayout,
         sizing_mode: SizingMode::InherentSize,
@@ -1969,6 +1988,11 @@ pub(crate) fn layout_container<S: Style>(
     if let Some(ratio) = ratio_off {
         let node = cx.tree.b_mut(id).cache.taffy.as_mut().unwrap();
         node.style.aspect_ratio = ratio;
+        node.cache.clear();
+    }
+    if let Some(min) = quirk_min {
+        let node = cx.tree.b_mut(id).cache.taffy.as_mut().unwrap();
+        node.style.min_size.height = min;
         node.cache.clear();
     }
     let height = clamp(out.size.height, sizes.min_height, sizes.max_height);

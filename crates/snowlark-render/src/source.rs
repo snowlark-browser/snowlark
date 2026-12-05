@@ -591,10 +591,26 @@ impl<'a> DocumentStyles<'a> {
         if !shows_alt {
             return None;
         }
-        let alt = self
-            .dom
-            .get_attribute(el, "alt")
-            .filter(|a| !a.is_empty())?;
+        // (an image button without an `alt` attribute shows an implementation-defined label, HTML
+        // §4.10.5.1.19: its `title`, else its `value`, else "Submit", as the reference browser
+        // does)
+        // (only once it is known to have no image: it failed, or there is no `src` to fetch; not
+        // before its request starts)
+        let no_image = matches!(self.images.get(&el), Some(ImageState::Failed))
+            || self
+                .dom
+                .get_attribute(el, "src")
+                .is_none_or(|s| s.is_empty());
+        let alt = match self.dom.get_attribute(el, "alt") {
+            None if image_button && no_image => ["title", "value"]
+                .into_iter()
+                .find_map(|a| self.dom.get_attribute(el, a))
+                .unwrap_or("Submit"),
+            alt => alt?,
+        };
+        if alt.is_empty() {
+            return None;
+        }
         let values = self.data.styles_arc(el)?;
         let position = values.get_position();
         let (width, height) = (!position.width.is_auto(), !position.height.is_auto());

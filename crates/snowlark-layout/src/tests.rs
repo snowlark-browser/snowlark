@@ -1718,6 +1718,52 @@ fn auto_table_layout_columns_follow_content() {
     assert_eq!(rect(&f, tb).height, 3.0 + 12.0 + 3.0 + 10.0 + 3.0);
 }
 
+/// CSS 2 §17.5.3: a cell's `height` is a minimum. A cell whose specified height (here as a border
+/// box, or a content box less than its content) is less than its content and padding grows to
+/// them, with its row (duckduckgo.com's comparison table); a larger one keeps its height.
+#[test]
+fn a_cells_height_is_a_minimum() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let case = |t: &mut T, sizing: BoxSizing, h: f32| {
+        let tb = table(t, r0, |_| {});
+        let tr = row(t, tb);
+        let c = cell(t, tr, |s| {
+            s.box_sizing = sizing;
+            s.height = SizeValue::px(h);
+            s.padding[2] = LengthPercentage::px(8.0);
+        });
+        t.doc.block(c, |s| s.height = SizeValue::px(28.0));
+        (tr, c)
+    };
+    let cases = [
+        (case(&mut t, BoxSizing::BorderBox, 24.0), 36.0),
+        (case(&mut t, BoxSizing::ContentBox, 24.0), 36.0),
+        (case(&mut t, BoxSizing::BorderBox, 40.0), 40.0),
+        (case(&mut t, BoxSizing::ContentBox, 30.0), 38.0),
+    ];
+    let f = t.run(400.0, 400.0);
+    for (i, ((tr, c), h)) in cases.into_iter().enumerate() {
+        assert_eq!(rect(&f, c).height, h, "case {i}");
+        assert_eq!(rect(&f, tr).height, h, "case {i}");
+    }
+}
+
+/// A cell measured for its row has no definite height yet, so its content's percentage heights
+/// are `auto` there and grow nothing (css-break/table/table-cell-expansion-002).
+#[test]
+fn a_cells_percentage_height_content_does_not_grow_its_row() {
+    let mut t = T::new();
+    let r0 = t.root();
+    let tb = table(&mut t, r0, |_| {});
+    let tr = row(&mut t, tb);
+    let c = cell(&mut t, tr, |s| s.height = SizeValue::px(50.0));
+    t.doc.block(c, |s| s.height = SizeValue::percent(200.0));
+    let f = t.run(400.0, 400.0);
+    assert_eq!(rect(&f, tr).height, 50.0);
+    assert_eq!(rect(&f, c).height, 50.0);
+}
+
 #[test]
 fn table_width_distributes_to_columns() {
     let mut t = T::new();

@@ -2702,6 +2702,9 @@
   "/pointerevents/pointerevent_pointerout_no_pointer_movement.html": [
    "Layout change under a stationary pointer (a new element appears) fires boundary events and no pointermove event"
   ],
+  "/quirks/percentage-height-calculation.html": [
+   "The percentage height calculation quirk, <img id=test src=\"{png}\" height=100%>"
+  ],
   "/referrer-policy/4K+1/gen/top.http-rp/no-referrer-when-downgrade/fetch.http.html": [
    "Referrer Policy: Expects stripped-referrer for fetch to cross-http origin and keep-origin redirection from http context.",
    "Referrer Policy: Expects stripped-referrer for fetch to cross-http origin and no-redirect redirection from http context.",

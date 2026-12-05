@@ -4545,6 +4545,8 @@ fn compute_vertical<S: Style>(
     deferred: &mut Vec<(f32, f32, bool)>,
     out: &mut Vec<VBox>,
 ) -> bool {
+    // (whether the box counts for the line's height itself, not through its content)
+    let own = has_metrics;
     for n in nodes {
         match n {
             LNode::Box {
@@ -4722,6 +4724,16 @@ fn compute_vertical<S: Style>(
                         deferred.push((h, above, va == VerticalAlign::Top));
                     }
                 }
+            }
+            LNode::Break { .. } if quirk && !own && has_metrics => {
+                // (a break in a box that does not count itself, on a line its content already
+                // has bounds on, is zero high at the box's baseline: the box's zero line-height,
+                // Quirks Mode §3.3)
+                out.push(VBox {
+                    baseline: parent.baseline,
+                    top: parent.baseline,
+                    bottom: parent.baseline,
+                });
             }
             LNode::Break { item, .. } => {
                 out.push(parent);
@@ -5094,7 +5106,13 @@ fn place_nodes<S: Style>(
                 let b = cx.tree.b(it.box_id);
                 if b.kind == BoxKind::LineBreak && !empty_line {
                     if let Some(font) = it.font {
-                        let (a, d) = (font.metrics.ascent, font.metrics.descent);
+                        // (zero high where its box has no height of its own in quirks mode:
+                        // `compute_vertical`)
+                        let (a, d) = if v.top == v.bottom {
+                            (0.0, 0.0)
+                        } else {
+                            (font.metrics.ascent, font.metrics.descent)
+                        };
                         let bl = line_baseline + v.baseline;
                         let frag = Arc::new(Fragment {
                             size: Size::new(0.0, a + d),

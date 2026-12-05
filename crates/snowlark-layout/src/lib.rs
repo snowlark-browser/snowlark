@@ -873,9 +873,10 @@ impl<S: Style> LayoutTree<S> {
         fn rects<S: Style, P: lookup::Place>(
             found: &[(P, P, &Fragment<S>)],
             node: NodeId,
-            wrappers: &rustc_hash::FxHashMap<BoxId, Rect>,
+            tree: &crate::boxes::BoxTree<S>,
             map: impl Fn(P, Rect) -> Rect,
         ) -> Vec<Rect> {
+            let wrappers = &tree.split_wrappers;
             let mut out = Vec::new();
             for (own_place, placed, f) in found {
                 let own = f.node() == Some(node);
@@ -894,6 +895,15 @@ impl<S: Style> LayoutTree<S> {
                 else {
                     continue;
                 };
+                // (one rect per block: not the inner box of the block's own element, a table's
+                // grid box inside its wrapper box)
+                if b.box_id.is_some_and(|id| {
+                    tree.b(id)
+                        .parent
+                        .is_some_and(|p| tree.b(p).node.is_some() && tree.b(p).node == b.node)
+                }) {
+                    continue;
+                }
                 // (the anonymous block box that holds the block on the inline's line, CSS 2
                 // §9.2.1.1: across its containing block's content box, where the block is before its
                 // own relative offset. Its transform is left out too, as for the inline's own
@@ -911,11 +921,10 @@ impl<S: Style> LayoutTree<S> {
             out
         }
         let boxes = tree.len();
-        let wrappers = &tree.split_wrappers;
         let mut out = if transforms {
             self.lookup
                 .with_many_transformed(root, &targets, ancestors, boxes, |found| {
-                    rects(found, node, wrappers, |p: lookup::Transformed, r| {
+                    rects(found, node, tree, |p: lookup::Transformed, r| {
                         if p.any {
                             p.m.apply_rect(&r)
                         } else {
@@ -926,7 +935,7 @@ impl<S: Style> LayoutTree<S> {
         } else {
             self.lookup
                 .with_many(root, &targets, ancestors, boxes, |found| {
-                    rects(found, node, wrappers, |p: Point, r| r.translate(p.x, p.y))
+                    rects(found, node, tree, |p: Point, r| r.translate(p.x, p.y))
                 })
         };
         // (a generated block, `::before` or `::after`, between the inline's pieces: the first

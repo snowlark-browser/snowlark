@@ -372,6 +372,40 @@ fn br_has_a_client_rect_where_its_line_ends() {
     assert_eq!(t.layout.client_rects(br2), vec![r(10.0, 10.0, 0.0, 10.0)]);
 }
 
+/// Quirks Mode §3.3: in quirks mode a `<br>` in a box that does not count for the line's height
+/// itself, on a line its content already has bounds on, is zero high at the box's baseline (as the
+/// reference browser reports it: news.ycombinator.com's footer); alone on its line it gives the box
+/// its strut and its content area. In standards mode it has its box's content area.
+#[test]
+fn quirks_br_after_a_nested_box_has_no_height() {
+    for quirks in [true, false] {
+        let mut t = T::new();
+        if quirks {
+            t.doc
+                .dom
+                .set_quirks_mode(t.doc.document, QuirksMode::Quirks);
+        }
+        let r0 = t.root();
+        let p = t.doc.block(r0, |_| {});
+        let s = t.doc.span(p, |s| lh(s, 20.0));
+        t.doc.text(s, "X");
+        let br = t.doc.element(p, "br", |_| {});
+        let br2 = t.doc.element(p, "br", |_| {});
+        t.run(400.0, 400.0);
+        let first = if quirks {
+            r(10.0, 13.0, 0.0, 0.0)
+        } else {
+            r(10.0, 5.0, 0.0, 10.0)
+        };
+        assert_eq!(t.layout.client_rects(br), vec![first], "quirks {quirks}");
+        assert_eq!(
+            t.layout.client_rects(br2),
+            vec![r(0.0, 20.0, 0.0, 10.0)],
+            "quirks {quirks}"
+        );
+    }
+}
+
 fn trim(start: bool, end: bool) -> TextBoxTrim {
     TextBoxTrim { start, end }
 }
@@ -475,6 +509,26 @@ fn inline_split_around_a_block_reports_the_block_too() {
     let rects = t.layout.client_rects(a);
     assert!(rects.contains(&r(0.0, 3.0, 400.0, 20.0)), "{rects:?}");
     assert_eq!(t.layout.client_rects(d), vec![r(2.0, 3.0, 20.0, 20.0)]);
+}
+
+#[test]
+fn inline_split_around_a_table_reports_one_rect_for_it() {
+    // <span><a style="display:table; width:500px"></a></span> in 400 px: the span's rects are its
+    // two empty pieces and the anonymous block box across the containing block, not the table's
+    // grid box as well (as the reference browser reports wikipedia's picture captions).
+    let mut t = T::new();
+    let r0 = t.root();
+    let p = t.doc.block(r0, |_| {});
+    let span = t.doc.span(p, |_| {});
+    t.doc.element(span, "a", |s| {
+        s.display = Display::TABLE;
+        s.width = SizeValue::px(500.0);
+        s.height = SizeValue::px(20.0);
+    });
+    t.run(400.0, 400.0);
+    let rects = t.layout.client_rects(span);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    assert_eq!(rects[1], r(0.0, 0.0, 400.0, 20.0), "{rects:?}");
 }
 
 #[test]
