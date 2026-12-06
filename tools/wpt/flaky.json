@@ -2780,6 +2780,9 @@
   "/referrer-policy/gen/iframe.meta/always/a-tag.http.html": [
    "Referrer Policy: Expects stripped-referrer for a-tag to cross-http origin and no-redirect redirection from http context."
   ],
+  "/referrer-policy/gen/iframe.meta/default/iframe-tag.http.html": [
+   "Referrer Policy: Expects stripped-referrer for iframe-tag to same-http origin and keep-origin redirection from http context."
+  ],
   "/referrer-policy/gen/iframe.meta/never/worker-classic.http.html": [
    "Referrer Policy: Expects omitted for worker-classic to same-http origin and keep-origin redirection from http context."
   ],
@@ -2831,6 +2834,13 @@
   ],
   "/referrer-policy/gen/srcdoc.meta/no-referrer-when-downgrade/worker-module.http.html": [
    "Referrer Policy: Expects stripped-referrer for worker-module to same-http origin and no-redirect redirection from http context."
+  ],
+  "/referrer-policy/gen/srcdoc.meta/strict-origin/iframe-tag.http.html": [
+   "Referrer Policy: Expects origin for iframe-tag to same-http origin and keep-origin redirection from http context.",
+   "Referrer Policy: Expects origin for iframe-tag to same-http origin and no-redirect redirection from http context."
+  ],
+  "/referrer-policy/gen/srcdoc.meta/unsafe-url/iframe-tag.http.html": [
+   "Referrer Policy: Expects stripped-referrer for iframe-tag to same-http origin and keep-origin redirection from http context."
   ],
   "/referrer-policy/gen/top.http-rp/origin-when-cross-origin/script-tag-dynamic-import.http.html": [
    "Referrer Policy: Expects origin for script-tag-dynamic-import to cross-http origin and keep-origin redirection from http context.",
@@ -8852,9 +8862,10 @@
   "/css/CSS2/backgrounds/background-image-applies-to-012.xht",
   "/css/CSS2/backgrounds/background-image-applies-to-013.xht",
   "/css/CSS2/backgrounds/background-position-001.xht",
-  "/css/CSS2/backgrounds/background-position-029.xht"
+  "/css/CSS2/backgrounds/background-position-029.xht",
+  "/css/css-fonts/font-synthesis-weight-first-line.html"
  ],
- "built": "2026-12-01",
+ "built": "2026-12-06",
  "from": [
   "l3-base-1.jsonl",
   "l3-base-2.jsonl",
@@ -8947,7 +8958,8 @@
   "ed1-cw-r1.jsonl",
   "ed1-cw-r2.jsonl",
   "ed1-cw-r3.jsonl",
-  "gate re-check of gate-83152.jsonl"
+  "gate re-check of gate-83152.jsonl",
+  "gate re-check of gate-50940.jsonl"
  ],
  "note": "Subtests and reftests whose result differed across runs of one binary; the gate reports their losses apart."
 }
