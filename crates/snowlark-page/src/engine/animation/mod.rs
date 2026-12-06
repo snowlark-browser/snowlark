@@ -97,6 +97,8 @@ pub struct AnimationData {
     pub css_key: Option<snowlark_style::web_animations::CssKey>,
     /// Script drove it: its model leads and stylo's animation follows ([`Engine::css_follow_model`]).
     pub css_controlled: bool,
+    /// Script drove it: its CSS events come from its model ([`Engine::css_object_events`]).
+    pub css_events: Option<CssEventState>,
     /// A `CSSAnimation`'s or `CSSTransition`'s own effect, which shows stylo's keyframes and timing.
     /// While script has set another effect, stylo's animation applies nothing and the page samples
     /// the effect it set ([`Engine::css_replaced_effect_samples`]).
@@ -176,6 +178,29 @@ pub struct QueuedEvent {
     /// For CSS events: the pseudo-element's place after its originating element (CSS Animations 2
     /// §4.2: the element, then `::marker`, `::before`, `::after`).
     pub pseudo_rank: u8,
+    /// For CSS transition events: the transition's generation (when it was made; CSS Transitions 2
+    /// §5.2 sorts events of one time by composite order, an older transition first).
+    pub generation: u64,
+}
+
+/// The events of a `CSSAnimation` or `CSSTransition` that come from its own model (script drove
+/// it): its associated effect's phase and current
+/// iteration as of its last events.
+#[derive(Clone, Copy, Debug)]
+pub struct CssEventState {
+    pub phase: Phase,
+    pub iteration: Option<f64>,
+    /// The current time (ms) it had when it was last canceled, for its cancel event.
+    pub cancel_local: Option<f64>,
+    /// Its current time (ms) when last looked at while not idle: an animation that goes idle
+    /// otherwise (its timeline is cleared) was canceled there.
+    pub last_local: Option<f64>,
+    /// When a style change canceled it (ms on its document's timeline), for its cancel event.
+    pub cancel_scheduled: Option<f64>,
+    /// The scheduled time of its last event: its events stay in the order they come.
+    pub last_at: f64,
+    /// A transition's generation ([`QueuedEvent::generation`]), 0 for an animation.
+    pub generation: u64,
 }
 
 /// The engine's animation state.
@@ -204,6 +229,11 @@ pub struct AnimationState {
     pub events: Vec<QueuedEvent>,
     /// The `CSSAnimation`/`CSSTransition` objects made so far, by the animation they show.
     pub css: FxHashMap<snowlark_style::web_animations::CssKey, Handle>,
+    /// The `CSSAnimation`/`CSSTransition` objects whose events come from their own model
+    /// ([`AnimationData::css_events`]), in the order script first drove them.
+    pub css_owned: Vec<Handle>,
+    /// Script changed one of them since the last update: its events are due at the next one.
+    pub css_owned_changed: bool,
     /// Events (and their targets) queued as tasks, kept until dispatched.
     pub held: Vec<Handle>,
     /// Sample buffers kept between frames.
@@ -438,9 +468,41 @@ impl Engine {
         anim: Handle,
         f: impl FnOnce(&mut Model, &Env, &mut Vec<Note>) -> Result<R, Throw>,
     ) -> rt::Result<R> {
+        let css = self.anim(anim, |a| a.css.is_some());
+        let before = css.then(|| {
+            // (its events come from its model from now on, unless it is on a progress-based
+            // timeline)
+            let fresh = self.css_take_events(cx, anim);
+            let time = self.anim_current_time(anim);
+            self.anim_mut(anim, |a| {
+                if let Some(s) = a.css_events.as_mut().filter(|_| time.is_some()) {
+                    s.last_local = time;
+                }
+            });
+            (Engine::play_state(self, anim), time, fresh)
+        });
         let r = self.run_model(cx, anim, f);
         if self.anim(anim, |a| a.css_key.is_some()) {
             self.css_follow_model(anim);
+        }
+        // (its events come at the next update, so that a change undone before it gives none;
+        // a cancel gives its event at once, after the ones of the phase it left)
+        if let Some((was, time, fresh)) = before {
+            if self.anim(anim, |a| a.css_events.is_some()) {
+                self.animations.borrow_mut().css_owned_changed = true;
+                let now = self.anim_current_time(anim);
+                self.anim_mut(anim, |a| {
+                    if let Some(s) = a.css_events.as_mut().filter(|_| now.is_some()) {
+                        s.last_local = now;
+                    }
+                });
+            }
+            if self.css_note_cancel(anim, was, time) {
+                if let Some(fresh) = fresh {
+                    self.css_object_events_to(anim, false, fresh);
+                }
+                self.css_object_events(anim, true);
+            }
         }
         r
     }
@@ -559,7 +621,14 @@ impl Engine {
         }
         self.settle(cx, anim, false, PromiseState::Resolved);
         let current = self.anim(anim, |a| a.model.current_time(&env));
-        let scheduled = self.origin_relative_from_animation_time(anim, env.effect_end);
+        // (never after now: finish() sets the start time to now minus the end, and adding the end
+        // back can round past now, after a cancel queued now)
+        let now = env
+            .timeline_time
+            .and_then(|t| self.origin_relative(anim, t));
+        let scheduled = self
+            .origin_relative_from_animation_time(anim, env.effect_end)
+            .map(|s| now.map_or(s, |n| s.min(n)));
         self.queue_playback_event(cx, anim, "finish", current, env.timeline_time, scheduled);
     }
 
@@ -607,17 +676,26 @@ impl Engine {
                 timeline_time,
             },
         );
-        let (timeline, order) = self.anim(anim, |a| (a.timeline, a.sequence));
+        // (composite order, §5.4.1: after CSS transitions' and CSS animations' own events, CSS
+        // transitions, then CSS animations, then script animations in the global list's order)
+        let (timeline, order) = self.anim(anim, |a| {
+            let order = match &a.css {
+                Some(CssOwner::Transition { .. }) => 2,
+                Some(CssOwner::Animation { .. }) => 3,
+                None => a.sequence + 3,
+            };
+            (a.timeline, order)
+        });
         let has_document =
             timeline.is_some_and(|t| matches!(&*self.obj(t), Object::DocumentTimeline(_)));
         if has_document {
             self.animations.borrow_mut().events.push(QueuedEvent {
                 scheduled,
-                // (after CSS transitions' and CSS animations' events, §5.4.1)
-                order: order + 2,
+                order,
                 event,
                 target: anim,
                 pseudo_rank: 0,
+                generation: 0,
             });
         } else {
             // (the task keeps the event and its target until it runs)
@@ -643,11 +721,6 @@ impl Engine {
         if !self.dom().is_alive(element) {
             return;
         }
-        let interface = if e.kind.is_transition() {
-            InterfaceId::TransitionEvent
-        } else {
-            InterfaceId::AnimationEvent
-        };
         let animation = self.css_event_object(&e.key);
         let mut elapsed = e.elapsed;
         if matches!(
@@ -666,31 +739,67 @@ impl Engine {
                 }
             }
         }
+        let generation = if e.key.transition { e.key.index } else { 0 };
+        self.push_css_event(
+            element,
+            e.key.pseudo_text(),
+            e.key.name.clone(),
+            e.kind,
+            elapsed,
+            e.scheduled * 1000.0,
+            animation,
+            generation,
+            None,
+        );
+    }
+
+    /// Queues a CSS animation or transition event of `kind` at `element` (the originating element
+    /// of `pseudo`), scheduled at `scheduled` (ms on its document's timeline).
+    #[allow(clippy::too_many_arguments)]
+    fn push_css_event(
+        &self,
+        element: NodeId,
+        pseudo: String,
+        name: String,
+        kind: snowlark_style::web_animations::CssEventKind,
+        elapsed: f64,
+        scheduled: f64,
+        animation: Option<Handle>,
+        generation: u64,
+        order: Option<u64>,
+    ) {
+        let interface = if kind.is_transition() {
+            InterfaceId::TransitionEvent
+        } else {
+            InterfaceId::AnimationEvent
+        };
+        let pseudo_rank = match pseudo.as_str() {
+            "" => 0,
+            "::marker" => 1,
+            "::before" => 2,
+            "::after" => 3,
+            _ => 4,
+        };
         let fields = api::CssEventFields {
-            name: e.key.name.clone(),
+            name,
             elapsed_time: elapsed,
-            pseudo_element: e.key.pseudo_text(),
+            pseudo_element: pseudo,
             animation,
         };
         let event = self.trusted_event(
             interface,
-            e.kind.type_name(),
+            kind.type_name(),
             true,
             false,
             EventExt::CssAnimation(Box::new(fields)),
         );
         self.animations.borrow_mut().events.push(QueuedEvent {
-            scheduled: Some(e.scheduled * 1000.0),
-            order: if e.kind.is_transition() { 0 } else { 1 },
+            scheduled: Some(scheduled),
+            order: order.unwrap_or(if kind.is_transition() { 0 } else { 1 }),
             event,
             target: super::node_handle(element),
-            pseudo_rank: match e.key.pseudo_text().as_str() {
-                "" => 0,
-                "::marker" => 1,
-                "::before" => 2,
-                "::after" => 3,
-                _ => 4,
-            },
+            pseudo_rank,
+            generation,
         });
     }
 
@@ -710,6 +819,7 @@ impl Engine {
             css: None,
             css_key: None,
             css_controlled: false,
+            css_events: None,
             css_effect: None,
             css_timeline: None,
             css_seen: None,
@@ -860,15 +970,16 @@ impl Engine {
         let smil = first(smil, compositor);
         let list = {
             let st = self.animations.borrow();
-            if !st.events.is_empty() {
+            if !st.events.is_empty() || st.css_owned_changed {
                 return Some(f64::NEG_INFINITY);
             }
-            if st.list.is_empty() && st.css.is_empty() {
+            if st.list.is_empty() && st.css.is_empty() && st.css_owned.is_empty() {
                 return smil;
             }
             st.list
                 .iter()
                 .chain(st.css.values())
+                .chain(&st.css_owned)
                 .copied()
                 .collect::<Vec<_>>()
         };
@@ -936,12 +1047,13 @@ impl Engine {
     pub(crate) fn animation_work_pending(&self) -> bool {
         let list = {
             let st = self.animations.borrow();
-            if !st.events.is_empty() {
+            if !st.events.is_empty() || st.css_owned_changed {
                 return true;
             }
             st.list
                 .iter()
                 .chain(st.css.values())
+                .chain(&st.css_owned)
                 .copied()
                 .collect::<Vec<_>>()
         };
@@ -1189,6 +1301,9 @@ impl Engine {
     /// run, finished states update, replaced animations are removed, then (after a microtask
     /// checkpoint) the queued animation events are dispatched in order.
     pub(crate) fn update_animations_and_send_events(&self, cx: &mut Cx, frame_now: f64) {
+        // (each document's time at the update before: a style change since then canceled what
+        // this update finds gone)
+        let since = self.animations.borrow().doc_times.clone();
         // Update the current time of all timelines.
         let mut docs: Vec<NodeId> = {
             let st = self.animations.borrow();
@@ -1241,7 +1356,18 @@ impl Engine {
         // SVG Animations' time containers and events (SVG Animations §5.2).
         self.smil_update(cx);
         let mut list = self.animations_in_order();
-        list.extend(self.animations.borrow().css.values().copied());
+        let owned = {
+            let mut st = self.animations.borrow_mut();
+            st.css_owned_changed = false;
+            list.extend(st.css.values().copied());
+            st.css_owned.clone()
+        };
+        // (an object script drove whose CSS animation is gone still runs its model)
+        for &h in &owned {
+            if !list.contains(&h) {
+                list.push(h);
+            }
+        }
         if list.is_empty() && self.animations.borrow().events.is_empty() {
             return;
         }
@@ -1266,6 +1392,17 @@ impl Engine {
             if self.anim(a, |a| a.css_controlled && a.css_key.is_some()) {
                 self.css_follow_model(a);
             }
+        }
+        // The CSS events of the objects script drove come from their models.
+        for h in owned {
+            if !matches!(&*self.obj(h), Object::Animation(_)) {
+                continue;
+            }
+            let doc = self
+                .anim(h, |a| a.css_key.as_ref().map(|k| k.element))
+                .filter(|&e| self.dom().is_alive(e))
+                .map(|e| self.dom().node_document(e));
+            self.css_owned_update(cx, h, doc.and_then(|d| since.get(&d).copied()));
         }
         self.remove_replaced_animations(cx);
         self.animations.borrow_mut().dirty = true;
@@ -1293,6 +1430,7 @@ impl Engine {
             time.then(a.order.cmp(&b.order))
                 .then(position(a).cmp(&position(b)))
                 .then(a.pseudo_rank.cmp(&b.pseudo_rank))
+                .then(a.generation.cmp(&b.generation))
         });
         for e in events {
             self.dispatch(cx, e.event, e.target, false);
@@ -1531,6 +1669,7 @@ impl Engine {
         st.list.retain(|&a| a != h);
         st.timelines.retain(|_, &mut t| t != h);
         st.css.retain(|_, &mut a| a != h);
+        st.css_owned.retain(|&a| a != h);
     }
 
     /// The animations (and queued events) the collector must keep: animations with a pending task or
@@ -1542,6 +1681,11 @@ impl Engine {
         let dom = self.dom.try_borrow().ok()?;
         let mut pins: Vec<Handle> = st.events.iter().flat_map(|e| [e.event, e.target]).collect();
         pins.extend(&st.held);
+        // (an object whose events come from its model gives its CSS animation's events while that
+        // runs, held by script or not)
+        pins.extend(st.css_owned.iter().filter(|&&a| {
+            matches!(objects.get(a.get() as usize - 1), Some(Object::Animation(d)) if d.css_key.is_some())
+        }));
         for &a in &st.list {
             let Some(Object::Animation(d)) = objects.get(a.get() as usize - 1) else {
                 continue;

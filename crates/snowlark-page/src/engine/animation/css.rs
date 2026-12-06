@@ -12,12 +12,19 @@ use std::sync::Arc;
 use snowlark_bindings::rt::{Cx, Handle};
 use snowlark_dom::NodeId;
 use snowlark_style::web_animations::{
-    CssAxis, CssInset, CssKey, CssScroller, CssTimeline, CssTiming, RangeOffset, Timing,
+    CssAxis, CssInset, CssKey, CssScroller, CssTimeline, CssTiming, FillMode, Phase, RangeOffset,
+    Timing,
 };
+
+use snowlark_style::web_animations::CssEventKind;
 
 use super::model::{Model, PlayState};
 use super::scroll::{InsetSide, ScrollTimelineData, ViewData};
-use super::{AnimationData, CssOwner, EffectData, LazyPromise, ReplaceState};
+use super::{AnimationData, CssEventState, CssOwner, EffectData, LazyPromise, ReplaceState};
+
+/// The phase of an object's associated effect for its CSS events, its current iteration, the
+/// effect's timing and the object's current time (ms).
+pub(crate) type EventPhase = (Phase, Option<f64>, Timing, Option<f64>);
 use crate::engine::view::TimelineAxis;
 use crate::engine::{Engine, Object};
 
@@ -54,6 +61,7 @@ impl Engine {
             css: Some(css),
             css_key: Some(key.clone()),
             css_controlled: false,
+            css_events: None,
             css_effect: Some(effect),
             css_timeline: None,
             css_seen: None,
@@ -179,6 +187,12 @@ impl Engine {
             if !matches!(&*self.obj(h), Object::Animation(_)) {
                 continue;
             }
+            // (one whose events come from its model gives its own cancel event)
+            if self.anim(h, |a| a.css_events.is_some()) {
+                self.css_owned_gone(cx, h, &k);
+                self.css_object_events(h, false);
+                continue;
+            }
             self.anim_mut(h, |a| {
                 a.css_controlled = true;
                 a.css_key = None;
@@ -206,7 +220,17 @@ impl Engine {
             }
             dom.node_document(key.element)
         };
-        Some(self.css_object(doc, key))
+        let h = self.css_object(doc, key);
+        // (with the timing stylo has for it, as `getAnimations()` would show it)
+        if let Some(now) = self.document_time(doc) {
+            let timings = self
+                .with_doc_renderer(doc, |r, _| r.css_timings(now / 1000.0))
+                .unwrap_or_default();
+            if let Some(t) = timings.iter().find(|t| t.key == *key) {
+                self.css_sync(h, t);
+            }
+        }
+        Some(h)
     }
 
     /// The timeline a CSS animation of `element` with `animation-timeline: spec` runs on now
@@ -380,6 +404,297 @@ impl Engine {
                 });
             }
             self.anim_mut(h, |a| a.css_seen = Some((d.paused, d.timing)));
+        }
+    }
+
+    /// Script is about to drive the object `h` of a CSS animation or transition (one on a document
+    /// timeline: the page drives those on progress-based ones from the start): its events come from
+    /// its own model from now on (CSS Animations 2 §4.1, CSS Transitions 2 §5.2: they follow the
+    /// phase of its associated effect), going on from the phase stylo's events had reached. When
+    /// no scan saw it yet, returns its phase now ([`Engine::css_event_phase`]): the phase a scan
+    /// would have found, which a cancel before the next update passes through.
+    pub(crate) fn css_take_events(&self, cx: &mut Cx, h: Handle) -> Option<EventPhase> {
+        let key = self.anim(h, |a| {
+            a.css_key
+                .clone()
+                .filter(|_| a.css_events.is_none() && a.css_timeline.is_none())
+        })?;
+        let doc = {
+            let dom = self.dom();
+            if !dom.is_alive(key.element) {
+                return None;
+            }
+            dom.node_document(key.element)
+        };
+        // (gone since its object was last synced, its cancel event sent: it no longer stands for
+        // it, as `getAnimations()` would have found)
+        if !self
+            .with_doc_renderer(doc, |r, _| r.css_key_alive(&key))
+            .unwrap_or(false)
+        {
+            {
+                let mut st = self.animations.borrow_mut();
+                if st.css.get(&key) == Some(&h) {
+                    st.css.remove(&key);
+                }
+            }
+            self.anim_mut(h, |a| {
+                a.css_controlled = true;
+                a.css_key = None;
+            });
+            if Engine::play_state(self, h) != PlayState::Finished {
+                let _ = self.run_model(cx, h, |m, env, notes| {
+                    m.cancel(env, notes);
+                    Ok(())
+                });
+            }
+            return None;
+        }
+        let previous = self
+            .with_doc_renderer(doc, |r, _| r.css_hand_over_events(&key))
+            .flatten();
+        self.anim_mut(h, |a| {
+            a.css_events = Some(CssEventState {
+                phase: previous.map_or(Phase::Idle, |p| p.0),
+                iteration: previous.map(|p| p.1),
+                cancel_local: None,
+                last_local: None,
+                cancel_scheduled: None,
+                last_at: f64::NEG_INFINITY,
+                generation: if key.transition { key.index } else { 0 },
+            })
+        });
+        self.animations.borrow_mut().css_owned.push(h);
+        if previous.is_none() {
+            return Some(self.css_event_phase(h));
+        }
+        None
+    }
+
+    /// The phase and current iteration of the associated effect of `h`, for its CSS events: idle
+    /// while it is idle (or has no current time), and without an effect, before or after by its
+    /// current time alone (CSS Animations 2 §4.1).
+    pub(crate) fn css_event_phase(&self, h: Handle) -> EventPhase {
+        let env = self.env(h);
+        let (local, state, effect, backwards) = self.anim(h, |a| {
+            (
+                a.model.current_time(&env),
+                a.model.play_state(&env),
+                a.effect,
+                a.model.playback_rate < 0.0,
+            )
+        });
+        let timing = effect.map_or_else(Timing::default, |e| self.effective_timing(e));
+        let Some(local) = local.filter(|_| state != PlayState::Idle) else {
+            return (Phase::Idle, None, timing, None);
+        };
+        if effect.is_none() {
+            let phase = if local < 0.0 {
+                Phase::Before
+            } else {
+                Phase::After
+            };
+            return (phase, None, timing, Some(local));
+        }
+        let both = Timing {
+            fill: FillMode::Both,
+            ..timing.clone()
+        };
+        let c = both.compute_with(Some(local), backwards, false);
+        (c.phase, c.current_iteration, timing, Some(local))
+    }
+
+    /// The events of an object whose events come from its own model ([`Engine::css_take_events`]):
+    /// those its effect's phase change since its last events gives, queued for the next "update
+    /// animations and send events". Runs at each update, and when script cancels it (`canceled`:
+    /// its cancel event then follows every playback event queued at its time, the `cancel` event
+    /// first, transitions' before animations').
+    pub(crate) fn css_object_events(&self, h: Handle, canceled: bool) {
+        self.css_object_events_to(h, canceled, self.css_event_phase(h));
+    }
+
+    /// [`Engine::css_object_events`] for its effect at `now`, a phase it was in.
+    pub(crate) fn css_object_events_to(&self, h: Handle, canceled: bool, now: EventPhase) {
+        let Some((state, owner)) = self.anim(h, |a| a.css_events.zip(a.css.clone())) else {
+            return;
+        };
+        let (phase, iteration, timing, local) = now;
+        let (element, pseudo, name, transition) = match owner {
+            CssOwner::Animation {
+                element,
+                pseudo,
+                name,
+            } => (element, pseudo, name, false),
+            CssOwner::Transition {
+                element,
+                pseudo,
+                property,
+            } => (element, pseudo, property, true),
+        };
+        // (an animation that went idle without being canceled, its timeline cleared, was canceled
+        // where it last was; a transition then gives 0)
+        let cancel_local = if transition {
+            state.cancel_local
+        } else {
+            state.cancel_local.or(state.last_local)
+        };
+        let events = snowlark_style::web_animations::object_events(
+            transition,
+            state.phase,
+            phase,
+            (state.iteration, iteration),
+            &timing,
+            cancel_local,
+        );
+        self.anim_mut(h, |a| {
+            if let Some(s) = a.css_events.as_mut() {
+                s.phase = phase;
+                s.iteration = iteration;
+                if phase != Phase::Idle {
+                    s.cancel_local = None;
+                    s.cancel_scheduled = None;
+                    s.last_local = local;
+                }
+            }
+        });
+        if events.is_empty() {
+            return;
+        }
+        let doc = {
+            let dom = self.dom();
+            if !dom.is_alive(element) {
+                return;
+            }
+            dom.node_document(element)
+        };
+        let now = self.document_time(doc).unwrap_or(0.0);
+        for (kind, elapsed) in events {
+            // The scheduled event time (CSS Animations 2 §4.1): when the boundary it marks was
+            // passed, at the latest now (a cancel: when it was canceled).
+            let at = match kind {
+                CssEventKind::AnimationCancel | CssEventKind::TransitionCancel => {
+                    state.cancel_scheduled.unwrap_or(now)
+                }
+                CssEventKind::TransitionRun => self
+                    .origin_relative_from_animation_time(h, 0.0)
+                    .unwrap_or(now),
+                _ => self
+                    .origin_relative_from_animation_time(h, timing.delay + elapsed * 1000.0)
+                    .unwrap_or(now),
+            }
+            .min(now)
+            .max(self.anim(h, |a| a.css_events.map_or(f64::NEG_INFINITY, |s| s.last_at)));
+            self.anim_mut(h, |a| {
+                if let Some(s) = a.css_events.as_mut() {
+                    s.last_at = at;
+                }
+            });
+            let order = match kind {
+                CssEventKind::TransitionCancel if canceled => Some(u64::MAX - 1),
+                CssEventKind::AnimationCancel if canceled => Some(u64::MAX),
+                _ => None,
+            };
+            self.push_css_event(
+                element,
+                pseudo.clone().unwrap_or_default(),
+                name.clone(),
+                kind,
+                elapsed,
+                at,
+                Some(h),
+                state.generation,
+                order,
+            );
+        }
+    }
+
+    /// Script canceled `h` (its play state went from `was` to idle with neither a start nor a hold
+    /// time): its cancel event's elapsed time comes from `before`, its current time until then.
+    /// Returns whether it was canceled.
+    pub(crate) fn css_note_cancel(&self, h: Handle, was: PlayState, before: Option<f64>) -> bool {
+        let env = self.env(h);
+        let canceled = was != PlayState::Idle
+            && self.anim(h, |a| {
+                a.model.play_state(&env) == PlayState::Idle
+                    && a.model.start_time.is_none()
+                    && a.model.hold_time.is_none()
+            });
+        if canceled {
+            self.anim_mut(h, |a| {
+                if let Some(s) = a.css_events.as_mut() {
+                    s.cancel_local = Some(before.unwrap_or(0.0));
+                }
+            });
+        }
+        canceled
+    }
+
+    /// An object whose events come from its own model, at "update animations and send events":
+    /// when its CSS animation or transition is gone (a style change removed or canceled it, its
+    /// element left the document or stopped displaying), it no longer stands for it, and it is
+    /// canceled unless it finished (CSS Animations 2 §4.2, CSS Transitions 2 §4.1). Then its events.
+    /// `since` is the time of the update before (ms on its document's timeline): a style change
+    /// since then canceled it.
+    pub(crate) fn css_owned_update(&self, cx: &mut Cx, h: Handle, since: Option<f64>) {
+        if let Some(key) = self.anim(h, |a| a.css_key.clone()) {
+            let doc = {
+                let dom = self.dom();
+                dom.is_alive(key.element)
+                    .then(|| dom.node_document(key.element))
+            };
+            let alive = doc.is_some_and(|d| {
+                self.with_doc_renderer(d, |r, _| r.css_key_alive(&key))
+                    .unwrap_or(false)
+            });
+            if !alive {
+                self.css_owned_gone(cx, h, &key);
+                self.anim_mut(h, |a| {
+                    if let Some(s) = a.css_events.as_mut() {
+                        s.cancel_scheduled = since;
+                    }
+                });
+            }
+        }
+        self.css_object_events(h, false);
+    }
+
+    /// The CSS animation or transition `key` of the object `h` whose events come from its model is
+    /// gone: see [`Engine::css_owned_update`].
+    fn css_owned_gone(&self, cx: &mut Cx, h: Handle, key: &CssKey) {
+        let doc = {
+            let dom = self.dom();
+            dom.is_alive(key.element)
+                .then(|| dom.node_document(key.element))
+        };
+        if let Some(d) = doc {
+            self.with_doc_renderer(d, |r, _| r.css_release_events(key));
+        }
+        {
+            let mut st = self.animations.borrow_mut();
+            if st.css.get(key) == Some(&h) {
+                st.css.remove(key);
+            }
+        }
+        self.anim_mut(h, |a| {
+            a.css_controlled = true;
+            a.css_key = None;
+        });
+        let was = Engine::play_state(self, h);
+        if !matches!(was, PlayState::Finished | PlayState::Idle) {
+            // (an animation with no current time now, its timeline cleared, is canceled where it
+            // last was)
+            let before = self.anim_current_time(h).or_else(|| {
+                self.anim(h, |a| {
+                    matches!(a.css, Some(CssOwner::Animation { .. }))
+                        .then(|| a.css_events.and_then(|s| s.last_local))
+                        .flatten()
+                })
+            });
+            let _ = self.run_model(cx, h, |m, env, notes| {
+                m.cancel(env, notes);
+                Ok(())
+            });
+            self.css_note_cancel(h, was, before);
         }
     }
 

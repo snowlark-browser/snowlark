@@ -3546,6 +3546,7 @@ impl StyleEngine {
     fn scan_css_events(&mut self, dom: &Dom, data: &StyleData, now: f64) {
         let sets = self.animations.sets.read();
         let out = &mut self.css_events_out;
+        let first = out.len();
         for (key, set) in sets.iter() {
             let Some(id) = node_from_opaque(key.node) else {
                 continue;
@@ -3571,7 +3572,7 @@ impl StyleEngine {
             }
         }
         drop(sets);
-        self.css_events.finish(now, &mut self.css_events_out);
+        self.css_events.finish(now, &mut self.css_events_out, first);
         self.css_events_due = false;
     }
 
@@ -3783,7 +3784,8 @@ impl StyleEngine {
             let mut found = false;
             if key.transition {
                 for t in set.transitions.iter_mut() {
-                    if t.start_time.to_bits() != key.index
+                    // (keyed by when it was made: its start time moves as script seeks it)
+                    if t.created_at.to_bits() != key.index
                         || matches!(t.state, style::animation::AnimationState::Canceled)
                     {
                         continue;
@@ -3880,6 +3882,58 @@ impl StyleEngine {
             mark_ancestors_dirty(dom, data, key.element);
         }
         found
+    }
+
+    /// Script drove the object of the CSS animation or transition `key` names: its events come from
+    /// the object's model from now on ([`crate::web_animations::object_events`]), not from this
+    /// engine's scans. Returns its phase and current iteration as of the last scan (`None`: not seen
+    /// yet), where the object's events go on from.
+    pub fn css_hand_over_events(
+        &mut self,
+        key: &crate::web_animations::CssKey,
+    ) -> Option<(crate::web_animations::Phase, f64)> {
+        self.css_events.hand_over(key)
+    }
+
+    /// The object of `key`, whose events it gave, is gone or no longer stands for a CSS animation.
+    pub fn css_release_events(&mut self, key: &crate::web_animations::CssKey) {
+        self.css_events.release(key);
+    }
+
+    /// Whether the CSS animation or transition `key` names still runs (a style change or script did
+    /// not remove or cancel it).
+    pub fn css_key_alive(
+        &self,
+        dom: &Dom,
+        data: &StyleData,
+        key: &crate::web_animations::CssKey,
+    ) -> bool {
+        // (an element that left the document, or does not display, has its animations canceled)
+        if !dom.is_alive(key.element)
+            || !dom.is_connected(key.element)
+            || !displayed(dom, data, &self.moved, key.element)
+        {
+            return false;
+        }
+        let sets = self.animations.sets.read();
+        let Some(set) = sets.get(&AnimationSetKey::new(opaque_node(key.element), key.pseudo))
+        else {
+            return false;
+        };
+        let live = |s: &style::animation::AnimationState| {
+            !matches!(s, style::animation::AnimationState::Canceled)
+        };
+        if key.transition {
+            return set
+                .transitions
+                .iter()
+                .any(|t| t.created_at.to_bits() == key.index && live(&t.state));
+        }
+        set.animations
+            .iter()
+            .filter(|a| *a.name == *key.name)
+            .nth(key.index as usize)
+            .is_some_and(|a| live(&a.state))
     }
 
     /// Whether a CSS animation or transition event may come at a later scan: something started,

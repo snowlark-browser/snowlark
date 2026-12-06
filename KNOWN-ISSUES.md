@@ -113,9 +113,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   parsed. (ref 68)
 - **`font-size-adjust` details.** `font-size-adjust: ic-height` sizes every fallback face as 1em tall, and a few
   cases (length units, `0` with `line-height: normal`) differ. (ref 1078)
-- **Animations.** Once script replaces a CSS animation's effect or drives it (`effect`, `cancel()`, seeking), its
-  events and finished state still follow the CSS timing, and a later `animation-play-state` no longer reaches it.
-  Script animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
+- **Animations.** A CSS animation canceled by script and then seeked or played again applies nothing, its
+  `playState` read right after `animation-name: none` or `display: none` is still `running` until the next frame,
+  and a later `animation-play-state` no longer reaches one whose effect script replaced. Script animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
 - **Transitions under a transitioning parent.** An element that inherits a value its parent is transitioning
   transitions toward the parent's current, intermediate value instead of its new one, and so does an entry
   transition (`@starting-style`) inside a transitioning parent. (ref 1077)

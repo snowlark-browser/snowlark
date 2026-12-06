@@ -771,14 +771,126 @@ pub(crate) fn control_transition(t: &mut Transition, now: f64, local: f64) {
     };
 }
 
+/// The events a `CSSAnimation` or `CSSTransition` object gives when the phase of its associated
+/// effect goes from `previous` to `current` (CSS Animations 2 §4.1 and CSS Transitions 2 §5.2, the
+/// tables of "event dispatch"), with their `elapsedTime` (s), for an object whose events come from
+/// its own model rather than from stylo's animation (script drove it). `iteration` is the current
+/// iteration before and after, `timing` its effect's (the default timing without an effect), and
+/// `cancel_local` the current time it had when it was canceled (ms; `None` when it was not canceled
+/// but went idle otherwise, for example its timeline was cleared).
+pub fn object_events(
+    transition: bool,
+    previous: Phase,
+    current: Phase,
+    iteration: (Option<f64>, Option<f64>),
+    timing: &Timing,
+    cancel_local: Option<f64>,
+) -> Vec<(CssEventKind, f64)> {
+    let mut out = Vec::new();
+    let active = timing.active_duration();
+    let delay = timing.delay;
+    // (an active time with a fill mode of `both`, at the time it was canceled)
+    let cancel_elapsed = cancel_local.map_or(0.0, |t| (t - delay).clamp(0.0, active)) / 1000.0;
+    if transition {
+        if previous == current {
+            return out;
+        }
+        let from_delay = (-delay).max(0.0) / 1000.0;
+        let duration = timing.iteration_duration() / 1000.0;
+        if previous == Phase::Idle {
+            out.push((CssEventKind::TransitionRun, from_delay));
+        }
+        match (previous, current) {
+            (Phase::Idle | Phase::Before, Phase::Active | Phase::After) => {
+                out.push((CssEventKind::TransitionStart, from_delay))
+            }
+            // (progressing backwards: it starts at the end)
+            (Phase::After, Phase::Active | Phase::Before) => {
+                out.push((CssEventKind::TransitionStart, duration))
+            }
+            _ => {}
+        }
+        match (previous, current) {
+            (Phase::Active | Phase::Before | Phase::Idle, Phase::After) => {
+                out.push((CssEventKind::TransitionEnd, duration))
+            }
+            (Phase::Active | Phase::After, Phase::Before) => {
+                out.push((CssEventKind::TransitionEnd, from_delay))
+            }
+            _ => {}
+        }
+        if current == Phase::Idle && previous != Phase::After {
+            out.push((CssEventKind::TransitionCancel, cancel_elapsed));
+        }
+        return out;
+    }
+    // The interval start and end (CSS Animations 2 §4.1).
+    let interval_start = (-delay).min(active).max(0.0) / 1000.0;
+    let effect_end = (delay + active + timing.end_delay).max(0.0);
+    let interval_end = (effect_end - delay).min(active).max(0.0) / 1000.0;
+    let changed = previous != current;
+    let was_idle_or_before = matches!(previous, Phase::Idle | Phase::Before);
+    if changed
+        && ((was_idle_or_before && matches!(current, Phase::Active | Phase::After))
+            || (previous == Phase::After && matches!(current, Phase::Active | Phase::Before)))
+    {
+        let elapsed = if previous == Phase::After {
+            interval_end
+        } else {
+            interval_start
+        };
+        out.push((CssEventKind::AnimationStart, elapsed));
+    }
+    if changed
+        && (current == Phase::After
+            || (matches!(previous, Phase::Active | Phase::After) && current == Phase::Before))
+    {
+        let elapsed = if current == Phase::After {
+            interval_end
+        } else {
+            interval_start
+        };
+        out.push((CssEventKind::AnimationEnd, elapsed));
+    }
+    if changed && current == Phase::Idle && previous != Phase::After {
+        out.push((CssEventKind::AnimationCancel, cancel_elapsed));
+    }
+    if let (false, Phase::Active, (Some(before), Some(now))) = (changed, current, iteration) {
+        if before != now {
+            // (one event for every iteration boundary passed since: the first's)
+            let boundary = if before > now { now + 1.0 } else { now };
+            let elapsed = (boundary - timing.iteration_start) * timing.iteration_duration();
+            out.push((CssEventKind::AnimationIteration, elapsed / 1000.0));
+        }
+    }
+    out
+}
+
 /// The event tracker: each CSS animation's and transition's phase as of the last scan.
 #[derive(Default)]
 pub struct CssEventTracker {
     tracked: FxHashMap<CssKey, Tracked>,
     next: FxHashMap<CssKey, Tracked>,
+    /// The entries whose events their objects' models give ([`object_events`]): script drove them.
+    owned: rustc_hash::FxHashSet<CssKey>,
+    /// The timeline time (s) of the last scan.
+    last_scan: f64,
 }
 
 impl CssEventTracker {
+    /// The events of `key` come from its object from now on: its phase and current iteration as of
+    /// the last scan (`None`: not seen yet).
+    pub(crate) fn hand_over(&mut self, key: &CssKey) -> Option<(Phase, f64)> {
+        self.owned.insert(key.clone());
+        self.next.remove(key);
+        self.tracked.remove(key).map(|t| (t.phase, t.iteration))
+    }
+
+    /// The object of `key` is gone, or its animation is.
+    pub(crate) fn release(&mut self, key: &CssKey) {
+        self.owned.remove(key);
+    }
+
     /// One entry seen at this scan: the events its phase change since the last scan gives.
     pub(crate) fn see(
         &mut self,
@@ -789,6 +901,9 @@ impl CssEventTracker {
         paused: bool,
         out: &mut Vec<CssAnimationEvent>,
     ) {
+        if self.owned.contains(&key) {
+            return;
+        }
         let (phase, iteration) = phase_at(timing, local);
         let previous = self.tracked.get(&key).copied();
         let active = timing.active_duration();
@@ -896,8 +1011,9 @@ impl CssEventTracker {
     }
 
     /// Ends a scan: entries that were not seen are gone (removed by a style change, or their element
-    /// left): those that had not ended are canceled.
-    pub(crate) fn finish(&mut self, now: f64, out: &mut Vec<CssAnimationEvent>) {
+    /// left): those that had not ended are canceled. Their cancel events go before the events this
+    /// scan found from `first` on: what a style change canceled went before what it started.
+    pub(crate) fn finish(&mut self, now: f64, out: &mut Vec<CssAnimationEvent>, first: usize) {
         // Cancel events go in composite order (CSS Animations 2 §4.2): an earlier position in the
         // animation list comes first, whatever order the keys hash in.
         let mut gone: Vec<(CssKey, Tracked)> = self
@@ -906,19 +1022,21 @@ impl CssEventTracker {
             .filter(|(key, t)| !self.next.contains_key(key) && !matches!(t.phase, Phase::After))
             .collect();
         gone.sort_by_key(|(_, t)| t.position);
-        for (key, t) in gone {
-            let kind = if key.transition {
+        // (canceled after the last scan saw it: as of then, not later than what replaced it)
+        let at = self.last_scan.min(now);
+        let cancels = gone.into_iter().map(|(key, t)| CssAnimationEvent {
+            kind: if key.transition {
                 CssEventKind::TransitionCancel
             } else {
                 CssEventKind::AnimationCancel
-            };
-            out.push(CssAnimationEvent {
-                key,
-                kind,
-                elapsed: t.active_time,
-                scheduled: now,
-            });
-        }
+            },
+            key,
+            elapsed: t.active_time,
+            scheduled: at,
+        });
+        let first = first.min(out.len());
+        out.splice(first..first, cancels);
+        self.last_scan = now;
         std::mem::swap(&mut self.tracked, &mut self.next);
     }
 }
@@ -950,6 +1068,46 @@ mod tests {
         out.iter().map(|e| e.kind).collect()
     }
 
+    /// The tables of CSS Transitions 2 §5.2 and CSS Animations 2 §4.1 for an object script drives,
+    /// with the elapsed times the WPT `event-dispatch` tests expect.
+    #[test]
+    fn object_events_follow_the_event_dispatch_tables() {
+        use CssEventKind::*;
+        use Phase::*;
+        let delayed = timing(100_000.0, 100_000.0, 1.0);
+        let t = |from, to, cancel| object_events(true, from, to, (None, None), &delayed, cancel);
+        let a = |from, to, cancel| object_events(false, from, to, (None, None), &delayed, cancel);
+        assert_eq!(
+            t(Idle, After, None),
+            [
+                (TransitionRun, 0.0),
+                (TransitionStart, 0.0),
+                (TransitionEnd, 100.0)
+            ]
+        );
+        assert_eq!(
+            t(After, Before, None),
+            [(TransitionStart, 100.0), (TransitionEnd, 0.0)]
+        );
+        assert_eq!(t(Active, Idle, None), [(TransitionCancel, 0.0)]);
+        assert!(t(After, Idle, None).is_empty());
+        assert_eq!(a(After, Active, None), [(AnimationStart, 100.0)]);
+        assert_eq!(
+            a(After, Before, None),
+            [(AnimationStart, 100.0), (AnimationEnd, 0.0)]
+        );
+        // (canceled 100 ms into its active interval)
+        assert_eq!(a(Active, Idle, Some(100_100.0)), [(AnimationCancel, 0.1)]);
+        let twice = timing(0.0, 100_000.0, 2.0);
+        assert_eq!(
+            object_events(false, Active, Active, (Some(0.0), Some(1.0)), &twice, None),
+            [(AnimationIteration, 100.0)]
+        );
+        assert!(
+            object_events(false, Active, Active, (Some(1.0), Some(1.0)), &twice, None).is_empty()
+        );
+    }
+
     #[test]
     fn cancel_events_follow_the_animation_list_whatever_the_keys_hash_to() {
         let mut t = CssEventTracker::default();
@@ -963,11 +1121,11 @@ mod tests {
         for name in &names {
             t.see(keyed(name), &tm, 0.0, 100.0, false, &mut out);
         }
-        t.finish(0.1, &mut out);
+        t.finish(0.1, &mut out, 0);
         out.clear();
         // All but the last are removed by a style change.
         t.see(keyed(&names[31]), &tm, 0.0, 200.0, false, &mut out);
-        t.finish(0.2, &mut out);
+        t.finish(0.2, &mut out, 0);
         let canceled: Vec<&str> = out
             .iter()
             .filter(|e| e.kind == CssEventKind::AnimationCancel)
@@ -1005,10 +1163,10 @@ mod tests {
         let mut out = Vec::new();
         let tm = timing(0.0, 100_000.0, 2.0);
         t.see(key(false), &tm, 0.0, 50_000.0, false, &mut out);
-        t.finish(0.05, &mut out);
+        t.finish(0.05, &mut out, 0);
         out.clear();
         t.see(key(false), &tm, 0.0, 99_999.999_999_999_99, false, &mut out);
-        t.finish(0.1, &mut out);
+        t.finish(0.1, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationIteration]);
         out.clear();
         t.see(
@@ -1019,7 +1177,7 @@ mod tests {
             false,
             &mut out,
         );
-        t.finish(0.2, &mut out);
+        t.finish(0.2, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationEnd]);
         // A time clearly before the boundary is not at it.
         assert_eq!(snapped_to_boundary(&tm, 99_999.9), 99_999.9);
@@ -1032,24 +1190,24 @@ mod tests {
         let tm = timing(100.0, 1000.0, 2.0);
         // In its delay: nothing yet.
         t.see(key(false), &tm, 0.0, 50.0, false, &mut out);
-        t.finish(0.05, &mut out);
+        t.finish(0.05, &mut out, 0);
         assert!(out.is_empty());
         t.see(key(false), &tm, 0.0, 200.0, false, &mut out);
-        t.finish(0.2, &mut out);
+        t.finish(0.2, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationStart]);
         out.clear();
         t.see(key(false), &tm, 0.0, 1200.0, false, &mut out);
-        t.finish(1.2, &mut out);
+        t.finish(1.2, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationIteration]);
         assert_eq!(out[0].elapsed, 1.0);
         out.clear();
         t.see(key(false), &tm, 0.0, 2500.0, false, &mut out);
-        t.finish(2.5, &mut out);
+        t.finish(2.5, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationEnd]);
         assert_eq!(out[0].elapsed, 2.0);
         out.clear();
         // Gone after it ended: no cancel.
-        t.finish(3.0, &mut out);
+        t.finish(3.0, &mut out, 0);
         assert!(out.is_empty());
     }
 
@@ -1059,20 +1217,20 @@ mod tests {
         let mut out = Vec::new();
         let tm = timing(0.0, 1000.0, 1.0);
         t.see(key(false), &tm, 0.0, 500.0, false, &mut out);
-        t.finish(0.5, &mut out);
+        t.finish(0.5, &mut out, 0);
         out.clear();
         // Seeked back before the start: the end event says the interval's start.
         t.see(key(false), &tm, 0.0, -10.0, false, &mut out);
-        t.finish(0.5, &mut out);
+        t.finish(0.5, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationEnd]);
         assert_eq!(out[0].elapsed, 0.0);
         out.clear();
         // Back in the active phase, then canceled at 300 ms.
         t.see(key(false), &tm, 0.0, 200.0, false, &mut out);
-        t.finish(0.6, &mut out);
+        t.finish(0.6, &mut out, 0);
         out.clear();
         t.note_active(&key(false), &tm, 300.0);
-        t.finish(0.7, &mut out);
+        t.finish(0.7, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::AnimationCancel]);
         assert_eq!(out[0].elapsed, 0.3);
     }
@@ -1083,14 +1241,14 @@ mod tests {
         let mut out = Vec::new();
         let tm = timing(500.0, 1000.0, 1.0);
         t.see(key(true), &tm, 0.0, 0.0, false, &mut out);
-        t.finish(0.0, &mut out);
+        t.finish(0.0, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::TransitionRun]);
         out.clear();
         t.see(key(true), &tm, 0.0, 600.0, false, &mut out);
-        t.finish(0.6, &mut out);
+        t.finish(0.6, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::TransitionStart]);
         out.clear();
-        t.finish(0.7, &mut out);
+        t.finish(0.7, &mut out, 0);
         assert_eq!(kinds(&out), vec![CssEventKind::TransitionCancel]);
         // A transition whose whole run fits between two scans: run, start and end at once.
         let mut t = CssEventTracker::default();

@@ -3852,6 +3852,31 @@ impl Renderer {
         found
     }
 
+    /// The events of a CSS animation or transition come from its object from now on (see
+    /// [`snowlark_style::StyleEngine::css_hand_over_events`]).
+    pub fn css_hand_over_events(
+        &mut self,
+        key: &snowlark_style::web_animations::CssKey,
+    ) -> Option<(snowlark_style::web_animations::Phase, f64)> {
+        self.doc.as_deref_mut()?.engine.css_hand_over_events(key)
+    }
+
+    /// See [`snowlark_style::StyleEngine::css_release_events`].
+    pub fn css_release_events(&mut self, key: &snowlark_style::web_animations::CssKey) {
+        if let Some(doc) = self.doc.as_deref_mut() {
+            doc.engine.css_release_events(key);
+        }
+    }
+
+    /// See [`snowlark_style::StyleEngine::css_key_alive`].
+    pub fn css_key_alive(&self, key: &snowlark_style::web_animations::CssKey) -> bool {
+        let Some(doc) = self.doc.as_deref() else {
+            return false;
+        };
+        let dom = doc.dom.borrow();
+        doc.engine.css_key_alive(&dom, &doc.data, key)
+    }
+
     /// Script controls a CSS animation or transition (see [`snowlark_style::StyleEngine::css_control`]).
     pub fn css_control(
         &mut self,

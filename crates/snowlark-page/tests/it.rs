@@ -35,6 +35,7 @@ mod content_visibility;
 mod cookie_store;
 mod cross_origin;
 mod csp;
+mod css_object_events;
 mod cue;
 mod details;
 mod devtools_node;
