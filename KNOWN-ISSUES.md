@@ -169,8 +169,6 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   `sups` glyphs only; where the font has none, the text is drawn at its normal size and position. (ref 1120)
 - **Text widths in a few system fonts.** Synthesized bold of SimSun and MS PGothic is not widened, right-to-left text
   in synthesized bold is set slightly wide, and Cambria Math (the `math` generic) differs in width. (ref 1121)
-- **Emoji presentation sequences.** A character with a text glyph in the page's font, followed by U+FE0F (such as
-  ♥️ or ☺️), is drawn with that font's text glyph instead of a color emoji font. (ref 1133)
 
 ## DOM and HTML
 

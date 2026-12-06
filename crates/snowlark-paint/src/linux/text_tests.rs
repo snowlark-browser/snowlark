@@ -214,6 +214,44 @@ fn ligatures_and_kerning_follow_features() {
     assert!(with.width() < without.width());
 }
 
+/// UTS #51 §4: U+FE0F asks for the color emoji of a character the page's font has a text glyph
+/// for, U+FE0E for the text glyph of one shown as emoji.
+#[test]
+fn variation_selectors_choose_emoji_or_text_presentation() {
+    let e = engine();
+    let l = list(&e, &["Liberation Sans"], 400);
+    let colors = |text: &str| -> Vec<bool> {
+        shape(&e, text, l, 16.0)
+            .runs
+            .iter()
+            .map(|r| r.color)
+            .collect()
+    };
+    assert_eq!(colors("\u{2665}"), [false]);
+    assert_eq!(colors("\u{2665}\u{FE0F}"), [true]);
+    assert_eq!(colors("a \u{2665}\u{FE0F} b"), [false, true, false]);
+    assert_eq!(colors("1\u{FE0F}\u{20E3}"), [true]);
+    assert_eq!(colors("\u{26F9}\u{FE0F}\u{200D}\u{2640}\u{FE0F}"), [true]);
+    assert_eq!(colors("\u{1F600}"), [true]);
+    assert_eq!(colors("\u{1F600}\u{FE0E}"), [false]);
+
+    // `font-variant-emoji` asks where no selector does.
+    let emoji = e
+        .font_list(&FontQuery {
+            families: &["Liberation Sans"],
+            weight: 400,
+            style: FontStyle::Normal,
+            stretch: FontStretch::NORMAL,
+            variation: FontVariationRequest {
+                variant_emoji: VariantEmoji::Emoji,
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    assert!(shape(&e, "\u{2665}", emoji, 16.0).runs[0].color);
+    assert!(!shape(&e, "\u{2665}\u{FE0E}", emoji, 16.0).runs[0].color);
+}
+
 #[test]
 fn fallback_covers_cjk_arabic_and_emoji() {
     let e = engine();

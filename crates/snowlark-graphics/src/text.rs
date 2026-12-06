@@ -63,9 +63,10 @@ impl FontVariation {
     }
 }
 
-/// The computed values that set a web font's face beyond font matching: its variable axes beyond
-/// `font-weight` (CSS Fonts 4 §7.2, font feature and variation resolution) and whether it may be
-/// made bold or slanted (`font-synthesis`, §7.1).
+/// The computed values that set a list's faces beyond font matching: a web font's variable axes
+/// beyond `font-weight` (CSS Fonts 4 §7.2, font feature and variation resolution), whether a face
+/// may be made bold or slanted (`font-synthesis`, §7.1) and how its emoji are presented
+/// (`font-variant-emoji`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FontVariationRequest<'a> {
     /// `font-width` in percent (100 is normal): the `wdth` axis.
@@ -88,6 +89,23 @@ pub struct FontVariationRequest<'a> {
     /// font face is then used at the size that gives it the first available font's ratio of that
     /// metric to the font size, and `size-adjust` has no effect.
     pub size_adjust_basis: Option<SizeAdjustBasis>,
+    /// `font-variant-emoji`.
+    pub variant_emoji: VariantEmoji,
+}
+
+/// `font-variant-emoji` (CSS Fonts 4): the presentation of the emoji that no variation selector
+/// asks one for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum VariantEmoji {
+    /// As the fonts draw them.
+    #[default]
+    Normal,
+    /// As with U+FE0E.
+    Text,
+    /// As with U+FE0F.
+    Emoji,
+    /// As their `Emoji_Presentation` property says (UTS #51).
+    Unicode,
 }
 
 /// The font metric `font-size-adjust` compares (CSS Fonts 5 §2.5).
@@ -111,6 +129,7 @@ impl Default for FontVariationRequest<'_> {
             synthesize_weight: true,
             synthesize_style: true,
             size_adjust_basis: None,
+            variant_emoji: VariantEmoji::Normal,
         }
     }
 }
@@ -125,6 +144,7 @@ impl FontVariationRequest<'_> {
             && self.synthesize_weight == other.synthesize_weight
             && self.synthesize_style == other.synthesize_style
             && self.size_adjust_basis == other.size_adjust_basis
+            && self.variant_emoji == other.variant_emoji
             && self.settings.len() == other.settings.len()
             && self
                 .settings
@@ -144,6 +164,7 @@ impl FontVariationRequest<'_> {
         );
         h.write_u32(self.optical_size.map_or(u32::MAX, f32::to_bits));
         h.write_u8(self.size_adjust_basis.map_or(0, |b| b as u8 + 1));
+        h.write_u8(self.variant_emoji as u8);
         for s in self.settings {
             h.write(&s.tag);
             h.write_u32(s.value.to_bits());
@@ -437,6 +458,83 @@ pub fn is_mark(c: char) -> bool {
         0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200D | 0x20D0..=0x20FF
         | 0x302A..=0x302F | 0x3099..=0x309A | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F
         | 0xE0100..=0xE01EF | 0x1F3FB..=0x1F3FF)
+}
+
+/// How a variation selector asks an emoji to be drawn (UTS #51 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    /// With a color emoji glyph (U+FE0F).
+    Emoji,
+    /// With a monochrome text glyph (U+FE0E).
+    Text,
+}
+
+/// An emoji sequence that asks for a presentation: its characters are drawn by one font.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PresentationSequence {
+    /// Its length in characters.
+    pub chars: usize,
+    pub presentation: Presentation,
+}
+
+/// The emoji sequence `text` starts with, if a presentation is asked for it: by U+FE0F or
+/// U+FE0E after an emoji (UTS #51 §1.4), by a U+FE0F in an element of an emoji ZWJ sequence, or,
+/// without a selector, by `variant` (`font-variant-emoji`). An element is an `Emoji` character
+/// with its variation selector, skin tone modifier, keycap mark and tag characters. `None` when
+/// `text` starts with no emoji, or nothing asks: a selector after any other character asks for
+/// nothing.
+pub fn presentation_sequence(
+    mut text: impl Iterator<Item = char> + Clone,
+    variant: VariantEmoji,
+) -> Option<PresentationSequence> {
+    use icu_properties::props::{Emoji, EmojiPresentation};
+    let emoji = icu_properties::CodePointSetData::new::<Emoji>();
+    let first = text.next().filter(|&c| emoji.contains(c))?;
+    let mut chars = 1;
+    let (mut asks_emoji, mut asks_text) = (false, false);
+    let (mut joined, mut modified) = (false, false);
+    loop {
+        let mut ahead = text.clone();
+        match ahead.next() {
+            Some('\u{FE0F}') => asks_emoji = true,
+            Some('\u{FE0E}') => asks_text = true,
+            Some('\u{1F3FB}'..='\u{1F3FF}') => modified = true,
+            Some('\u{20E3}' | '\u{E0020}'..='\u{E007F}') => {}
+            // A zero width joiner and the next element's emoji.
+            Some('\u{200D}') if ahead.next().is_some_and(|c| emoji.contains(c)) => {
+                joined = true;
+                chars += 1;
+            }
+            _ => break,
+        }
+        chars += 1;
+        text = ahead;
+    }
+    // (text presentation is a lone emoji's: a joined sequence has none)
+    let presentation = if asks_emoji {
+        Presentation::Emoji
+    } else if asks_text {
+        (!joined).then_some(Presentation::Text)?
+    } else {
+        match variant {
+            VariantEmoji::Normal => return None,
+            VariantEmoji::Emoji => Presentation::Emoji,
+            VariantEmoji::Text => (!joined).then_some(Presentation::Text)?,
+            VariantEmoji::Unicode => {
+                let shown_as_emoji =
+                    icu_properties::CodePointSetData::new::<EmojiPresentation>().contains(first);
+                if joined || modified || shown_as_emoji {
+                    Presentation::Emoji
+                } else {
+                    Presentation::Text
+                }
+            }
+        }
+    };
+    Some(PresentationSequence {
+        chars,
+        presentation,
+    })
 }
 
 impl Default for ShapeOptions<'_> {

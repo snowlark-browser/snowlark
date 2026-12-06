@@ -18,6 +18,8 @@ rustc-hash = "2"
 smallvec = { version = "1.13", features = ["union", "const_generics"] }
 # UAX #50 Vertical_Orientation (`text-orientation: mixed`, `text::orientations`).
 unicode-vo = "0.1"
+# UTS #51's `Emoji` property (`text::presentation_sequence`).
+icu_properties = "2"
 # Image decoders (`decoders`).
 gif = "0.14"
 image-webp = "0.2"

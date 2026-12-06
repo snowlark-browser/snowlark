@@ -1756,6 +1756,16 @@ pub(crate) fn font_variation<'a>(
     };
     let italic = *style == c::FontStyle::ITALIC;
     FontVariationRequest {
+        variant_emoji: {
+            use snowlark_paint::VariantEmoji as V;
+            use style::values::computed::FontVariantEmoji as C;
+            match font.font_variant_emoji {
+                C::Normal => V::Normal,
+                C::Text => V::Text,
+                C::Emoji => V::Emoji,
+                C::Unicode => V::Unicode,
+            }
+        },
         width: font.font_width.to_percentage().0 * 100.0,
         slope,
         italic,

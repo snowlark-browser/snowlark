@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{OnceLock, RwLock};
 
 use windows::core::{implement, Interface, Result, PCWSTR};
@@ -83,6 +84,11 @@ struct FontList {
 /// Whether `ranges` (a `unicode-range`, empty for every character) has `c`.
 fn range_has(ranges: &[(u32, u32)], c: u32) -> bool {
     ranges.is_empty() || ranges.iter().any(|&(a, b)| a <= c && c <= b)
+}
+
+/// The characters of UTF-16 `text`, an unpaired surrogate as U+FFFD.
+fn chars_of(text: &[u16]) -> impl Iterator<Item = char> + Clone + '_ {
+    char::decode_utf16(text.iter().copied()).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
 }
 
 /// The code point at UTF-16 index `i` of `text` and its length in code units.
@@ -645,6 +651,7 @@ impl TextEngine {
             synthesize_weight: request.synthesize_weight,
             synthesize_style: request.synthesize_style,
             size_adjust_basis: if web { request.size_adjust_basis } else { None },
+            variant_emoji: request.variant_emoji,
             ..Default::default()
         }
     }
@@ -1021,7 +1028,9 @@ impl TextEngine {
     pub(crate) fn simple_primary(&self, list: FontListId, units: &[u16]) -> Option<FontId> {
         let state = self.state.read().unwrap();
         let l = &state.lists[list.0 as usize];
+        // (`font-variant-emoji` may give even a digit another font)
         (l.simple
+            && l.variation.request.variant_emoji == VariantEmoji::Normal
             && (l.simple_range.is_empty()
                 || units.iter().all(|&u| range_has(&l.simple_range, u as u32))))
         .then_some(l.primary)
@@ -1853,7 +1862,7 @@ impl TextEngine {
         list: FontListId,
         font_of: &mut [FontId],
     ) -> Result<()> {
-        let (families, weight, style, stretch, primary, css_faces) = {
+        let (families, weight, style, stretch, primary, css_faces, variant_emoji) = {
             let state = self.state.read().unwrap();
             let l = &state.lists[list.0 as usize];
             let families: Vec<MapFamily> = l
@@ -1872,7 +1881,16 @@ impl TextEngine {
                 })
                 .collect();
             let css_faces = Self::needs_css_face(false, &l.variation.request());
-            (families, l.weight, l.style, l.stretch, l.primary, css_faces)
+            let variant_emoji = l.variation.request.variant_emoji;
+            (
+                families,
+                l.weight,
+                l.style,
+                l.stretch,
+                l.primary,
+                css_faces,
+                variant_emoji,
+            )
         };
         let ctx = MapContext {
             source,
@@ -1884,8 +1902,138 @@ impl TextEngine {
             style,
             stretch,
             primary,
+            variant_emoji,
         };
-        self.map_range(&ctx, 0, font_of.len() as u32, 0, font_of)
+        self.map_range(&ctx, 0, font_of.len() as u32, 0, font_of)?;
+        self.map_presentation(&ctx, font_of)
+    }
+
+    /// UTS #51 §4, CSS Fonts 4 §5.3: an emoji sequence that a presentation is asked for (by
+    /// U+FE0F, U+FE0E or `font-variant-emoji`) is drawn by a font that draws it so, where one of
+    /// [`TextEngine::presentation_font`]'s does. Otherwise the mapping by the characters alone
+    /// stands.
+    fn map_presentation(&self, ctx: &MapContext, font_of: &mut [FontId]) -> Result<()> {
+        let text = ctx.text;
+        if ctx.variant_emoji == VariantEmoji::Normal
+            && !text.iter().any(|&u| matches!(u, 0xFE0E | 0xFE0F))
+        {
+            return Ok(());
+        }
+        let mut pos = 0;
+        while pos < text.len() {
+            let chars = chars_of(&text[pos..]);
+            let Some(sequence) = presentation_sequence(chars.clone(), ctx.variant_emoji) else {
+                pos += code_point_at(text, pos).1;
+                continue;
+            };
+            let end = pos
+                + chars
+                    .take(sequence.chars)
+                    .map(char::len_utf16)
+                    .sum::<usize>();
+            if let Some(font) =
+                self.presentation_font(ctx, pos..end, sequence.presentation, font_of[pos])?
+            {
+                font_of[pos..end].fill(font);
+            }
+            pos = end;
+        }
+        Ok(())
+    }
+
+    /// The font that draws the emoji sequence at `units` in `presentation`: the one mapped for it
+    /// (`mapped`), else the first family of the list, else the system's emoji or symbol font,
+    /// whichever first has every character of the sequence, with color glyphs for emoji
+    /// presentation and without them for text.
+    fn presentation_font(
+        &self,
+        ctx: &MapContext,
+        units: Range<usize>,
+        presentation: Presentation,
+        mapped: FontId,
+    ) -> Result<Option<FontId>> {
+        let color = presentation == Presentation::Emoji;
+        let suits = |font: FontId| {
+            self.face(font).is_some_and(|(_, c)| c == color)
+                && chars_of(&ctx.text[units.clone()])
+                    .filter(|&c| {
+                        // (selectors, joiners and tags need no glyph of their own)
+                        !u16::try_from(u32::from(c)).is_ok_and(is_default_ignorable)
+                            && !('\u{E0000}'..='\u{E007F}').contains(&c)
+                    })
+                    .all(|c| self.has_character(font, c.into()))
+        };
+        if suits(mapped) {
+            return Ok(Some(mapped));
+        }
+        for (level, family) in ctx.families.iter().enumerate() {
+            if let Some(font) = self.family_font(ctx, family, level, units.start)? {
+                if suits(font) {
+                    return Ok(Some(font));
+                }
+            }
+        }
+        let name = if color {
+            "Segoe UI Emoji"
+        } else {
+            "Segoe UI Symbol"
+        };
+        let Some(family) = self.find_installed(name)? else {
+            return Ok(None);
+        };
+        let family = MapFamily {
+            collection: family.collection,
+            name: family.name,
+            web: false,
+            weight: None,
+            stretch: None,
+            range: Box::default(),
+        };
+        let font = self.family_font(ctx, &family, ctx.families.len(), units.start)?;
+        Ok(font.filter(|&f| suits(f)))
+    }
+
+    /// The face `family`, at `level` of the list, gives the code point at UTF-16 index `pos`, if
+    /// the family has it (and a web font's `unicode-range` takes it).
+    fn family_font(
+        &self,
+        ctx: &MapContext,
+        family: &MapFamily,
+        level: usize,
+        pos: usize,
+    ) -> Result<Option<FontId>> {
+        let (c, len) = code_point_at(ctx.text, pos);
+        if !range_has(&family.range, c) {
+            return Ok(None);
+        }
+        let mut mapped_len = 0u32;
+        let mut mapped: Option<IDWriteFont> = None;
+        let mut scale = 1.0f32;
+        // SAFETY: as in `map_range`: the source covers the code point at `pos`, the family name is
+        // NUL-terminated and the outputs are locals.
+        unsafe {
+            self.fallback.MapCharacters(
+                ctx.source,
+                pos as u32,
+                len as u32,
+                Some(&family.collection),
+                PCWSTR(family.name.as_ptr()),
+                family.weight.unwrap_or(ctx.weight),
+                ctx.style,
+                family.stretch.unwrap_or(ctx.stretch),
+                &mut mapped_len,
+                &mut mapped,
+                &mut scale,
+            )?;
+        }
+        let Some(font) = mapped.filter(|f| is_family(f, &family.name)) else {
+            return Ok(None);
+        };
+        let mut id = self.intern(&font)?;
+        if ctx.css_faces || family.web {
+            id = self.used_face(ctx.list, level, &font, id)?;
+        }
+        Ok(Some(id))
     }
 
     fn map_range(
@@ -2084,6 +2232,8 @@ struct MapContext<'a> {
     style: DWRITE_FONT_STYLE,
     stretch: DWRITE_FONT_STRETCH,
     primary: FontId,
+    /// The list's `font-variant-emoji`.
+    variant_emoji: VariantEmoji,
 }
 
 /// A family of a list as font mapping sees it.
@@ -3260,6 +3410,111 @@ mod tests {
         assert_eq!(glyphs(&on_then_off), plain);
         let off_then_on = [FontFeature::new(b"liga", 0), FontFeature::new(b"liga", 1)];
         assert_eq!(glyphs(&off_then_on), ligated);
+    }
+
+    /// UTS #51 §4: U+FE0F asks for the color emoji of a character the page's font has a text
+    /// glyph for, U+FE0E for the text glyph of one shown as emoji, and neither is ever drawn as a
+    /// missing glyph.
+    #[test]
+    fn variation_selectors_choose_emoji_or_text_presentation() {
+        let e = engine();
+        let l = list(&e, &["Arial"], 400);
+        let family = |s: &ShapedText, r: usize| e.family_name(s.runs[r].font).unwrap();
+
+        // (Arial has U+2665 and U+263A; it lacks U+2764)
+        for text in [
+            "\u{2665}\u{FE0F}",
+            "\u{263A}\u{FE0F}",
+            "\u{2764}\u{FE0F}",
+            // A keycap, and a joined sequence.
+            "1\u{FE0F}\u{20E3}",
+            "\u{26F9}\u{FE0F}\u{200D}\u{2640}\u{FE0F}",
+        ] {
+            let s = shape(&e, text, l, 16.0);
+            assert_eq!(s.runs.len(), 1, "{text:?}");
+            assert_eq!(family(&s, 0), "Segoe UI Emoji", "{text:?}");
+            assert!(s.runs[0].color, "{text:?}");
+        }
+        // Only the sequence moves to the emoji font.
+        let s = shape(&e, "a \u{2665}\u{FE0F} 1", l, 16.0);
+        let families: Vec<String> = (0..s.runs.len()).map(|r| family(&s, r)).collect();
+        assert_eq!(families, ["Arial", "Segoe UI Emoji", "Arial"]);
+        // Without a selector, the page's font draws what it has.
+        for text in ["\u{2665}", "\u{263A}", "1"] {
+            let s = shape(&e, text, l, 16.0);
+            assert_eq!(family(&s, 0), "Arial", "{text:?}");
+        }
+
+        // Text presentation: the page's text glyph, or a symbol font's for a character that is
+        // an emoji by default.
+        for text in ["\u{263A}\u{FE0E}", "\u{1F600}\u{FE0E}", "\u{231A}\u{FE0E}"] {
+            let s = shape(&e, text, l, 16.0);
+            assert_eq!(s.runs.len(), 1, "{text:?}");
+            assert!(!s.runs[0].color, "{text:?}: {}", family(&s, 0));
+        }
+        // (and a color font the page lists is passed over for it)
+        let emoji_first = list(&e, &["Segoe UI Emoji", "Arial"], 400);
+        let s = shape(&e, "\u{263A}\u{FE0E}", emoji_first, 16.0);
+        assert_eq!(family(&s, 0), "Arial");
+
+        // A selector draws nothing of its own, whatever precedes it.
+        let width = |s: &ShapedText| s.advances.iter().sum::<f32>();
+        for (with, without) in [
+            ("a\u{FE0F}b", "ab"),
+            ("a\u{FE0E}b", "ab"),
+            ("\u{4E00}\u{FE0F}", "\u{4E00}"),
+            ("a \u{FE0F}", "a "),
+        ] {
+            let (s, plain) = (shape(&e, with, l, 16.0), shape(&e, without, l, 16.0));
+            assert!((width(&s) - width(&plain)).abs() < 0.01, "{with:?}");
+            for (&g, &advance) in s.glyphs.iter().zip(&s.advances) {
+                assert!(g != 0 || advance == 0.0, "{with:?}: {:?}", s.glyphs);
+            }
+        }
+    }
+
+    /// CSS Fonts 4 `font-variant-emoji`: the presentation of the emoji that no selector asks one
+    /// for.
+    #[test]
+    fn font_variant_emoji_presents_emoji_without_a_selector() {
+        let e = engine();
+        let colors = |variant_emoji: VariantEmoji, text: &str| -> Vec<bool> {
+            let list = e
+                .font_list(&FontQuery {
+                    families: &["Arial"],
+                    weight: 400,
+                    style: FontStyle::Normal,
+                    stretch: FontStretch::NORMAL,
+                    variation: FontVariationRequest {
+                        variant_emoji,
+                        ..Default::default()
+                    },
+                })
+                .unwrap();
+            // (through a word cache, whose simple text path must not pass fallback by)
+            let mut words = WordCache::new();
+            let mut out = ShapedText::default();
+            e.shape_cached(
+                text,
+                list,
+                &ShapeOptions::default(),
+                Some(&mut words),
+                &mut out,
+            )
+            .unwrap();
+            out.runs.iter().map(|r| r.color).collect()
+        };
+        use VariantEmoji::{Emoji, Normal, Text, Unicode};
+        assert_eq!(colors(Normal, "\u{263A}"), [false]);
+        assert_eq!(colors(Emoji, "\u{263A}"), [true]);
+        assert_eq!(colors(Emoji, "1"), [true]);
+        assert_eq!(colors(Emoji, "a"), [false]);
+        assert_eq!(colors(Text, "\u{1F600}"), [false]);
+        assert_eq!(colors(Unicode, "\u{263A}"), [false]);
+        assert_eq!(colors(Unicode, "\u{1F600}"), [true]);
+        // A selector says otherwise.
+        assert_eq!(colors(Emoji, "\u{263A}\u{FE0E}"), [false]);
+        assert_eq!(colors(Text, "\u{263A}\u{FE0F}"), [true]);
     }
 
     #[test]

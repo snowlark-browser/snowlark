@@ -192,6 +192,7 @@ struct FontList {
     /// The matched face of each family that exists, in the list's order.
     faces: Vec<FontId>,
     primary: FontId,
+    variant_emoji: VariantEmoji,
 }
 
 /// A [`FontQuery`] as a font list's key: family names compare ASCII case-insensitively.
@@ -201,6 +202,7 @@ struct ListKey {
     weight: u16,
     style: FontStyle,
     stretch: u8,
+    variant_emoji: VariantEmoji,
 }
 
 impl ListKey {
@@ -214,6 +216,7 @@ impl ListKey {
             weight: query.weight,
             style: query.style,
             stretch: query.stretch.0,
+            variant_emoji: query.variation.variant_emoji,
         }
     }
 }
@@ -941,7 +944,11 @@ impl TextEngine {
             return Ok(*id);
         }
         let id = FontListId(state.lists.len() as u32);
-        state.lists.push(FontList { faces, primary });
+        state.lists.push(FontList {
+            faces,
+            primary,
+            variant_emoji: query.variation.variant_emoji,
+        });
         state.list_keys.insert(key, id);
         Ok(id)
     }
@@ -1294,6 +1301,39 @@ impl TextEngine {
     }
 
     /// The first font of `locale`'s fallback list that has `c`.
+    fn presentation_font(
+        &self,
+        sequence: impl Iterator<Item = char> + Clone,
+        emoji: bool,
+        faces: &[(FontId, Arc<Face>)],
+    ) -> Option<FontId> {
+        // The face for the sequence has color glyphs for emoji presentation and none for text,
+        // and every character of it but the selectors, joiners and tags.
+        let suits = |face: &Face| {
+            face.color == emoji
+                && sequence
+                    .clone()
+                    .filter(|&c| {
+                        !u16::try_from(u32::from(c)).is_ok_and(is_default_ignorable_bmp)
+                            && !('\u{E0000}'..='\u{E007F}').contains(&c)
+                    })
+                    .all(|c| face.glyph(c).is_some())
+        };
+        // The first of the list's faces, else the system's emoji or symbol family.
+        if let Some((id, _)) = faces.iter().find(|(_, face)| suits(face)) {
+            return Some(*id);
+        }
+        let families: &[&str] = if emoji {
+            &["emoji"]
+        } else {
+            &["Noto Sans Symbols2", "Noto Sans Symbols", "DejaVu Sans"]
+        };
+        families
+            .iter()
+            .filter_map(|name| self.find_family(name, 400, FontStyle::Normal, FontStretch::NORMAL))
+            .find(|&id| self.face(id).is_some_and(|face| suits(&face)))
+    }
+
     fn fallback_font(&self, c: char, locale: &str) -> Option<FontId> {
         let file = {
             let mut fc = self.fc.lock().unwrap();
@@ -1386,7 +1426,7 @@ impl TextEngine {
         }
 
         // Per character: the font.
-        let (faces, primary) = {
+        let (faces, primary, variant_emoji) = {
             let state = self.state.read().unwrap();
             let l = state.lists.get(list.0 as usize).ok_or(Error::Invalid)?;
             let faces: Vec<(FontId, Arc<Face>)> = l
@@ -1394,23 +1434,35 @@ impl TextEngine {
                 .iter()
                 .map(|&id| (id, state.faces[id.0 as usize].clone()))
                 .collect();
-            (faces, l.primary)
+            (faces, l.primary, l.variant_emoji)
         };
         let mut font_of = vec![primary; n];
         let mut fallback_cache: Vec<(char, FontId)> = Vec::new();
+        // The characters before this index are a presentation sequence that has its font.
+        let mut sequence_end = 0;
         for i in 0..n {
+            if i < sequence_end {
+                continue;
+            }
             let c = chars[i].1;
+            // UTS #51 §4: a sequence that a presentation is asked for is drawn by a font that
+            // draws it so, where there is one.
+            let rest = chars[i..].iter().map(|&(_, c)| c);
+            if let Some(sequence) = presentation_sequence(rest.clone(), variant_emoji) {
+                let emoji = sequence.presentation == Presentation::Emoji;
+                if let Some(id) = self.presentation_font(rest.take(sequence.chars), emoji, &faces) {
+                    sequence_end = i + sequence.chars;
+                    font_of[i..sequence_end].fill(id);
+                    continue;
+                }
+            }
             if i > 0 && follows_previous(c) {
                 font_of[i] = font_of[i - 1];
                 continue;
             }
-            // An emoji-presentation character (or one a VS16 asks to show as emoji) takes the
-            // list's color fonts first, then the emoji family, before a text font.
-            let emoji = is_emoji_presentation(c)
-                || chars
-                    .get(i + 1)
-                    .is_some_and(|(_, next)| *next == '\u{FE0F}');
-            if emoji {
+            // An emoji-presentation character takes the list's color fonts first, then the emoji
+            // family, before a text font.
+            if is_emoji_presentation(c) {
                 if let Some((id, _)) = faces.iter().find(|(_, f)| f.color && f.glyph(c).is_some()) {
                     font_of[i] = *id;
                     continue;
@@ -1472,6 +1524,12 @@ impl TextEngine {
         if let Some(first) = script_of.iter().copied().find(|s| !weak(*s)) {
             for s in script_of.iter_mut().take_while(|s| weak(**s)) {
                 *s = first;
+            }
+        } else {
+            // With no script of its own the text's marks, selectors and joiners (Inherited) are
+            // of their base's, Common: one run, so a sequence is shaped whole.
+            for s in script_of.iter_mut().filter(|s| **s == Script::Inherited) {
+                *s = Script::Common;
             }
         }
 
