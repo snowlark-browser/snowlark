@@ -3962,6 +3962,7 @@ dependencies = [
  "dbus",
  "flate2",
  "fontdb",
+ "icu_properties",
  "icu_segmenter",
  "libc",
  "png",

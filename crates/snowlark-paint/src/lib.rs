@@ -86,6 +86,8 @@ pub mod raster_tables;
 mod soft_blur;
 #[cfg(windows)]
 mod svg_effects;
+#[cfg(windows)]
+mod system_fallback;
 mod tiling;
 #[cfg_attr(not(windows), path = "linux/timer_resolution.rs")]
 pub mod timer_resolution;

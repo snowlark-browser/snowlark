@@ -383,7 +383,7 @@ impl Engine {
                     unicode_range: or_default(&info.unicode_range, "U+0-10FFFF"),
                     feature_settings: "normal".into(),
                     variation_settings: "normal".into(),
-                    display: "auto".into(),
+                    display: or_default(&info.display, "auto"),
                     ascent_override: "normal".into(),
                     descent_override: "normal".into(),
                     line_gap_override: "normal".into(),

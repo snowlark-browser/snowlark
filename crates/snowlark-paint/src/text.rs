@@ -28,6 +28,7 @@ use crate::display_list::{FontId, GlyphOffset};
 use crate::legacy_kern::LegacyKern;
 use crate::raster::FontResolver;
 use crate::raster_tables::{FontFile, FontSource};
+use crate::system_fallback::{self, HanScript};
 use crate::text_cache::{SharedTextCaches, WordCache};
 use crate::web_font::FontLoadError;
 
@@ -351,6 +352,13 @@ impl TextEngine {
         };
         // SAFETY: IDWriteFont::HasCharacter has no preconditions.
         unsafe { f.HasCharacter(ch) }.is_ok_and(|b| b.as_bool())
+    }
+
+    /// Whether a face draws `ch`: it has a glyph for it, or for the character it draws `ch` with
+    /// ([`fallback_char`]).
+    pub(crate) fn covers(&self, font: FontId, ch: u32) -> bool {
+        self.has_character(font, ch)
+            || fallback_char(ch).is_some_and(|(other, _)| self.has_character(font, other.into()))
     }
 
     /// Changes when `font` comes to stand for another face: a raster side that holds its
@@ -1486,8 +1494,34 @@ impl TextEngine {
                 false => self.placement_face(font).unwrap_or_else(|| face.clone()),
                 true => face.clone(),
             };
+            // The characters the font has no glyph for, shaped as the ones it draws them with
+            // ([`fallback_char`]).
+            let mut spaces: Vec<(usize, FallbackWidth)> = Vec::new();
+            let mut spaced: Vec<u16> = Vec::new();
+            if wide[start..end]
+                .iter()
+                .any(|&u| fallback_char(u.into()).is_some())
+            {
+                for (i, &u) in wide[start..end].iter().enumerate() {
+                    if let Some((other, w)) = fallback_char(u.into()) {
+                        if !self.has_character(font, u.into())
+                            && self.has_character(font, other.into())
+                        {
+                            if spaced.is_empty() {
+                                spaced = wide[start..end].to_vec();
+                            }
+                            spaced[i] = other;
+                            spaces.push((i, w));
+                        }
+                    }
+                }
+            }
             let shape = RunShape {
-                units: &wide[start..end],
+                units: if spaces.is_empty() {
+                    &wide[start..end]
+                } else {
+                    &spaced
+                },
                 font,
                 face: &face,
                 placement: &placement,
@@ -1512,6 +1546,36 @@ impl TextEngine {
                 self.shape_units(&shape, &mut scratch, out, &mut run_map)?;
             }
             let count = out.glyphs.len() - g0;
+            for &(i, width) in &spaces {
+                let Some(&g) = run_map.get(i) else {
+                    continue;
+                };
+                let g = g0 + g as usize;
+                if g >= out.advances.len() {
+                    continue;
+                }
+                out.advances[g] = match width {
+                    FallbackWidth::Own => continue,
+                    FallbackWidth::Em(n) => size / n,
+                    FallbackWidth::Half => out.advances[g] / 2.0,
+                    FallbackWidth::Figure | FallbackWidth::Punctuation => {
+                        let like: &[char] = match width {
+                            FallbackWidth::Figure => {
+                                &['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+                            }
+                            _ => &['.', ','],
+                        };
+                        match like
+                            .iter()
+                            .map(|&c| self.char_advance(font, size, c))
+                            .find(|&a| a > 0.0)
+                        {
+                            Some(a) => a,
+                            None => continue,
+                        }
+                    }
+                };
+            }
             hide_default_ignorables(&wide[start..end], &face, &run_map, g0, count, out);
 
             // Clusters: a new one starts wherever the cluster map moves on.
@@ -1592,7 +1656,40 @@ impl TextEngine {
         // Per code unit: the font, the script run, the bidi level.
         let n = analysis.text.len();
         let mut font_of = vec![FontId(0); n];
-        self.map_fonts(source, &analysis.text, list, &mut font_of)?;
+        // A space or non-breaking hyphen a font has no glyph for is drawn with the glyph of another
+        // character ([`fallback_char`]): the fonts are mapped as if the text had that one there.
+        if analysis
+            .text
+            .iter()
+            .any(|&u| fallback_char(u.into()).is_some())
+        {
+            let spaced = ComObject::new(Analysis {
+                text: analysis
+                    .text
+                    .iter()
+                    .map(|&u| match fallback_char(u.into()) {
+                        Some((other, _)) => other,
+                        None => u,
+                    })
+                    .collect(),
+                locale: analysis.locale.clone(),
+                rtl: analysis.rtl,
+                scripts: RefCell::new(Vec::new()),
+                levels: RefCell::new(Vec::new()),
+                breaks: RefCell::new(Vec::new()),
+            });
+            // (DirectWrite reads the substitutes; `unicode-range` and the rest see the text itself)
+            let spaced_source: IDWriteTextAnalysisSource = spaced.to_interface();
+            self.map_fonts(
+                &spaced_source,
+                &analysis.text,
+                &analysis.locale,
+                list,
+                &mut font_of,
+            )?;
+        } else {
+            self.map_fonts(source, &analysis.text, &analysis.locale, list, &mut font_of)?;
+        }
         let base_level = if options.direction == Direction::Rtl {
             1
         } else {
@@ -1854,14 +1951,17 @@ impl TextEngine {
         tags
     }
 
-    /// Fills `font_of` (one entry per UTF-16 unit) with the font for each character.
+    /// Fills `font_of` (one entry per UTF-16 unit) with the font for each character of text in
+    /// the content language `locale` (NUL-terminated).
     fn map_fonts(
         &self,
         source: &IDWriteTextAnalysisSource,
         text: &[u16],
+        locale: &[u16],
         list: FontListId,
         font_of: &mut [FontId],
     ) -> Result<()> {
+        let locale = String::from_utf16_lossy(locale.split(|&u| u == 0).next().unwrap_or(&[]));
         let (families, weight, style, stretch, primary, css_faces, variant_emoji) = {
             let state = self.state.read().unwrap();
             let l = &state.lists[list.0 as usize];
@@ -1903,6 +2003,7 @@ impl TextEngine {
             stretch,
             primary,
             variant_emoji,
+            han: HanScript::of_locale(&locale),
         };
         self.map_range(&ctx, 0, font_of.len() as u32, 0, font_of)?;
         self.map_presentation(&ctx, font_of)
@@ -2044,27 +2145,26 @@ impl TextEngine {
         level: usize,
         font_of: &mut [FontId],
     ) -> Result<()> {
+        let Some(b) = ctx.families.get(level) else {
+            return self.map_system(ctx, start as usize, end as usize, font_of);
+        };
         let mut pos = start;
         while pos < end {
             let mut mapped_len = 0u32;
             let mut mapped: Option<IDWriteFont> = None;
             let mut scale = 1.0f32;
-            let base = ctx.families.get(level);
             // SAFETY: the source covers [0, len); the family name is NUL-terminated; outputs are
-            // locals. A null base family asks for pure system fallback.
+            // locals.
             unsafe {
                 self.fallback.MapCharacters(
                     ctx.source,
                     pos,
                     end - pos,
-                    base.map(|b| &b.collection),
-                    match base {
-                        Some(b) => PCWSTR(b.name.as_ptr()),
-                        None => PCWSTR::null(),
-                    },
-                    base.and_then(|b| b.weight).unwrap_or(ctx.weight),
+                    &b.collection,
+                    PCWSTR(b.name.as_ptr()),
+                    b.weight.unwrap_or(ctx.weight),
                     ctx.style,
-                    base.and_then(|b| b.stretch).unwrap_or(ctx.stretch),
+                    b.stretch.unwrap_or(ctx.stretch),
                     &mut mapped_len,
                     &mut mapped,
                     &mut scale,
@@ -2072,9 +2172,9 @@ impl TextEngine {
             }
             let mapped_len = mapped_len.clamp(1, end - pos);
             let piece = pos..pos + mapped_len;
-            match (&mapped, base) {
+            match &mapped {
                 // The list's family itself covers these characters.
-                (Some(font), Some(b)) if is_family(font, &b.name) => {
+                Some(font) if is_family(font, &b.name) => {
                     let mut id = self.intern(font)?;
                     if ctx.css_faces || b.web {
                         id = self.used_face(ctx.list, level, font, id)?;
@@ -2107,21 +2207,264 @@ impl TextEngine {
                     }
                 }
                 // Another family of the list may: CSS tries them in order before system fallback.
-                (_, Some(_)) => self.map_range(ctx, piece.start, piece.end, level + 1, font_of)?,
-                (Some(font), None) => {
-                    let mut id = self.intern(font)?;
-                    if ctx.css_faces {
-                        id = self.used_face(ctx.list, level, font, id)?;
-                    }
-                    font_of[piece.start as usize..piece.end as usize].fill(id);
-                }
-                // No font has them: the primary font's .notdef boxes.
-                (None, None) => font_of[piece.start as usize..piece.end as usize].fill(ctx.primary),
+                _ => self.map_range(ctx, piece.start, piece.end, level + 1, font_of)?,
             }
             pos = piece.end;
         }
         Ok(())
     }
+
+    /// Maps text no family of the list has (CSS Fonts 4 §5.1 step 6, system font fallback), as
+    /// Windows browsers do: in runs of one script, the font for the run's first character with a
+    /// script of its own (or its first character) takes every character of the run it has
+    /// ([`system_fallback::choice`]); the rest is mapped the same way again, and what the table
+    /// has no installed font for goes to DirectWrite's fallback.
+    fn map_system(
+        &self,
+        ctx: &MapContext,
+        start: usize,
+        end: usize,
+        font_of: &mut [FontId],
+    ) -> Result<()> {
+        let mut pos = start;
+        while pos < end {
+            // Control characters must show a visible glyph (CSS Text 3 §4.1): the system's
+            // fallback has pictures of them, where the table's fonts have blank glyphs.
+            let mut stop = pos;
+            while stop < end {
+                let (c, n) = code_point_at(ctx.text, stop);
+                if !is_control(c) {
+                    break;
+                }
+                stop += n;
+            }
+            if stop > pos {
+                self.map_by_system(ctx, pos as u32, stop as u32, font_of)?;
+                pos = stop;
+                continue;
+            }
+            let mut run_end = script_run_end(ctx.text, pos, end);
+            let mut i = pos;
+            while i < run_end {
+                let (c, n) = code_point_at(ctx.text, i);
+                if is_control(c) {
+                    run_end = i;
+                    break;
+                }
+                i += n;
+            }
+            self.map_system_run(ctx, pos, run_end, font_of)?;
+            pos = run_end;
+        }
+        Ok(())
+    }
+
+    fn map_system_run(
+        &self,
+        ctx: &MapContext,
+        start: usize,
+        end: usize,
+        font_of: &mut [FontId],
+    ) -> Result<()> {
+        let mut placed = vec![false; end - start];
+        while let Some(first) = placed.iter().position(|p| !p) {
+            let first = start + first;
+            // The hint: the first unplaced character with a script of its own, else the first.
+            let mut hint = first;
+            let mut i = first;
+            while i < end {
+                let (c, n) = code_point_at(ctx.text, i);
+                if !placed[i - start]
+                    && char::from_u32(c).is_some_and(system_fallback::has_likely_script)
+                {
+                    hint = i;
+                    break;
+                }
+                i += n;
+            }
+            let Some(font) = self.table_font(ctx, hint)? else {
+                // (the rest of this unplaced stretch, to the system's own fallback)
+                let stop = (first..end).find(|&i| placed[i - start]).unwrap_or(end);
+                self.map_by_system(ctx, first as u32, stop as u32, font_of)?;
+                placed[first - start..stop - start].fill(true);
+                continue;
+            };
+            let mut i = first;
+            while i < end {
+                let (c, n) = code_point_at(ctx.text, i);
+                if !placed[i - start] && (i == hint || self.covers(font, c)) {
+                    font_of[i..i + n].fill(font);
+                    placed[i - start..i - start + n].fill(true);
+                }
+                i += n;
+            }
+        }
+        Ok(())
+    }
+
+    /// The font [`system_fallback::choice`] gives the character at UTF-16 index `pos`: its first
+    /// installed family if that has the character, else the first of its wide families that has
+    /// it.
+    fn table_font(&self, ctx: &MapContext, pos: usize) -> Result<Option<FontId>> {
+        let (c, _) = code_point_at(ctx.text, pos);
+        let Some(c) = char::from_u32(c) else {
+            return Ok(None);
+        };
+        let choice = system_fallback::choice(c, ctx.han);
+        let mut first = None;
+        for name in choice.first {
+            if let Some(family) = self.find_installed(name)? {
+                first = Some(family);
+                break;
+            }
+        }
+        if let Some(family) = first {
+            if let Some(font) = self.system_family_font(ctx, family, pos)? {
+                return Ok(Some(font));
+            }
+        }
+        for name in choice.wide {
+            if let Some(family) = self.find_installed(name)? {
+                if let Some(font) = self.system_family_font(ctx, family, pos)? {
+                    return Ok(Some(font));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The face of the installed `family` for the character at `pos`, if it has it.
+    fn system_family_font(
+        &self,
+        ctx: &MapContext,
+        family: Family,
+        pos: usize,
+    ) -> Result<Option<FontId>> {
+        let family = MapFamily {
+            collection: family.collection,
+            name: family.name,
+            web: false,
+            weight: None,
+            stretch: None,
+            range: Box::default(),
+        };
+        self.family_font(ctx, &family, ctx.families.len(), pos)
+    }
+
+    /// Maps `[start, end)` by DirectWrite's system font fallback alone.
+    fn map_by_system(
+        &self,
+        ctx: &MapContext,
+        start: u32,
+        end: u32,
+        font_of: &mut [FontId],
+    ) -> Result<()> {
+        let level = ctx.families.len();
+        let mut pos = start;
+        while pos < end {
+            let mut mapped_len = 0u32;
+            let mut mapped: Option<IDWriteFont> = None;
+            let mut scale = 1.0f32;
+            // SAFETY: the source covers [0, len); outputs are locals. A null base family asks for
+            // pure system fallback.
+            unsafe {
+                self.fallback.MapCharacters(
+                    ctx.source,
+                    pos,
+                    end - pos,
+                    None,
+                    PCWSTR::null(),
+                    ctx.weight,
+                    ctx.style,
+                    ctx.stretch,
+                    &mut mapped_len,
+                    &mut mapped,
+                    &mut scale,
+                )?;
+            }
+            let mapped_len = mapped_len.clamp(1, end - pos);
+            let piece = pos as usize..(pos + mapped_len) as usize;
+            match &mapped {
+                Some(font) => {
+                    let mut id = self.intern(font)?;
+                    if ctx.css_faces {
+                        id = self.used_face(ctx.list, level, font, id)?;
+                    }
+                    font_of[piece].fill(id);
+                }
+                // No font has them: the primary font's .notdef boxes.
+                None => font_of[piece].fill(ctx.primary),
+            }
+            pos += mapped_len;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `c` is a control character (general category Cc).
+fn is_control(c: u32) -> bool {
+    c < 0x20 || (0x7F..=0x9F).contains(&c)
+}
+
+/// The width a character is drawn at by a font that has no glyph for it, with the glyph of
+/// another ([`fallback_char`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FallbackWidth {
+    /// The other glyph's own advance.
+    Own,
+    /// The em divided by this.
+    Em(f32),
+    /// The advance of the font's digits.
+    Figure,
+    /// The advance of the font's full stop.
+    Punctuation,
+    /// Half the other glyph's advance.
+    Half,
+}
+
+/// The characters that a font without a glyph of their own draws with its glyph of another, at
+/// the width each one stands for, as the OpenType shaping engines of browsers do, rather than
+/// leaving them to another font. The space characters (general category Zs) take U+0020's glyph:
+/// U+00A0 NO-BREAK SPACE at its own width, the en, em and thin spaces at fractions of the em,
+/// U+2007 FIGURE SPACE at a digit's width. U+2011 NON-BREAKING HYPHEN takes U+2010 HYPHEN's.
+pub(crate) fn fallback_char(c: u32) -> Option<(u16, FallbackWidth)> {
+    let width = match c {
+        0x2011 => return Some((0x2010, FallbackWidth::Own)),
+        0x00A0 => FallbackWidth::Own,
+        0x2001 | 0x2003 | 0x3000 => FallbackWidth::Em(1.0),
+        0x2000 | 0x2002 => FallbackWidth::Em(2.0),
+        0x2004 => FallbackWidth::Em(3.0),
+        0x2005 => FallbackWidth::Em(4.0),
+        0x205F => FallbackWidth::Em(4.5),
+        0x2009 => FallbackWidth::Em(5.0),
+        0x2006 => FallbackWidth::Em(6.0),
+        0x200A => FallbackWidth::Em(16.0),
+        0x2007 => FallbackWidth::Figure,
+        0x2008 => FallbackWidth::Punctuation,
+        0x202F => FallbackWidth::Half,
+        _ => return None,
+    };
+    Some((0x20, width))
+}
+
+/// The end of the run of one script that starts at `start` in `text`: characters of the common
+/// and inherited scripts go with the run they are in.
+fn script_run_end(text: &[u16], start: usize, end: usize) -> usize {
+    let mut script = None;
+    let mut i = start;
+    while i < end {
+        let (c, n) = code_point_at(text, i);
+        if let Some(c) = char::from_u32(c).filter(|&c| system_fallback::has_likely_script(c)) {
+            let s = system_fallback::fallback_script(c);
+            match script {
+                None => script = Some(s),
+                Some(t) if t != s => return i,
+                Some(_) => {}
+            }
+        }
+        i += n;
+    }
+    end
 }
 
 /// One run to shape: text of one font, script and direction.
@@ -2234,6 +2577,8 @@ struct MapContext<'a> {
     primary: FontId,
     /// The list's `font-variant-emoji`.
     variant_emoji: VariantEmoji,
+    /// The Han script of the content language, for [`system_fallback::choice`].
+    han: HanScript,
 }
 
 /// A family of a list as font mapping sees it.
@@ -2675,6 +3020,37 @@ mod tests {
         assert_eq!(
             width(&["No Such Family", "monospace"]),
             width(&["monospace"])
+        );
+    }
+
+    /// Text no family of the list has falls back by script as Windows browsers' table has it
+    /// (Thai to Tahoma, Georgian to Sylfaen, CJK punctuation to the Chinese UI font, symbols that
+    /// are emoji only with U+FE0F to the monochrome symbol font), not to DirectWrite's own choice.
+    #[test]
+    fn system_fallback_follows_the_script_table() {
+        let e = engine();
+        let width =
+            |text: &str, families: &[&str]| e.measure(text, list(&e, families, 400), 20.0).unwrap();
+        let thai = "ภาษาไทย";
+        assert_eq!(width(thai, &["Consolas"]), width(thai, &["Tahoma"]));
+        assert_ne!(width(thai, &["Tahoma"]), width(thai, &["Leelawadee UI"]));
+        let georgian = "ქართული";
+        assert_eq!(
+            width(georgian, &["Consolas"]),
+            width(georgian, &["Sylfaen"])
+        );
+        assert_eq!(
+            width("、。「」", &["Consolas"]),
+            width("、。「」", &["Microsoft YaHei"])
+        );
+        let symbols = "☀☂✂✔";
+        assert_eq!(
+            width(symbols, &["Consolas"]),
+            width(symbols, &["Segoe UI Symbol"])
+        );
+        assert_ne!(
+            width(symbols, &["Segoe UI Symbol"]),
+            width(symbols, &["Segoe UI Emoji"])
         );
     }
 
@@ -3213,6 +3589,33 @@ mod tests {
         // Ahem's glyphs are 1em squares.
         let shaped = shape(&e, "XX", l, 20.0);
         assert!((shaped.width() - 40.0).abs() < 0.01, "{}", shaped.width());
+    }
+
+    /// A space a font has no glyph for is drawn with its U+0020 glyph at the width that space
+    /// stands for, not taken from the list's next family: Ahem has no U+202F NARROW NO-BREAK
+    /// SPACE (half its 1em space) nor U+2007 FIGURE SPACE (a digit's 1em), the Noto Sans subset no
+    /// U+2003 EM SPACE. Ahem's U+2010 HYPHEN draws its missing U+2011 NON-BREAKING HYPHEN.
+    #[test]
+    fn spaces_a_font_lacks_are_drawn_with_its_space() {
+        let e = engine();
+        let ahem = e
+            .add_font_data(include_bytes!(
+                "../../snowlark-layout/tests/fixtures/Ahem.ttf"
+            ))
+            .unwrap();
+        let noto = e
+            .add_font_data(include_bytes!(
+                "../tests/fixtures/noto-sans-latin-400.woff2"
+            ))
+            .unwrap();
+        let a = list(&e, &[ahem.as_str(), "Arial"], 400);
+        assert_eq!(e.measure("X\u{202F}X", a, 20.0).unwrap(), 50.0);
+        assert_eq!(e.measure("X\u{2007}X", a, 20.0).unwrap(), 60.0);
+        assert_eq!(e.measure("X\u{2011}X", a, 20.0).unwrap(), 60.0);
+        let n = list(&e, &[noto.as_str(), "Arial"], 400);
+        let xx = e.measure("xx", n, 20.0).unwrap();
+        let spaced = e.measure("x\u{2003}x", n, 20.0).unwrap();
+        assert!((spaced - xx - 20.0).abs() < 0.01, "{spaced} {xx}");
     }
 
     /// Bidi isolates (Reddit's search placeholder wraps the community name in FSI...PDI) and other

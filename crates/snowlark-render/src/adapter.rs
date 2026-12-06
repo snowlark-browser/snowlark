@@ -1809,13 +1809,15 @@ pub(crate) fn generic_name(g: GenericFontFamily) -> &'static str {
 }
 
 /// The `font-family` list with `@font-face` families replaced by their loaded faces' internal names,
-/// best match first, and the UA's default (serif) after a list that names no generic family.
+/// best match first, and the UA's standard font (serif) after the list: CSS Fonts 4 §5.1 tries it
+/// for a character the list has no font for, as browsers do whether or not the list names a
+/// generic family, before system font fallback.
 pub struct FontFamilies<'a> {
     list: std::slice::Iter<'a, SingleFontFamily>,
     env: &'a StyleEnv,
     want: Wanted,
     pending: SmallVec<[&'a str; 4]>,
-    saw_generic: bool,
+    saw_serif: bool,
     done: bool,
 }
 
@@ -1829,7 +1831,7 @@ impl<'a> Iterator for FontFamilies<'a> {
             }
             match self.list.next() {
                 Some(SingleFontFamily::Generic(g)) => {
-                    self.saw_generic = true;
+                    self.saw_serif |= generic_name(*g) == "serif";
                     return Some(generic_name(*g));
                 }
                 Some(SingleFontFamily::FamilyName(f)) => {
@@ -1848,7 +1850,7 @@ impl<'a> Iterator for FontFamilies<'a> {
                         .extend(faces.iter().rev().map(|f| f.internal.as_str()));
                 }
                 None => {
-                    if !self.saw_generic && !self.done {
+                    if !self.saw_serif && !self.done {
                         self.done = true;
                         return Some("serif");
                     }
@@ -2629,7 +2631,7 @@ impl ls::Style for RenderStyle {
             env: &self.env,
             want: Wanted::of(font),
             pending: SmallVec::new(),
-            saw_generic: false,
+            saw_serif: false,
             done: false,
         }
     }

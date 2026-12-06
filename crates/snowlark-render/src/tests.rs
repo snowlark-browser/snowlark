@@ -408,11 +408,18 @@ fn fonts_and_web_font_substitution() {
         },
     );
     let a = d.s("a");
-    // Bold asks for the bold face first; the system family after; no default appended after a
-    // generic.
+    // Bold asks for the bold face first; the system family after; the standard font after a
+    // generic family too.
     assert_eq!(
         a.font_family().collect::<Vec<_>>(),
-        ["Foo", "__web_bold", "__web_regular", "Arial", "sans-serif"]
+        [
+            "Foo",
+            "__web_bold",
+            "__web_regular",
+            "Arial",
+            "sans-serif",
+            "serif"
+        ]
     );
     assert_eq!(a.font_size(), 20.0);
     assert_eq!(a.font_weight(), 700);
@@ -421,14 +428,14 @@ fn fonts_and_web_font_substitution() {
     assert_eq!(a.line_height(), LineHeight::Number(1.5));
     let b = d.s("b");
     // Case-insensitive family match; a family still loading is skipped (it hides the system font of
-    // that name).
+    // that name). The standard font (serif) follows a list with a generic family too.
     assert_eq!(
         b.font_family().collect::<Vec<_>>(),
-        ["__web_regular", "__web_bold", "monospace"]
+        ["__web_regular", "__web_bold", "monospace", "serif"]
     );
     assert_eq!(b.font_weight(), 300);
     assert_eq!(b.font_style(), snowlark_paint::FontStyle::Oblique);
-    // No generic: the default (serif) comes last.
+    // No generic: the standard font (serif) comes last as well.
     let c = d.s("c");
     assert_eq!(c.font_family().collect::<Vec<_>>(), ["Foo", "serif"]);
     let features = c.font_features().into_owned();

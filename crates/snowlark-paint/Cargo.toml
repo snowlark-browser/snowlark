@@ -45,6 +45,8 @@ dbus = "0.9"
 ring = "0.17"
 
 [target.'cfg(windows)'.dependencies]
+# Unicode scripts and emoji properties for the system font fallback table.
+icu_properties = "2"
 windows-core = "0.62"
 windows-numerics = "0.3"
 # `IAsyncOperation::join` for the PDF renderer's asynchronous calls (`pdf`).

@@ -1403,6 +1403,60 @@ fn fonts_ready_reactions_run_when_the_last_font_arrives() {
     assert!(at >= 450.0, "the load event waited for the font ({at} ms)");
 }
 
+/// CSS Fonts 4 §4.10 font display timeline: a font that comes after its face's failure period
+/// began (100 ms for `optional`, 3 s for `fallback`) is not used, the text keeps its fallback;
+/// one that comes in the swap period is swapped in. Ahem's four squares are 80px wide at 20px.
+/// The faces' `display` attributes are the rules' descriptors.
+#[test]
+fn a_font_that_comes_after_its_display_period_is_not_used() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let slow = |body: Vec<u8>| Resource {
+        delay: Duration::from_millis(500),
+        ..resource("font/ttf", body)
+    };
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: O; src: url(/o.ttf); font-display: optional }\
+                 @font-face { font-family: F; src: url(/f.ttf); font-display: fallback }\
+                 @font-face { font-family: S; src: url(/s.ttf); font-display: swap }\
+                 span { font-size: 20px; display: inline-block }</style>\
+                 <span id=o style='font-family: O, monospace'>xxxx</span>\
+                 <span id=f style='font-family: F, monospace'>xxxx</span>\
+                 <span id=s style='font-family: S, monospace'>xxxx</span>",
+            ),
+        ),
+        ("/o.ttf", slow(ahem.clone())),
+        ("/f.ttf", slow(ahem.clone())),
+        ("/s.ttf", slow(ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    let widths = eval(
+        &mut page,
+        "['o', 'f', 's'].map(id => document.getElementById(id).getBoundingClientRect().width).join()",
+    );
+    let widths: Vec<&str> = widths.split(',').collect();
+    assert_ne!(widths[0], "80", "optional: too late");
+    assert_eq!(widths[1], "80", "fallback: in its swap period");
+    assert_eq!(widths[2], "80", "swap");
+    assert_eq!(server.hits("/o.ttf"), 1);
+    // CSS-connected faces reflect the rule's descriptor (CSS Font Loading 3 §2.1).
+    assert_eq!(
+        eval(&mut page, "[...document.fonts].map(f => f.display).join()"),
+        "optional,fallback,swap"
+    );
+}
+
 /// HTML "consume a preloaded resource" for fonts: an `@font-face` source whose font a `Link:`
 /// header or a `link` element preloaded (CORS "anonymous", as the face's request is) takes the
 /// finished response at once, so the first rendering update that lays its text out uses the

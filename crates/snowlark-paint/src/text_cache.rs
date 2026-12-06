@@ -370,7 +370,7 @@ impl WordCache {
         id
     }
 
-    /// Whether the font has every character of `units` (each below [`COVERAGE_END`]).
+    /// Whether the font draws every character of `units` (each below [`COVERAGE_END`]).
     fn covers_all(&mut self, engine: &TextEngine, font: FontId, units: &[u16]) -> bool {
         let table = self
             .coverage
@@ -381,7 +381,7 @@ impl WordCache {
                 1 => true,
                 2 => false,
                 _ => {
-                    let has = engine.has_character(font, u32::from(u));
+                    let has = engine.covers(font, u32::from(u));
                     table[u as usize] = if has { 1 } else { 2 };
                     has
                 }

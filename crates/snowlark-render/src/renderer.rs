@@ -337,6 +337,25 @@ struct FaceLoad {
     started: bool,
     /// Whether it is in `document.fonts` (a script's face that is not takes no part in matching).
     in_use: bool,
+    /// When its font display timeline began: its first fetch over the network (CSS Fonts 4
+    /// §4.10; `data:` fonts are ready at once and have none).
+    load_start: Option<Instant>,
+    /// Whether its font came after the timeline's failure period began: the face loaded, but text
+    /// is not drawn with it.
+    late: bool,
+}
+
+/// How long after the font display timeline begins its failure period begins, by `font-display`
+/// value (CSS Fonts 4 §4.10: a short block period of 100 ms, then for `fallback` a swap period up
+/// to 3 s); `None` when the swap period never ends (`auto`, `block`, `swap`).
+fn failure_period_start(display: &str) -> Option<Duration> {
+    if display.eq_ignore_ascii_case("optional") {
+        Some(Duration::from_millis(100))
+    } else if display.eq_ignore_ascii_case("fallback") {
+        Some(Duration::from_secs(3))
+    } else {
+        None
+    }
 }
 
 /// How far a face's loading has come (CSS Font Loading 3 `FontFaceLoadStatus`).
@@ -357,6 +376,7 @@ pub struct FaceInfo {
     pub weight: String,
     pub stretch: String,
     pub unicode_range: String,
+    pub display: String,
     pub state: FaceState,
     pub script: bool,
 }
@@ -1992,6 +2012,22 @@ impl Renderer {
                             &f.face.style,
                             &f.face.stretch,
                         ));
+                        // A font that comes in the failure period is not swapped in: the text
+                        // keeps the fallback it was drawn with (CSS Fonts 4 §4.10).
+                        if let (Some(begun), Some(failure)) =
+                            (f.load_start, failure_period_start(&f.face.display))
+                        {
+                            if begun.elapsed() >= failure {
+                                f.late = true;
+                                if trace {
+                                    eprintln!(
+                                        "[render] font of {} came after its font-display period",
+                                        f.face.family
+                                    );
+                                }
+                                return;
+                            }
+                        }
                         let family = f.face.family.clone();
                         Self::rebuild_fonts(&self.text, &self.fonts, doc);
                         doc.env = Arc::new(StyleEnv {
@@ -2085,6 +2121,8 @@ impl Renderer {
                     script: false,
                     started: true,
                     in_use: true,
+                    load_start: None,
+                    late: false,
                 });
                 used.push(true);
                 let i = doc.faces.len() - 1;
@@ -2130,13 +2168,14 @@ impl Renderer {
         true
     }
 
-    /// Registers the loaded active faces with the font table in cascade order.
+    /// Registers the loaded active faces with the font table in cascade order (not those whose
+    /// font came too late to be used).
     fn rebuild_fonts(text: &TextEngine, fonts: &RwLock<FontAliases>, doc: &Doc) {
         let mut table = FontAliases::default();
         for (position, &i) in doc.face_order.iter().enumerate() {
             let f = &doc.faces[i];
             let family = table.family_mut(&f.face.family);
-            if let Some(web) = &f.web {
+            if let Some(web) = f.web.as_ref().filter(|_| !f.late) {
                 // (what the face's axes are clamped to and set to, CSS Fonts 4 §7.2)
                 let settings: smallvec::SmallVec<[snowlark_paint::FontVariation; 4]> = f
                     .face
@@ -2203,6 +2242,9 @@ impl Renderer {
                                 }
                             }
                             f.source = i;
+                            if f.load_start.is_none() && u.scheme() != "data" {
+                                f.load_start = Some(Instant::now());
+                            }
                             doc.fetcher.start(u, Purpose::Font { face, source: i });
                             doc.requests += 1;
                             doc.counts.fonts += 1;
@@ -5918,6 +5960,7 @@ impl Renderer {
                     weight: f.face.weight.clone(),
                     stretch: f.face.stretch.clone(),
                     unicode_range: f.face.unicode_range.clone(),
+                    display: f.face.display.clone(),
                     state: Self::face_state_of(f),
                     script: f.script,
                 }
@@ -5967,6 +6010,8 @@ impl Renderer {
             script: true,
             started: bytes.is_some(),
             in_use: false,
+            load_start: None,
+            late: false,
         };
         match internal {
             Some(Some(internal)) => {
