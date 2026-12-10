@@ -80,9 +80,9 @@ pub trait AnimationImpl {
     }
     /// readonly attribute AnimationPlayState playState;
     #[cfg(not(feature = "stubs"))]
-    fn play_state(&self, this: Handle) -> AnimationPlayState;
+    fn play_state(&self, cx: &mut Cx, this: Handle) -> Result<AnimationPlayState>;
     #[cfg(feature = "stubs")]
-    fn play_state(&self, this: Handle) -> AnimationPlayState {
+    fn play_state(&self, cx: &mut Cx, this: Handle) -> Result<AnimationPlayState> {
         rt::stub("Animation.play_state")
     }
     /// readonly attribute AnimationReplaceState replaceState;
@@ -94,9 +94,9 @@ pub trait AnimationImpl {
     }
     /// readonly attribute boolean pending;
     #[cfg(not(feature = "stubs"))]
-    fn pending(&self, this: Handle) -> bool;
+    fn pending(&self, cx: &mut Cx, this: Handle) -> Result<bool>;
     #[cfg(feature = "stubs")]
-    fn pending(&self, this: Handle) -> bool {
+    fn pending(&self, cx: &mut Cx, this: Handle) -> Result<bool> {
         rt::stub("Animation.pending")
     }
     /// readonly attribute Promise<Animation> ready;
@@ -425,13 +425,23 @@ pub(crate) fn attr_playback_rate_set<D: Dom, const LO: u16, const HI: u16>(
 }
 
 /// Getter of `readonly attribute AnimationPlayState playState;`.
-pub(crate) fn attr_play_state_get<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
-    let _prof = call.prof("get Animation.playState");
+pub(crate) fn attr_play_state_get<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "get Animation.playState");
     // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
-    let this = unsafe { call.receiver() };
-    let dom = call.state().engine::<D>();
-    let v = <D as AnimationImpl>::play_state(dom, this);
-    call.return_value(&v);
+    let this = unsafe { rt::receiver(&args.this()) };
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+    let r = {
+        let mut cx = Cx::new(scope);
+        <D as AnimationImpl>::play_state(dom, &mut cx, this)
+    };
+    let Some(v) = rt::check(scope, r) else { return };
+    let Some(js) = v.to_js(scope) else { return };
+    rv.set(js);
 }
 
 /// Getter of `readonly attribute AnimationReplaceState replaceState;`.
@@ -445,31 +455,22 @@ pub(crate) fn attr_replace_state_get<D: Dom, const LO: u16, const HI: u16>(call:
 }
 
 /// Getter of `readonly attribute boolean pending;`.
-pub(crate) fn attr_pending_get<D: Dom, const LO: u16, const HI: u16>(call: rt::Call) {
-    let _prof = call.prof("get Animation.pending");
+pub(crate) fn attr_pending_get<D: Dom, const LO: u16, const HI: u16>(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let _prof = rt::prof::enter(scope, "get Animation.pending");
     // SAFETY: this member's template has a receiver signature, which V8 checked before the call.
-    let this = unsafe { call.receiver() };
-    let dom = call.state().engine::<D>();
-    let v = <D as AnimationImpl>::pending(dom, this);
-    call.return_bool(v);
-}
-
-/// Fast API variant of the `pending` getter: called directly from optimized code.
-pub(crate) extern "C" fn attr_pending_fast<D: Dom, const LO: u16, const HI: u16>(
-    recv: v8::Local<v8::Object>,
-    options: *mut v8::fast_api::FastApiCallbackOptions,
-) -> bool {
-    // SAFETY: V8 calls this C function only as the fast path of this getter, whose signature it
-    // has checked against the receiver, with the options of the current call.
-    let Some((dom, this)) = (unsafe { rt::fast_receiver::<D>(&recv, options) }) else {
-        return Default::default();
+    let this = unsafe { rt::receiver(&args.this()) };
+    let st = rt::state(scope);
+    let dom = st.engine::<D>();
+    let r = {
+        let mut cx = Cx::new(scope);
+        <D as AnimationImpl>::pending(dom, &mut cx, this)
     };
-    // SAFETY: `options` is the pointer V8 passed to this fast call.
-    unsafe {
-        rt::fast_guard(options, || -> bool {
-            <D as AnimationImpl>::pending(dom, this)
-        })
-    }
+    let Some(v) = rt::check(scope, r) else { return };
+    rv.set_bool(v);
 }
 
 /// Getter of `readonly attribute Promise<Animation> ready;`.
@@ -921,10 +922,6 @@ impl<D: Dom, const LO: u16, const HI: u16> Fast<D, LO, HI> {
             attr_playback_rate_fast::<D, LO, HI> as *const std::ffi::c_void,
             &rt::FAST_GETTER_F64,
         )];
-    pub(crate) const PENDING: &'static [v8::fast_api::CFunction] = &[v8::fast_api::CFunction::new(
-        attr_pending_fast::<D, LO, HI> as *const std::ffi::c_void,
-        &rt::FAST_GETTER_BOOL,
-    )];
 }
 
 /// `constructor(optional AnimationEffect? effect = null, optional AnimationTimeline? timeline);`
@@ -1110,7 +1107,7 @@ pub(crate) fn template<'s, D: Dom>(
     {
         let g = rt::getter(
             scope,
-            rt::light_builder(super::animation::attr_play_state_get::<D, LO, HI>),
+            rt::builder(super::animation::attr_play_state_get::<D, LO, HI>),
             "playState",
             Some(sig),
             None,
@@ -1134,10 +1131,10 @@ pub(crate) fn template<'s, D: Dom>(
     {
         let g = rt::getter(
             scope,
-            rt::light_builder(super::animation::attr_pending_get::<D, LO, HI>),
+            rt::builder(super::animation::attr_pending_get::<D, LO, HI>),
             "pending",
             Some(sig),
-            Some(super::animation::Fast::<D, LO, HI>::PENDING),
+            None,
             options,
         );
         let s = None;

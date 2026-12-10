@@ -183,29 +183,66 @@ impl Engine {
                 .collect()
         };
         for (k, h) in gone {
-            self.animations.borrow_mut().css.remove(&k);
-            if !matches!(&*self.obj(h), Object::Animation(_)) {
-                continue;
-            }
-            // (one whose events come from its model gives its own cancel event)
-            if self.anim(h, |a| a.css_events.is_some()) {
-                self.css_owned_gone(cx, h, &k);
-                self.css_object_events(h, false);
-                continue;
-            }
-            self.anim_mut(h, |a| {
-                a.css_controlled = true;
-                a.css_key = None;
-            });
-            // A finished animation stays finished; one a style change removed is canceled.
-            if Engine::play_state(self, h) != PlayState::Finished {
-                let _ = self.run_model(cx, h, |m, env, notes| {
-                    m.cancel(env, notes);
-                    Ok(())
-                });
-            }
+            self.css_gone(cx, h, &k);
         }
         out
+    }
+
+    /// The object `h` of the CSS animation or transition `key` names, which a style change removed
+    /// (or which finished): it no longer stands for it, and becomes idle unless it finished.
+    fn css_gone(&self, cx: &mut Cx, h: Handle, key: &CssKey) {
+        {
+            let mut st = self.animations.borrow_mut();
+            if st.css.get(key) == Some(&h) {
+                st.css.remove(key);
+            }
+        }
+        if !matches!(&*self.obj(h), Object::Animation(_)) {
+            return;
+        }
+        // (one whose events come from its model gives its own cancel event)
+        if self.anim(h, |a| a.css_events.is_some()) {
+            self.css_owned_gone(cx, h, key);
+            self.css_object_events(h, false);
+            return;
+        }
+        self.anim_mut(h, |a| {
+            a.css_controlled = true;
+            a.css_key = None;
+        });
+        // A finished animation stays finished; one a style change removed is canceled.
+        if Engine::play_state(self, h) != PlayState::Finished {
+            let _ = self.run_model(cx, h, |m, env, notes| {
+                m.cancel(env, notes);
+                Ok(())
+            });
+        }
+    }
+
+    /// CSS Animations 2 §4.2, CSS Transitions 2 §4.2: before script reads the state of the object
+    /// `h` of a CSS animation or transition, its owning element's style is updated (a change of
+    /// `animation-name`, or `display: none`, cancels it then).
+    pub(crate) fn css_flush_object(&self, cx: &mut Cx, h: Handle) {
+        // (one script drives follows its own model)
+        let Some(key) = self.anim(h, |a| a.css_key.clone().filter(|_| !a.css_controlled)) else {
+            return;
+        };
+        let doc = {
+            let dom = self.dom();
+            if !dom.is_alive(key.element) || !dom.is_connected(key.element) {
+                None
+            } else {
+                Some(dom.node_document(key.element))
+            }
+        };
+        let alive = doc.is_some_and(|doc| {
+            self.with_style(key.element, |_| ());
+            self.with_doc_renderer(doc, |r, _| r.css_key_alive(&key))
+                .unwrap_or(false)
+        });
+        if !alive {
+            self.css_gone(cx, h, &key);
+        }
     }
 
     /// The object for a CSS event's `animation` attribute.

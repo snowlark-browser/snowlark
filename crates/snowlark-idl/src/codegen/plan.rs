@@ -910,6 +910,11 @@ const THROWING_GETTERS: &[(&str, &str)] = &[
     // never throw).
     ("ValidityState", "patternMismatch"),
     ("ValidityState", "valid"),
+    // CSS Animations 2 §4.2, CSS Transitions 2 §4.2: a `CSSAnimation`'s or `CSSTransition`'s state
+    // follows its owning element's style, so these update style first, which can cancel it (they
+    // never throw).
+    ("Animation", "playState"),
+    ("Animation", "pending"),
     // HTML §7.2.5: a "SecurityError" when the associated Document is not fully active.
     ("History", "length"),
     ("History", "scrollRestoration"),

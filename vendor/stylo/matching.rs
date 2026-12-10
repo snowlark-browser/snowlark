@@ -300,7 +300,9 @@ trait PrivateMatchMethods: TElement {
         }
 
         // If we are becoming display: none, we may need to stop animations.
-        if old_display != Display::None && new_display == Display::None {
+        // (Snowlark patch 122: and while display: none, since an animation is canceled only once
+        // the previous style is display: none too.)
+        if new_display == Display::None {
             return has_animations;
         }
 
@@ -879,12 +881,38 @@ trait PrivateMatchMethods: TElement {
             } else {
                 None
             };
-            animation_set.update_animations_for_new_style::<Self>(
-                *self,
-                &shared_context,
-                base_values.as_ref().unwrap_or(new_values),
-                &mut resolver,
-            );
+            let base_values = base_values.as_ref().unwrap_or(new_values);
+            // Snowlark patch 122: an element whose style without animations is `display: none` is
+            // not being rendered: its CSS animations are canceled and none start (CSS Animations 1
+            // §3). An animation of `display` that kept its previous style displayed keeps running,
+            // and `display: none` that an animation itself gives cancels nothing (CSS Display 4
+            // §2.9).
+            let is_none = |s: &ComputedValues| s.get_box().get_display().is_none();
+            let animates_display = animation_set
+                .animations
+                .iter()
+                .any(|a| a.state != AnimationState::Canceled && a.animates_display());
+            if is_none(base_values)
+                && (!animates_display || old_values.as_deref().map_or(true, is_none))
+            {
+                if animation_set
+                    .animations
+                    .iter()
+                    .any(|a| a.state != AnimationState::Canceled)
+                {
+                    animation_set.dirty = true;
+                }
+                for animation in animation_set.animations.iter_mut() {
+                    animation.state = AnimationState::Canceled;
+                }
+            } else {
+                animation_set.update_animations_for_new_style::<Self>(
+                    *self,
+                    &shared_context,
+                    base_values,
+                    &mut resolver,
+                );
+            }
         }
 
         animation_set.update_transitions_for_new_style(

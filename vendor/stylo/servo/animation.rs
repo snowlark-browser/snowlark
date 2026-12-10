@@ -239,12 +239,13 @@ impl IntermediateComputedKeyframe {
             KeyframesStepValue::Declarations { ref block } => block,
         };
 
-        // Filter out !important, non-animatable properties, and the
-        // 'display' property (which is only animatable from SMIL).
+        // Filter out !important and non-animatable properties. (Snowlark patch: `display` is kept
+        // when display animations are enabled, CSS Display 4 §2.9.)
         let guard = block.read_with(&guard);
         for declaration in guard.normal_declaration_iter() {
             if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                if id == LonghandId::Display {
+                if id == LonghandId::Display && !crate::pref!("layout.css.display-animations.enabled")
+                {
                     continue;
                 }
 
@@ -665,6 +666,12 @@ pub struct Animation {
 }
 
 impl Animation {
+    /// Snowlark patch 122: whether the animation's keyframes set `display`.
+    pub fn animates_display(&self) -> bool {
+        self.properties_changed
+            .contains(PropertyDeclarationId::Longhand(LonghandId::Display))
+    }
+
     /// Whether or not this animation is cancelled by changes from a new style.
     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
         let new_ui = new_style.get_ui();
@@ -1514,7 +1521,11 @@ impl ElementAnimationSet {
         };
 
         // If the style of this element is display:none, then cancel all active transitions.
-        if after_change_style.get_box().get_display().is_none() {
+        // (Snowlark patch: unless `display` itself transitions to `none`, CSS Transitions 2 §3
+        // `transition-behavior: allow-discrete`: the element keeps its box, and its other
+        // transitions run, until that transition ends.)
+        let display_none = after_change_style.get_box().get_display().is_none();
+        if display_none && !might_need_transitions_update {
             self.cancel_active_transitions();
             return;
         }
@@ -1522,6 +1533,7 @@ impl ElementAnimationSet {
         if !might_need_transitions_update {
             return;
         }
+        let first_new = self.transitions.len();
 
         // We convert old values into `before-change-style` here.
         if self.has_active_transition() || self.has_active_animation() {
@@ -1559,6 +1571,22 @@ impl ElementAnimationSet {
             transition.state = AnimationState::Canceled;
             self.dirty = true;
         }
+
+        // (Snowlark patch: an element that becomes `display: none` without a running transition
+        // of `display` itself starts none and cancels the others.)
+        if display_none && !self.has_running_display_transition() {
+            self.transitions.truncate(first_new);
+            self.cancel_active_transitions();
+        }
+    }
+
+    /// Whether a transition of `display` is pending or running.
+    fn has_running_display_transition(&self) -> bool {
+        self.transitions.iter().any(|t| {
+            matches!(t.state, AnimationState::Pending | AnimationState::Running)
+                && t.property_animation.property_id()
+                    == PropertyDeclarationId::Longhand(LonghandId::Display)
+        })
     }
 
     fn start_transition_if_applicable(

@@ -761,6 +761,14 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    from every bucket and matched in full with the selector crate's hypothetical originating element (selectors
    patch 4), right after the document's author rules, at the style attribute's place among them. Elements of
    different files' cues do not share styles.
+122. **Animating `display` and `content-visibility` in the servo build** (CSS Display 4 §2.9, CSS Contain 3 §4.5,
+   CSS Transitions 2 §3; `servo/animation.rs`, `properties/longhands.toml`, `properties/mod.rs`,
+   `properties/helpers/animated_properties.mako.rs`): with `layout.css.display-animations.enabled` a CSS animation's
+   keyframes keep their `display` declarations. An element whose after-change style is `display: none` keeps its
+   transitions when one of `display` itself (`transition-behavior: allow-discrete`) is pending or running; without
+   one, the transitions this style change started are dropped and the others canceled, as before.
+   `content-visibility` uses gecko's interpolation (a `hidden` end gives way to the other while 0 < p < 1) and is
+   discretely animatable as `display` is.
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

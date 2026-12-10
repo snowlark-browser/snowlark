@@ -3688,7 +3688,7 @@ impl StyleEngine {
     ) -> Vec<crate::web_animations::RawKeyframe> {
         use crate::web_animations::CompositeOperation;
         use style::properties::longhands::animation_composition::computed_value::single_value::T as Composition;
-        use style::properties::{LonghandId, PropertyDeclarationId};
+        use style::properties::PropertyDeclarationId;
         use style::stylesheets::keyframes_rule::KeyframesStepValue;
         use style_traits::ToCss;
         let Some(style) = data.styles_arc(element) else {
@@ -3724,9 +3724,7 @@ impl StyleEngine {
                         .read_with(guard)
                         .normal_declaration_iter()
                         .filter(|d| match d.id() {
-                            PropertyDeclarationId::Longhand(l) => {
-                                l != LonghandId::Display && l.is_animatable()
-                            }
+                            PropertyDeclarationId::Longhand(l) => l.is_animatable(),
                             PropertyDeclarationId::Custom(_) => true,
                         })
                         .map(|d| {
@@ -4354,7 +4352,12 @@ impl StyleEngine {
                     self.css_events_due = true;
                     return false;
                 }
-                if crate::animations::update_set(set, prev, now) {
+                let own_none = data
+                    .styles(id)
+                    .is_some_and(|s| s.get_box().display.is_none());
+                // (a `display: none` element restyles each frame until its restyle canceled what
+                // it has, a paused animation included)
+                if crate::animations::update_set(set, prev, now) || own_none {
                     dirty.push(id);
                 }
                 !set.is_empty()
@@ -5214,18 +5217,19 @@ const DEFERRED_PRUNE_MIN: usize = 1024;
 /// The size of [`StyleEngine`]'s `style` text cache at which it is first pruned.
 const STYLE_TEXT_PRUNE_MIN: usize = 64;
 
-/// Whether an element has a style that displays (CSS Animations 1 §3: `display: none` on it or an
-/// ancestor cancels its animations; elements inside such a subtree have no style).
-/// Whether the element `id` is rendered as far as styles tell (not `display: none`). One without
-/// styles is not, unless DOM's move (`moveBefore`, in `moved`) moved it or an ancestor since the last
-/// restyle and its nearest styled flat-tree ancestor is rendered: the move kept it connected, and
-/// its animations with it, and the next restyle styles it.
+/// Whether the animations of the element `id` may still run as far as styles tell (CSS Animations 1
+/// §3: `display: none` on an ancestor cancels them; elements inside such a subtree have no style).
+/// One with a style may: when that style is `display: none`, its restyle cancels them unless an
+/// animation gives that `display` (CSS Display 4 §2.9). One without styles may not, unless DOM's move
+/// (`moveBefore`, in `moved`) moved it or an ancestor since the last restyle and its nearest styled
+/// flat-tree ancestor is rendered: the move kept it connected, and its animations with it, and the
+/// next restyle styles it.
 fn displayed(dom: &Dom, data: &StyleData, moved: &FxHashSet<NodeId>, id: NodeId) -> bool {
     let mut n = id;
     let mut in_moved = false;
     loop {
         if let Some(s) = data.styles(n) {
-            return (n == id || in_moved) && !s.get_box().display.is_none();
+            return n == id || (in_moved && !s.get_box().display.is_none());
         }
         in_moved |= moved.contains(&n);
         if moved.is_empty() {

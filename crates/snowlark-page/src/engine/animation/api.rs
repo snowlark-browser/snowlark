@@ -362,13 +362,14 @@ impl AnimationImpl for Engine {
             Ok(())
         })
     }
-    fn play_state(&self, this: Handle) -> AnimationPlayState {
-        match Engine::play_state(self, this) {
+    fn play_state(&self, cx: &mut Cx, this: Handle) -> rt::Result<AnimationPlayState> {
+        self.css_flush_object(cx, this);
+        Ok(match Engine::play_state(self, this) {
             PlayState::Idle => AnimationPlayState::Idle,
             PlayState::Running => AnimationPlayState::Running,
             PlayState::Paused => AnimationPlayState::Paused,
             PlayState::Finished => AnimationPlayState::Finished,
-        }
+        })
     }
     fn replace_state(&self, this: Handle) -> AnimationReplaceState {
         match self.anim(this, |a| a.replace_state) {
@@ -377,8 +378,9 @@ impl AnimationImpl for Engine {
             ReplaceState::Persisted => AnimationReplaceState::Persisted,
         }
     }
-    fn pending(&self, this: Handle) -> bool {
-        self.anim(this, |a| a.model.pending())
+    fn pending(&self, cx: &mut Cx, this: Handle) -> rt::Result<bool> {
+        self.css_flush_object(cx, this);
+        Ok(self.anim(this, |a| a.model.pending()))
     }
     fn ready(&self, cx: &mut Cx, this: Handle) -> rt::Result<JsPromise> {
         self.lazy_promise(cx, this, true)

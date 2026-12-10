@@ -35,6 +35,10 @@ pub fn init() {
         set_pref!("layout.css.at-scope.enabled", true);
         // CSS Transitions 2 `@starting-style`.
         set_pref!("layout.css.starting-style-at-rules.enabled", true);
+        // CSS Display 4 §2.9 animating `display`: `@keyframes` keep their `display` declarations,
+        // and a value interpolated with `none` takes the other value for the whole interval
+        // (`display` transitions only with CSS Transitions 2 `transition-behavior: allow-discrete`).
+        set_pref!("layout.css.display-animations.enabled", true);
         // CSS Cascade 5 §6.2: the transition origin is above every other, important user-agent
         // declarations included.
         set_pref!("layout.css.transitions-override-ua", true);

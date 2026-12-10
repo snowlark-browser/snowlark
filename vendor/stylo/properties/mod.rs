@@ -723,7 +723,10 @@ impl LonghandId {
     #[inline]
     pub fn is_discrete_animatable(self) -> bool {
         // `display` is discrete but has a custom Animate impl, so it's not in the set.
-        LonghandIdSet::discrete_animatable().contains(self) || self == LonghandId::Display
+        // (Snowlark patch: `content-visibility` too, CSS Contain 3 §4.5.)
+        LonghandIdSet::discrete_animatable().contains(self)
+            || self == LonghandId::Display
+            || self == LonghandId::ContentVisibility
     }
 
     /// Converts from a LonghandId to an adequate NonCustomCSSPropertyId.

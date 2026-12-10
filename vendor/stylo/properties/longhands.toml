@@ -771,9 +771,9 @@ affects = "layout"
 type = "ContentVisibility"
 initial = "computed::ContentVisibility::Visible"
 struct = "box"
-# Snowlark patch: also the servo build (behind the preference below), SNOWLARK-PATCHES.md 16, and
-# animated discretely there (gecko's interpolation of its `visible` end is not built for servo).
-animation_type = "discrete"
+# Snowlark patch: also the servo build (behind the preference below), SNOWLARK-PATCHES.md 16. Its
+# interpolation (CSS Contain 3 §4.5: the non-`hidden` end holds while 0 < p < 1) is built for servo
+# too, and it is discretely animatable as `display` is (`LonghandId::is_discrete_animatable`).
 spec = "https://drafts.csswg.org/css-contain/#content-visibility"
 affects = "layout"
 

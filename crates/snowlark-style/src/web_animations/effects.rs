@@ -540,8 +540,8 @@ impl PropertyTrack {
 }
 
 /// The physical longhands (and custom properties) a keyframe's declarations set, against writing
-/// mode `wm`, as a block of normal declarations (`display` and properties that are not animatable
-/// left out, as for CSS animations).
+/// mode `wm`, as a block of normal declarations (properties that are not animatable left out, as
+/// for CSS animations; `display` animates, CSS Display 4 §2.9).
 fn physical_block(
     k: &Keyframe,
     wm: style::logical_geometry::WritingMode,
@@ -549,7 +549,7 @@ fn physical_block(
     let mut out = PropertyDeclarationBlock::new();
     for d in k.declarations().normal_declaration_iter() {
         if let PropertyDeclarationId::Longhand(id) = d.id() {
-            if id == LonghandId::Display || !id.is_animatable() {
+            if !id.is_animatable() {
                 continue;
             }
         }

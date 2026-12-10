@@ -44,6 +44,7 @@ mod dir_lang;
 mod disabled_controls;
 mod discarded_frames;
 mod dispatch_path;
+mod display_animation;
 mod drag_and_drop;
 mod editing;
 mod element_reflection;
