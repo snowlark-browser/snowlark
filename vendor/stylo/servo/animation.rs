@@ -1495,8 +1495,29 @@ impl ElementAnimationSet {
     ) where
         E: TElement,
     {
+        // (Snowlark patch 122: a name listed fewer times than it has live animations cancels the
+        // later ones)
+        let mut seen: Vec<(Atom, usize)> = Vec::new();
         for animation in self.animations.iter_mut() {
-            if animation.is_cancelled_in_new_style(new_style) {
+            if animation.state == AnimationState::Canceled {
+                continue;
+            }
+            let occurrence = match seen.iter_mut().find(|(n, _)| *n == animation.name) {
+                Some((_, k)) => {
+                    *k += 1;
+                    *k - 1
+                },
+                None => {
+                    seen.push((animation.name.clone(), 1));
+                    0
+                },
+            };
+            let listed = new_style
+                .get_ui()
+                .animation_name_iter()
+                .filter(|n| n.as_atom() == Some(&animation.name))
+                .count();
+            if animation.is_cancelled_in_new_style(new_style) || occurrence >= listed {
                 animation.state = AnimationState::Canceled;
             }
         }
@@ -2247,12 +2268,25 @@ pub fn maybe_start_animations<E>(
         animation_state.dirty = true;
 
         // If the animation was already present in the list for the node, just update its state.
+        // (Snowlark patch 122: a name listed more than once runs an animation for each
+        // occurrence, CSS Animations 1 §3: the n-th occurrence updates the n-th live animation of
+        // that name.)
+        let occurrence = style
+            .animation_name_iter()
+            .take(i)
+            .filter(|n| n.as_atom() == Some(name))
+            .count();
+        let mut seen = 0;
         for existing_animation in animation_state.animations.iter_mut() {
             if existing_animation.state == AnimationState::Canceled {
                 continue;
             }
 
             if new_animation.name == existing_animation.name {
+                seen += 1;
+                if seen <= occurrence {
+                    continue;
+                }
                 // (Snowlark patch 118: one that stays progress-driven takes up its new style and
                 // keeps where the page put it; one that changes between a time-based and a
                 // progress-based timeline starts again on its new one)

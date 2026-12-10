@@ -395,6 +395,8 @@ pub struct CssTiming {
     pub timing: Timing,
     pub start_time: Option<f64>,
     pub hold_time: Option<f64>,
+    /// The effect's composite operation: a CSS animation's `animation-composition`.
+    pub composite: super::CompositeOperation,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -659,6 +661,7 @@ pub(crate) fn timings(
             timing,
             start_time: (!paused).then_some(start * 1000.0),
             hold_time: paused.then_some(local),
+            composite: super::CompositeOperation::Replace,
         });
     }
 }

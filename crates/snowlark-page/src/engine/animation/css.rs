@@ -99,7 +99,10 @@ impl Engine {
             a.effect.filter(|&e| Some(e) == a.css_effect)
         });
         if let Some(e) = effect {
-            self.effect_mut(e, |e| e.timing = t.timing.clone());
+            self.effect_mut(e, |e| {
+                e.timing = t.timing.clone();
+                e.composite = t.composite;
+            });
         }
     }
 

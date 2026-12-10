@@ -768,7 +768,10 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    transitions when one of `display` itself (`transition-behavior: allow-discrete`) is pending or running; without
    one, the transitions this style change started are dropped and the others canceled, as before.
    `content-visibility` uses gecko's interpolation (a `hidden` end gives way to the other while 0 < p < 1) and is
-   discretely animatable as `display` is.
+   discretely animatable as `display` is. An element whose style without animations is `display: none` cancels
+   its CSS animations (`matching.rs`), unless one animates `display` and its previous style was displayed. A name
+   listed more than once in `animation-name` runs an animation per occurrence (the n-th occurrence updates the
+   n-th live animation of the name; fewer occurrences cancel the later ones).
 
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

@@ -3578,7 +3578,14 @@ impl StyleEngine {
 
     /// The CSS animations and transitions running now (timeline time `now`, s), with what their
     /// `CSSAnimation`/`CSSTransition` objects show.
-    pub fn css_timings(&self, dom: &Dom, now: f64) -> Vec<crate::web_animations::CssTiming> {
+    pub fn css_timings(
+        &self,
+        dom: &Dom,
+        data: &StyleData,
+        now: f64,
+    ) -> Vec<crate::web_animations::CssTiming> {
+        use crate::web_animations::CompositeOperation;
+        use style::properties::longhands::animation_composition::computed_value::single_value::T as Composition;
         let mut out = Vec::new();
         for (key, set) in self.animations.sets.read().iter() {
             let Some(id) = node_from_opaque(key.node) else {
@@ -3587,6 +3594,7 @@ impl StyleEngine {
             if !dom.is_alive(id) {
                 continue;
             }
+            let first = out.len();
             crate::web_animations::css::timings(
                 id,
                 &key.pseudo_element,
@@ -3595,6 +3603,37 @@ impl StyleEngine {
                 now,
                 &mut out,
             );
+            // CSS Animations 2 §4.2: a CSS animation's effect composites as its
+            // `animation-composition` says (the `index`-th occurrence of its name in
+            // `animation-name`); a transition's replaces.
+            let style = match &key.pseudo_element {
+                None => data.styles_arc(id),
+                Some(p) => data
+                    .slot(id)
+                    .and_then(|s| s.data.borrow().styles.pseudos.get(p).cloned()),
+            };
+            let Some(style) = style else {
+                continue;
+            };
+            let ui = style.get_ui();
+            for t in &mut out[first..] {
+                if t.key.transition {
+                    continue;
+                }
+                let position = ui
+                    .animation_name_iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.as_atom().is_some_and(|a| **a == *t.key.name))
+                    .nth(t.key.index as usize)
+                    .map(|(i, _)| i);
+                if let Some(i) = position {
+                    t.composite = match ui.animation_composition_mod(i) {
+                        Composition::Replace => CompositeOperation::Replace,
+                        Composition::Add => CompositeOperation::Add,
+                        Composition::Accumulate => CompositeOperation::Accumulate,
+                    };
+                }
+            }
         }
         out
     }

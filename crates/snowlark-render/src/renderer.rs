@@ -3989,7 +3989,7 @@ impl Renderer {
             return Vec::new();
         };
         let dom = doc.dom.borrow();
-        doc.engine.css_timings(&dom, now)
+        doc.engine.css_timings(&dom, &doc.data, now)
     }
 
     /// This document's CSS animations on progress-based timelines (see

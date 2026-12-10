@@ -4,7 +4,8 @@
 
 //! CSS Display 4 §2.9 and CSS Transitions 2 §3 (`transition-behavior: allow-discrete`): animating
 //! and transitioning `display`; CSS Contain 3 §4.5: interpolating `content-visibility`; CSS
-//! Animations 2 §4.2: a `CSSAnimation`'s state follows its owning element's style.
+//! Animations 2 §4.2: a `CSSAnimation`'s state follows its owning element's style and its
+//! `animation-*` values; CSS Animations 1 §3: one animation per name in `animation-name`.
 
 use std::time::Duration;
 
@@ -113,6 +114,47 @@ fn content_visibility_keeps_its_visible_end() {
         "getComputedStyle(document.getElementById('a')).contentVisibility",
     );
     assert_eq!(r, "visible");
+}
+
+/// A `CSSAnimation`'s effect composites as its `animation-composition` says.
+#[test]
+fn a_css_animations_effect_has_its_animation_composition() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>
+         @keyframes m { to { margin-left: 100px } }
+         @keyframes n { to { margin-top: 100px } }
+         #a { animation: m 100s, n 100s; animation-composition: replace, accumulate }
+         </style><div id=a></div>",
+    );
+    let r = eval(
+        &mut page,
+        "document.getElementById('a').getAnimations().map(a => a.effect.composite).join('|')",
+    );
+    assert_eq!(r, "replace|accumulate");
+}
+
+/// CSS Animations 1 §3: a name listed twice in `animation-name` runs two animations, and listing it
+/// once again cancels the second.
+#[test]
+fn a_name_listed_twice_runs_two_animations() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>
+         @keyframes m { to { margin-left: 100px } }
+         #a { animation: m 100s, m 50s }
+         </style><div id=a></div>",
+    );
+    let r = eval(
+        &mut page,
+        "const a = document.getElementById('a');
+         const two = a.getAnimations().map(x => x.effect.getTiming().duration).join(' ');
+         a.style.animation = 'm 100s';
+         [two, a.getAnimations().length].join('|')",
+    );
+    assert_eq!(r, "100000 50000|1");
 }
 
 /// Reading a `CSSAnimation`'s `playState` updates style first: removing its name, or making its
