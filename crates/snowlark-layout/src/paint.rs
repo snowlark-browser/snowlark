@@ -2842,7 +2842,13 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
             }
         };
         let glyphs = (&self.glyphs, &self.advances, &self.offsets);
+        // (text waiting for its web font in the block period: no glyphs, shadows of them or
+        // stroke; decorations stay)
+        let hidden = s.text_hidden();
         let draw = |out: &mut DisplayListBuilder, origin: Point, color: Color| {
+            if hidden {
+                return false;
+            }
             let added = out.text(
                 glyphs.0,
                 glyphs.1,

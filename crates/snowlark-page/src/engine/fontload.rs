@@ -19,7 +19,9 @@ use snowlark_dom::NodeId;
 use snowlark_render::{FaceInfo, FaceState};
 
 use super::cssom::FontFaceData;
+use super::events::EventExt;
 use super::{exception, Engine, Object};
+use crate::event_loop::TaskSource;
 
 /// A `FontFaceSet.load()` waiting for its faces.
 pub struct LoadWaiter {
@@ -454,16 +456,120 @@ impl Engine {
         self.cssom.borrow_mut().load_waiters.extend(keep);
     }
 
+    /// CSS Font Loading 3 §2.4: the faces of each `FontFaceSet` that began loading join its
+    /// [[LoadingFonts]] (the first fires `loading`); those that finished move to [[LoadedFonts]]
+    /// or [[FailedFonts]]; when none is loading any more and the document has loaded, the set
+    /// fires `loadingdone` (and `loadingerror` for the failed ones) and empties those lists.
+    pub(crate) fn update_font_set_events(&self) {
+        let sets: Vec<(NodeId, Handle)> = self
+            .cssom
+            .borrow()
+            .font_sets
+            .iter()
+            .map(|(d, h)| (*d, *h))
+            .collect();
+        for (doc, set) in sets {
+            let started = self
+                .with_doc_renderer(doc, |r, _| r.take_started_faces())
+                .unwrap_or_default();
+            let tracking = matches!(&*self.obj(set),
+                Object::FontFaceSet { loading, .. } if !loading.is_empty());
+            if started.is_empty() && !tracking {
+                continue;
+            }
+            if !started.is_empty() {
+                let members = self.font_set_members(set);
+                for id in started {
+                    let Some(&face) = members
+                        .iter()
+                        .find(|&&h| self.face_data(h, |d| d.rid) == Some(id))
+                    else {
+                        continue;
+                    };
+                    let first = match &mut *self.obj_mut(set) {
+                        Object::FontFaceSet { loading, .. } if !loading.contains(&face) => {
+                            loading.push(face);
+                            loading.len() == 1
+                        }
+                        _ => false,
+                    };
+                    if first {
+                        self.queue_font_set_event(set, "loading", Vec::new());
+                    }
+                }
+            }
+            let loading = match &*self.obj(set) {
+                Object::FontFaceSet { loading, .. } => loading.clone(),
+                _ => continue,
+            };
+            let mut still = Vec::new();
+            for face in loading {
+                match self.face_load_status(face) {
+                    FontFaceLoadStatus::Loaded => {
+                        if let Object::FontFaceSet { loaded, .. } = &mut *self.obj_mut(set) {
+                            loaded.push(face);
+                        }
+                    }
+                    FontFaceLoadStatus::Error => {
+                        if let Object::FontFaceSet { failed, .. } = &mut *self.obj_mut(set) {
+                            failed.push(face);
+                        }
+                    }
+                    _ => still.push(face),
+                }
+            }
+            let done = still.is_empty()
+                && self.doc_state(doc, |s| s.ready_state) != g::DocumentReadyState::Loading;
+            let (loaded, failed) = match &mut *self.obj_mut(set) {
+                Object::FontFaceSet {
+                    loading,
+                    loaded,
+                    failed,
+                    ..
+                } => {
+                    *loading = still;
+                    if !done || (loaded.is_empty() && failed.is_empty()) {
+                        continue;
+                    }
+                    (std::mem::take(loaded), std::mem::take(failed))
+                }
+                _ => continue,
+            };
+            self.queue_font_set_event(set, "loadingdone", loaded);
+            if !failed.is_empty() {
+                self.queue_font_set_event(set, "loadingerror", failed);
+            }
+        }
+    }
+
+    /// Queues a task to fire a font load event at a `FontFaceSet` (CSS Font Loading 3 §3.1).
+    fn queue_font_set_event(&self, set: Handle, type_: &'static str, faces: Vec<Handle>) {
+        self.queue_task(TaskSource::DomManipulation, move |e, cx| {
+            let ev = e.trusted_event(
+                InterfaceId::FontFaceSetLoadEvent,
+                type_,
+                false,
+                false,
+                EventExt::FontFaces(faces),
+            );
+            e.dispatch(cx, ev, set, false);
+        });
+    }
+
     pub(crate) fn font_waiters_pending(&self) -> bool {
         let c = self.cssom.borrow();
         !c.face_promises.is_empty() || !c.load_waiters.is_empty()
     }
 
+    /// Starts loading a face (CSS Font Loading 3 §2.2 `load()`): a script's, or one an
+    /// `@font-face` rule declares, which otherwise loads when text first needs it.
     fn start_face_load(&self, face: Handle) {
-        if self.face_data(face, |d| d.css) {
-            return;
-        }
-        let Some((doc, rid)) = self.ensure_renderer_face(face) else {
+        let target = if self.face_data(face, |d| d.css) {
+            self.face_data(face, |d| d.doc.zip(d.rid))
+        } else {
+            self.ensure_renderer_face(face)
+        };
+        let Some((doc, rid)) = target else {
             self.face_data(face, |d| d.status = FontFaceLoadStatus::Error);
             return;
         };
@@ -472,7 +578,7 @@ impl Engine {
                 d.status = FontFaceLoadStatus::Loading;
             }
         });
-        self.with_doc_renderer(doc, |r, _| r.load_script_face(rid));
+        self.with_doc_renderer(doc, |r, _| r.load_face(rid));
     }
 
     /// The faces `font` and `text` select among the set's members, or `None` when `font` is not a
@@ -708,6 +814,11 @@ impl FontFaceSetImpl for Engine {
             return Ok(p.clone());
         }
         let p = JsPromise::new(cx).ok_or(rt::Error::Pending)?;
+        // Style and layout first, as in other engines: what they lay out may need fonts that are
+        // not loaded yet, which start loading then (CSS Fonts 4 §4.5).
+        if !self.fonts_loading(doc) {
+            self.with_layout(doc, |_, _| ());
+        }
         if self.fonts_loading(doc) {
             self.cssom.borrow_mut().fonts_ready.insert(doc, p.clone());
         } else {

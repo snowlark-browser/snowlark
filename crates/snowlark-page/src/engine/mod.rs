@@ -425,6 +425,10 @@ pub enum Object {
         script: Vec<Handle>,
         /// The wrappers of the CSS-connected faces made so far, by the renderer's face id.
         css: Vec<(usize, Handle)>,
+        /// CSS Font Loading 3 §2: [[LoadingFonts]], [[LoadedFonts]] and [[FailedFonts]].
+        loading: Vec<Handle>,
+        loaded: Vec<Handle>,
+        failed: Vec<Handle>,
     },
     FontFace(Box<cssom::FontFaceData>),
     /// A `Storage`: its area, and its window.

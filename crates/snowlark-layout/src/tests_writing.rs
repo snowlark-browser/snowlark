@@ -499,6 +499,24 @@ fn body_writing_mode_is_the_principal_writing_mode() {
 }
 
 #[test]
+fn replacing_every_style_handle_keeps_the_principal_writing_mode() {
+    let mut t = T::new();
+    let root = t.root();
+    let body = t.doc.element(root, "body", |s| {
+        s.display = Display::BLOCK;
+        s.writing_mode = WritingMode::VerticalRl;
+        s.width = px(100.0);
+    });
+    t.doc.text(body, "XXX XXX");
+    t.run(800.0, 600.0);
+    // (as when web fonts arrive: equal values, every box laid out again)
+    t.layout
+        .restyle_all(|s| Some((std::sync::Arc::new((**s).clone()), true)));
+    let f = t.relayout();
+    assert_eq!(rect(&f, body), Rect::new(700.0, 0.0, 100.0, 600.0));
+}
+
+#[test]
 fn a_viewport_change_reaches_orthogonal_flows() {
     let mut t = T::new();
     let root = t.root();

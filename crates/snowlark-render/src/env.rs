@@ -13,6 +13,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
+use smallvec::SmallVec;
+
 use snowlark_layout::style::NaturalSize;
 use snowlark_paint::{FaceRanges, FontStyle, ImageId};
 
@@ -239,6 +241,10 @@ pub struct WebFace {
     pub order: usize,
     /// The descriptors as the text engine clamps a variable font's axes to them (`auto` left open).
     pub ranges: FaceRanges,
+    /// A face not loaded yet: `internal` is the name that stands for it in font lists
+    /// ([`snowlark_paint::PENDING_FACE_PREFIX`]), which takes no characters but has text that
+    /// needs the face ask for it (CSS Fonts 4 §4.5).
+    pub pending: bool,
 }
 
 /// The faces of one `@font-face` family name.
@@ -246,9 +252,82 @@ pub struct WebFace {
 pub struct WebFamily {
     /// As written in the rule (matched ASCII case-insensitively).
     pub name: String,
-    /// The loaded faces; a family whose faces all failed (or are still loading) has none, and is then
-    /// skipped in `font-family` lists so the next family applies.
+    /// The loaded faces, and the faces not loaded yet that may still be ([`WebFace::pending`]); a
+    /// family whose faces all failed has none, and is then skipped in `font-family` lists so the
+    /// next family applies.
     pub faces: Vec<WebFace>,
+}
+
+impl WebFamily {
+    /// The names of the family's faces for a request, as font lists take them: the loaded faces
+    /// best match first (equal ranks keep the later rule first: `unicode-range` subsets are
+    /// searched in reverse order of definition, CSS Fonts 4 §4.5), and of the faces not loaded
+    /// yet only the best matching ones (CSS Fonts 4 §5.2 step 4 selects them; they are the ones
+    /// text loads).
+    pub fn names(&self, want: &Wanted) -> SmallVec<[&str; 8]> {
+        let mut faces: SmallVec<[(FaceRank, &WebFace); 8]> =
+            self.faces.iter().map(|f| (face_rank(f, want), f)).collect();
+        faces.sort_by_key(|(rank, f)| (*rank, std::cmp::Reverse(f.order)));
+        let best = faces.first().map(|(rank, _)| *rank);
+        faces
+            .iter()
+            .filter(|(rank, f)| !f.pending || Some(*rank) == best)
+            .map(|(_, f)| f.internal.as_str())
+            .collect()
+    }
+
+    /// Whether text of this family drawn for `want` is drawn invisible: one of the faces that
+    /// match it best is in its font display block period (CSS Fonts 4 §4.10). `Some(false)` when a
+    /// face that matches best is loaded (the family draws the text), `None` when the list's next
+    /// family decides.
+    pub fn hidden(&self, want: &Wanted, display: &FaceDisplay) -> Option<bool> {
+        let best = self.faces.iter().map(|f| face_rank(f, want)).min()?;
+        let mut loaded = false;
+        for f in &self.faces {
+            if face_rank(f, want) != best {
+                continue;
+            }
+            if !f.pending {
+                loaded = true;
+            } else if display.is_hidden(&f.internal) {
+                return Some(true);
+            }
+        }
+        loaded.then_some(false)
+    }
+}
+
+/// The faces in their font display block period (CSS Fonts 4 §4.10: text that would use them is
+/// laid out with the fallback but drawn invisible), by their pending names. Shared by every style
+/// of a document and changed in place, so that the paint after the layout that began a face's
+/// load already hides its text.
+#[derive(Debug, Default)]
+pub struct FaceDisplay {
+    any: std::sync::atomic::AtomicBool,
+    hidden: RwLock<Vec<String>>,
+}
+
+impl FaceDisplay {
+    /// Whether any face is in its block period.
+    pub fn any(&self) -> bool {
+        self.any.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn is_hidden(&self, name: &str) -> bool {
+        self.any() && self.hidden.read().unwrap().iter().any(|n| n == name)
+    }
+
+    /// The faces in their block period now; whether that changed.
+    pub fn set(&self, names: Vec<String>) -> bool {
+        let mut hidden = self.hidden.write().unwrap();
+        if *hidden == names {
+            return false;
+        }
+        self.any
+            .store(!names.is_empty(), std::sync::atomic::Ordering::Relaxed);
+        *hidden = names;
+        true
+    }
 }
 
 /// The `@font-face` families of a document.
@@ -292,6 +371,8 @@ pub struct StyleEnv {
     /// Gradient color ramps already sampled, kept across style changes: a box's gradient is
     /// worked out again each time its document is painted.
     pub ramps: Arc<std::sync::Mutex<crate::adapter::RampCache>>,
+    /// The faces whose text is drawn invisible now.
+    pub face_display: Arc<FaceDisplay>,
 }
 
 /// A face's `font-style` descriptor as font matching sees it (CSS Fonts 4 §5.2): an italic face, or a
@@ -382,6 +463,7 @@ impl WebFace {
             slope,
             width: parse_width_descriptor(width),
             order: 0,
+            pending: false,
             ranges: FaceRanges {
                 weight: given(weight).then(|| {
                     let (lo, hi) = parse_weight_descriptor(weight);

@@ -1010,10 +1010,33 @@ impl<S: Style> LayoutTree<S> {
             let Some((style, layout)) = f(&self.tree.b(id).style) else {
                 continue;
             };
-            let style = self.tree.framed(id, style);
+            // (the same computed values: the box keeps the frame it was given, the root's
+            // principal writing mode among them)
             let b = self.tree.b_mut(id);
-            b.style = style;
+            b.style = style.with_view(b.style.view());
             if layout {
+                b.cache.taffy = None;
+                b.cache.inline_stale = true;
+                self.tree.mark_dirty(id);
+                self.stale_owner(id);
+                changed += 1;
+            }
+        }
+        // The `::first-line` styles take the change too: a box whose first-line style it changes
+        // is laid out again.
+        let keys: Vec<BoxId> = self.tree.first_line.keys().copied().collect();
+        for id in keys {
+            let Some((style, layout)) = self.tree.first_line.get(&id).and_then(&mut f) else {
+                continue;
+            };
+            let view = self.tree.first_line.get(&id).map(|s| s.view());
+            let style = match view {
+                Some(v) => style.with_view(v),
+                None => style,
+            };
+            self.tree.first_line.insert(id, style);
+            if layout && self.tree.get(id).is_some() {
+                let b = self.tree.b_mut(id);
                 b.cache.taffy = None;
                 b.cache.inline_stale = true;
                 self.tree.mark_dirty(id);

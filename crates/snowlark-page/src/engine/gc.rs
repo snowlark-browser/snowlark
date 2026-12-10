@@ -233,9 +233,21 @@ fn refs(o: &Object, r: &mut Refs) {
     match o {
         Object::Event(e) => event_refs(e, r),
         Object::MutationObserver(m) => m.records.iter().for_each(|&h| r.handle(h)),
-        Object::FontFaceSet { script, css, .. } => {
+        Object::FontFaceSet {
+            script,
+            css,
+            loading,
+            loaded,
+            failed,
+            ..
+        } => {
             script.iter().for_each(|&h| r.handle(h));
             css.iter().for_each(|&(_, h)| r.handle(h));
+            loading
+                .iter()
+                .chain(loaded)
+                .chain(failed)
+                .for_each(|&h| r.handle(h));
         }
         Object::MutationRecord(rec) => {
             r.nodes.push(rec.target);

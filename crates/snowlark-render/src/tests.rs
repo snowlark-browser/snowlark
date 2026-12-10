@@ -405,6 +405,7 @@ fn fonts_and_web_font_substitution() {
             images: Arc::new(ImageTable::default()),
             motion_paths: Default::default(),
             ramps: Default::default(),
+            face_display: Default::default(),
         },
     );
     let a = d.s("a");
@@ -672,6 +673,7 @@ fn lists_and_generated_content() {
             images: table_with("https://example.test/dir/dot.png", 8.0, 6.0),
             motion_paths: Default::default(),
             ramps: Default::default(),
+            face_display: Default::default(),
         },
     );
     let a = d.s("a");
@@ -764,6 +766,7 @@ fn backgrounds_shadows_and_outlines() {
             images: table_with("https://example.test/dir/bg.png", 30.0, 20.0),
             motion_paths: Default::default(),
             ramps: Default::default(),
+            face_display: Default::default(),
         },
     );
     let a = d.s("a");

@@ -193,6 +193,18 @@ struct FontList {
     faces: Vec<FontId>,
     primary: FontId,
     variant_emoji: VariantEmoji,
+    /// The `@font-face` faces not loaded yet the query named ([`PENDING_FACE_PREFIX`]): the
+    /// position among `faces` each stands at, its name and its `unicode-range`.
+    pending: Vec<(usize, Box<str>, Box<[(u32, u32)]>)>,
+}
+
+/// The prefix of the family names that stand for `@font-face` faces not loaded yet
+/// ([`TextEngine::register_pending_face`]).
+pub const PENDING_FACE_PREFIX: &str = "\u{1}pending-face:";
+
+/// Whether `ranges` (a `unicode-range`, empty for every character) has `c`.
+fn range_has(ranges: &[(u32, u32)], c: u32) -> bool {
+    ranges.is_empty() || ranges.iter().any(|&(a, b)| a <= c && c <= b)
 }
 
 /// A [`FontQuery`] as a font list's key: family names compare ASCII case-insensitively.
@@ -239,6 +251,10 @@ struct State {
     /// Fonts registered as if installed ([`TextEngine::add_local_font`]): family and face.
     local: Vec<(String, FontId)>,
     memory_fonts: usize,
+    /// The `unicode-range` of each face not loaded yet, by its name ([`PENDING_FACE_PREFIX`]).
+    pending: HashMap<String, Box<[(u32, u32)]>>,
+    /// The pending faces text asked for since they were last taken.
+    face_requests: Vec<String>,
 }
 
 /// One font of a language's fallback list.
@@ -875,6 +891,45 @@ impl TextEngine {
     ) {
     }
 
+    /// Registers a family name ([`PENDING_FACE_PREFIX`] and the caller's own key) that stands for
+    /// an `@font-face` face not loaded yet, with the face's `unicode-range` (empty: every
+    /// character). In a font list it takes no characters; text that reaches it with a character
+    /// of its range (no family before it has the character) asks for it, as CSS Fonts 4 §4.5
+    /// loads a face when text first needs it.
+    pub fn register_pending_face(&self, name: &str, unicode_range: &[(u32, u32)]) {
+        let mut state = self.state.write().unwrap();
+        if let Some(old) = state.pending.get(name) {
+            if **old == *unicode_range {
+                return;
+            }
+            let lower = name.to_ascii_lowercase();
+            state
+                .list_keys
+                .retain(|k, _| !k.families.iter().any(|f| **f == *lower));
+        }
+        state.pending.insert(name.to_owned(), unicode_range.into());
+    }
+
+    /// Forgets a name [`TextEngine::register_pending_face`] registered (its face loaded or went).
+    pub fn forget_pending_face(&self, name: &str) {
+        let mut state = self.state.write().unwrap();
+        state.pending.remove(name);
+        state.face_requests.retain(|r| r != name);
+    }
+
+    /// Takes the pending faces that text asked for, of the names that start with `prefix`.
+    pub fn take_face_requests(&self, prefix: &str) -> Vec<String> {
+        let mut state = self.state.write().unwrap();
+        if state.face_requests.is_empty() {
+            return Vec::new();
+        }
+        let (mine, rest) = std::mem::take(&mut state.face_requests)
+            .into_iter()
+            .partition(|r| r.starts_with(prefix));
+        state.face_requests = rest;
+        mine
+    }
+
     /// The name to use for an `@font-face` `src: local(name)` face. This engine matches it as a
     /// family name (the Windows engine matches one face by its full or PostScript name).
     pub fn add_local_face(&self, name: &str) -> Option<String> {
@@ -922,7 +977,14 @@ impl TextEngine {
             return Ok(*id);
         }
         let mut faces = Vec::new();
+        let mut pending: Vec<(usize, Box<str>, Box<[(u32, u32)]>)> = Vec::new();
         for name in query.families {
+            if name.starts_with(PENDING_FACE_PREFIX) {
+                if let Some(range) = self.state.read().unwrap().pending.get(*name) {
+                    pending.push((faces.len(), (*name).into(), range.clone()));
+                }
+                continue;
+            }
             if let Some(f) = self.find_family(name, query.weight, query.style, query.stretch) {
                 if !faces.contains(&f) {
                     faces.push(f);
@@ -944,10 +1006,21 @@ impl TextEngine {
             return Ok(*id);
         }
         let id = FontListId(state.lists.len() as u32);
+        // CSS Fonts 4 §5: the first available font is the first face whose range has U+0020;
+        // finding it starts the loads of the pending faces before it that may be it.
+        for (level, name, range) in &pending {
+            if *level == 0
+                && range_has(range, 0x20)
+                && !state.face_requests.iter().any(|r| **r == **name)
+            {
+                state.face_requests.push(name.to_string());
+            }
+        }
         state.lists.push(FontList {
             faces,
             primary,
             variant_emoji: query.variation.variant_emoji,
+            pending,
         });
         state.list_keys.insert(key, id);
         Ok(id)
@@ -1426,7 +1499,7 @@ impl TextEngine {
         }
 
         // Per character: the font.
-        let (faces, primary, variant_emoji) = {
+        let (faces, primary, variant_emoji, pending) = {
             let state = self.state.read().unwrap();
             let l = state.lists.get(list.0 as usize).ok_or(Error::Invalid)?;
             let faces: Vec<(FontId, Arc<Face>)> = l
@@ -1434,8 +1507,33 @@ impl TextEngine {
                 .iter()
                 .map(|&id| (id, state.faces[id.0 as usize].clone()))
                 .collect();
-            (faces, l.primary, l.variant_emoji)
+            (faces, l.primary, l.variant_emoji, l.pending.clone())
         };
+        // CSS Fonts 4 §4.5, §5: a face not loaded yet is loaded once text needs it, when a
+        // character of its range reaches it (no family before it took the character).
+        if !pending.is_empty() {
+            let mut asked: Vec<usize> = Vec::new();
+            for &(_, c) in &chars {
+                let reached = faces
+                    .iter()
+                    .position(|(_, f)| f.glyph(c).is_some())
+                    .unwrap_or(usize::MAX);
+                for (k, (level, _, range)) in pending.iter().enumerate() {
+                    if reached >= *level && range_has(range, c as u32) && !asked.contains(&k) {
+                        asked.push(k);
+                    }
+                }
+            }
+            if !asked.is_empty() {
+                let mut state = self.state.write().unwrap();
+                for k in asked {
+                    let name = &pending[k].1;
+                    if !state.face_requests.iter().any(|r| **r == **name) {
+                        state.face_requests.push(name.to_string());
+                    }
+                }
+            }
+        }
         let mut font_of = vec![primary; n];
         let mut fallback_cache: Vec<(char, FontId)> = Vec::new();
         // The characters before this index are a presentation sequence that has its font.

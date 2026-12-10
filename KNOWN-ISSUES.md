@@ -107,10 +107,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **CSS images.** Open: `object`/`embed` showing an SVG document under `object-fit`, `image-resolution`,
   `object-fit: contain scale-down`, `image()` orientation tags, and `conic-gradient` stops that mix angles and
   percentages inside `calc()`. (ref 69)
-- **Fonts.** Missing: the `font-display` block period (text waiting for a web font is drawn in its fallback font
-  rather than hidden), `FontFaceSet` loading events, and lazy loading of faces nothing uses, so a face's display
-  timeline begins when its rule is parsed, not when text first needs it. Request modifiers on a `src` URL are not
-  parsed. (ref 68)
+- **Fonts.** Several `@font-face` faces that name the same font URL fetch it once each rather than sharing one
+  fetch, so their fonts can come later than they should. Request modifiers on a `src` URL are not parsed. (ref 68)
 - **`font-size-adjust` details.** `font-size-adjust: ic-height` sizes every fallback face as 1em tall, and a few
   cases (length units, `0` with `line-height: normal`) differ. (ref 1078)
 - **Animations.** A CSS animation canceled by script and then seeked or played again applies nothing, its

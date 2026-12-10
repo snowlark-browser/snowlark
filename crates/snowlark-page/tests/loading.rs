@@ -1457,6 +1457,245 @@ fn a_font_that_comes_after_its_display_period_is_not_used() {
     );
 }
 
+/// CSS Fonts 4 §4.5: an `@font-face` face is loaded when text first needs it (a character of the
+/// text is in its `unicode-range` and no family before it in the list has it), or when a script
+/// asks (`FontFace.load()`); until then it stays `unloaded` and is not fetched. Text in a
+/// `display: none` element needs nothing.
+#[test]
+fn a_face_loads_when_text_first_needs_it() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: Used; src: url(/used.ttf) }\
+                 @font-face { font-family: Later; src: url(/later.ttf) }\
+                 @font-face { font-family: Cyr; src: url(/cyr.ttf); unicode-range: U+0400-04FF }\
+                 @font-face { font-family: None; src: url(/none.ttf) }\
+                 @font-face { font-family: Asked; src: url(/asked.ttf) }</style>\
+                 <span style='font-family: Cyr, Used'>xxxx</span>\
+                 <span style='font-family: None; display: none'>x</span>\
+                 <span id=later></span>",
+            ),
+        ),
+        ("/used.ttf", resource("font/ttf", ahem.clone())),
+        ("/later.ttf", resource("font/ttf", ahem.clone())),
+        ("/cyr.ttf", resource("font/ttf", ahem.clone())),
+        ("/none.ttf", resource("font/ttf", ahem.clone())),
+        ("/asked.ttf", resource("font/ttf", ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    let statuses = "[...document.fonts].map(f => f.status).join()";
+    assert_eq!(
+        eval(&mut page, statuses),
+        "loaded,unloaded,unloaded,unloaded,unloaded"
+    );
+    for (path, hits) in [
+        ("/used.ttf", 1),
+        ("/later.ttf", 0),
+        ("/cyr.ttf", 0),
+        ("/none.ttf", 0),
+        ("/asked.ttf", 0),
+    ] {
+        assert_eq!(server.hits(path), hits, "{path}");
+    }
+    // Text that needs a face, and a script, start the loads.
+    eval(
+        &mut page,
+        "const later = document.getElementById('later'); later.textContent = 'x';\
+         later.style.fontFamily = 'Later'; [...document.fonts][4].load(); 0",
+    );
+    wait_js(
+        &mut page,
+        "[...document.fonts].map(f => f.status).join() == 'loaded,loaded,unloaded,unloaded,loaded'",
+    );
+    assert_eq!(server.hits("/later.ttf"), 1);
+    assert_eq!(server.hits("/asked.ttf"), 1);
+    assert_eq!(server.hits("/cyr.ttf"), 0);
+}
+
+/// SVG 2 §11.8: SVG text is laid out with its document, so the faces it needs load with the
+/// page's (CSS Fonts 4 §4.5) and its geometry, read once they have, is in them.
+#[test]
+fn svg_text_loads_the_faces_it_needs() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: W; src: url(/w.ttf) }</style>\
+                 <svg width=400 height=200><text id=t y=100 font-family=W font-size=100>xxx</text></svg>",
+            ),
+        ),
+        ("/w.ttf", resource("font/ttf", ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    assert_eq!(server.hits("/w.ttf"), 1);
+    wait_js(&mut page, "document.fonts.status == 'loaded'");
+    assert_eq!(
+        eval(
+            &mut page,
+            "String(document.getElementById('t').getBBox().width)"
+        ),
+        "300"
+    );
+}
+
+/// CSS Fonts 4 §4.5: text drawn on a canvas needs its font as page text does; the face starts
+/// loading (HTML §4.12.5.1.2: text drawn before it loaded is in the fallback).
+#[test]
+fn canvas_text_loads_the_face_it_needs() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: W; src: url(/w.ttf) }</style><canvas id=c></canvas>",
+            ),
+        ),
+        ("/w.ttf", resource("font/ttf", ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    assert_eq!(server.hits("/w.ttf"), 0);
+    eval(
+        &mut page,
+        "const ctx = document.getElementById('c').getContext('2d');\
+         ctx.font = '50px W'; ctx.fillText('x', 0, 50); 0",
+    );
+    wait_js(&mut page, "[...document.fonts][0].status == 'loaded'");
+    assert_eq!(server.hits("/w.ttf"), 1);
+    assert_eq!(
+        eval(
+            &mut page,
+            "String(document.getElementById('c').getContext('2d').measureText('xx').width)"
+        ),
+        "100"
+    );
+}
+
+/// CSS Font Loading 3 §2.4: a `FontFaceSet` fires `loading` when its first face begins loading,
+/// and `loadingdone` with the faces that loaded once none is loading (`loadingerror` with those
+/// that failed). A face nothing needs fires nothing.
+#[test]
+fn a_font_set_fires_loading_and_loadingdone() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: A; src: url(/a.ttf) }\
+                 @font-face { font-family: Gone; src: url(/gone.ttf) }\
+                 @font-face { font-family: Unused; src: url(/unused.ttf) }</style>\
+                 <script>window.log = [];\
+                 for (const type of ['loading', 'loadingdone', 'loadingerror'])\
+                   document.fonts.addEventListener(type, e => log.push(type + ':' +\
+                     e.fontfaces.map(f => f.family).join('/')));</script>\
+                 <span style='font-family: A'>x</span><span style='font-family: Gone'>x</span>",
+            ),
+        ),
+        ("/a.ttf", resource("font/ttf", ahem)),
+        ("/gone.ttf", resource("font/ttf", b"not a font".to_vec())),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    load(&mut page, server.url("/"));
+    wait_js(&mut page, "log.length >= 3");
+    assert!(page.run_until_settled(Duration::from_secs(60)));
+    assert_eq!(
+        eval(&mut page, "log.join()"),
+        "loading:,loadingdone:A,loadingerror:Gone"
+    );
+}
+
+/// CSS Fonts 4 §4.10: while a face's load is in its block period (`block` and `auto` 3 s,
+/// `fallback` 100 ms), text that waits for it is laid out with its fallback but drawn invisible;
+/// with `swap` it is drawn in the fallback at once. Once the font comes, the text is drawn in it.
+#[test]
+fn text_waiting_for_its_font_in_the_block_period_is_drawn_invisible() {
+    let ahem = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../snowlark-layout/tests/fixtures/Ahem.ttf"
+    ))
+    .unwrap();
+    let slow = |body: Vec<u8>| Resource {
+        delay: Duration::from_millis(1500),
+        ..resource("font/ttf", body)
+    };
+    let server = Server::start(vec![
+        (
+            "/",
+            resource(
+                "text/html",
+                "<!doctype html><style>\
+                 @font-face { font-family: B; src: url(/b.ttf); font-display: block }\
+                 @font-face { font-family: S; src: url(/s.ttf); font-display: swap }</style>\
+                 <span style='font-family: B, monospace'>bb</span>\
+                 <span style='font-family: S, monospace'>sss</span>",
+            ),
+        ),
+        ("/b.ttf", slow(ahem.clone())),
+        ("/s.ttf", slow(ahem)),
+    ]);
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered_page(&net);
+    page.navigate(server.url("/"));
+    wait_js(
+        &mut page,
+        "document.body && document.fonts.status == 'loading'",
+    );
+    let glyphs = |page: &mut Page| -> usize {
+        page.update_the_rendering();
+        let list = page
+            .engine()
+            .paint(snowlark_paint::Point::ZERO, 1.0)
+            .unwrap();
+        list.items
+            .iter()
+            .map(|i| match i {
+                snowlark_paint::Item::Text(t) => list.glyphs(t.glyphs).1.len(),
+                _ => 0,
+            })
+            .sum()
+    };
+    // (the fonts take 1.5 s: their block periods have not ended)
+    assert_eq!(glyphs(&mut page), 3, "only the swap text is drawn");
+    wait_js(&mut page, "document.fonts.status == 'loaded'");
+    assert_eq!(glyphs(&mut page), 5);
+}
+
 /// HTML "consume a preloaded resource" for fonts: an `@font-face` source whose font a `Link:`
 /// header or a `link` element preloaded (CORS "anonymous", as the face's request is) takes the
 /// finished response at once, so the first rendering update that lays its text out uses the

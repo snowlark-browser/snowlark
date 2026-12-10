@@ -343,7 +343,27 @@ struct FaceLoad {
     /// Whether its font came after the timeline's failure period began: the face loaded, but text
     /// is not drawn with it.
     late: bool,
+    /// When its load began (any source): its block period, in which text waiting for it is drawn
+    /// invisible, runs from then.
+    begun: Option<Instant>,
 }
+
+/// How long text waiting for a face is drawn invisible once its load began (CSS Fonts 4 §4.10,
+/// the block period): `auto` as `block`, 3 s; `fallback` 100 ms; none for `swap`, and none for
+/// `optional`, whose text is drawn in its fallback rather than hidden.
+fn block_period(display: &str) -> Duration {
+    if display.eq_ignore_ascii_case("fallback") {
+        Duration::from_millis(100)
+    } else if display.eq_ignore_ascii_case("swap") || display.eq_ignore_ascii_case("optional") {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(3)
+    }
+}
+
+/// The face counter behind each document's pending face names ([`snowlark_paint::PENDING_FACE_PREFIX`]),
+/// which the text engine is shared by.
+static FACE_NAMESPACE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How long after the font display timeline begins its failure period begins, by `font-display`
 /// value (CSS Fonts 4 §4.10: a short block period of 100 ms, then for `fallback` a swap period up
@@ -437,6 +457,14 @@ struct Doc {
     /// painting.
     box_images: HashSet<String>,
     faces: Vec<FaceLoad>,
+    /// What tells this document's pending face names from other documents' in the shared text
+    /// engine ([`FACE_NAMESPACE`]).
+    face_namespace: u64,
+    /// The faces that began loading since [`Renderer::take_started_faces`] last took them.
+    faces_started: Vec<usize>,
+    /// The DOM version and sheets generation whose SVG text last asked for its faces
+    /// ([`Renderer::request_svg_text_faces`]).
+    svg_text_faces: Option<(u64, u64)>,
     /// `local()` faces found while discovering, added to the font table after.
     /// The active faces in cascade order (later wins among faces of equal descriptors).
     face_order: Vec<usize>,
@@ -1392,6 +1420,7 @@ impl Renderer {
             images: self.image_table.clone(),
             motion_paths: Default::default(),
             ramps: Default::default(),
+            face_display: Default::default(),
         });
         drop(dom);
         let mut doc = Box::new(Doc {
@@ -1421,6 +1450,9 @@ impl Renderer {
             images_by_url: HashMap::new(),
             box_images: HashSet::new(),
             faces: Vec::new(),
+            face_namespace: FACE_NAMESPACE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            faces_started: Vec::new(),
+            svg_text_faces: None,
             face_order: Vec::new(),
             inline_svgs: HashMap::new(),
             svg_prints: HashMap::new(),
@@ -2035,6 +2067,7 @@ impl Renderer {
                             images: self.image_table.clone(),
                             motion_paths: doc.env.motion_paths.clone(),
                             ramps: doc.env.ramps.clone(),
+                            face_display: doc.env.face_display.clone(),
                         });
                         doc.fonts_arrived.push(family);
                         // Font-relative units (ex, ch) may change.
@@ -2112,6 +2145,7 @@ impl Renderer {
                     order.push(i);
                     continue;
                 }
+                // (CSS Fonts 4 §4.5: it loads when text needs it, or a script asks)
                 doc.faces.push(FaceLoad {
                     face,
                     source: 0,
@@ -2119,15 +2153,14 @@ impl Renderer {
                     active: true,
                     web: None,
                     script: false,
-                    started: true,
+                    started: false,
                     in_use: true,
                     load_start: None,
                     late: false,
+                    begun: None,
                 });
                 used.push(true);
-                let i = doc.faces.len() - 1;
-                order.push(i);
-                Self::next_font_source(text, doc, i, 0);
+                order.push(doc.faces.len() - 1);
             }
             for (i, f) in doc.faces.iter_mut().enumerate() {
                 if f.script {
@@ -2175,6 +2208,18 @@ impl Renderer {
         for (position, &i) in doc.face_order.iter().enumerate() {
             let f = &doc.faces[i];
             let family = table.family_mut(&f.face.family);
+            if Self::face_pending(f) {
+                // Not loaded yet: a name that stands for it in font lists, so that text that needs
+                // it starts its load ([`Renderer::start_requested_faces`]).
+                let name = Self::pending_name(doc, i);
+                text.register_pending_face(&name, &f.face.unicode_ranges);
+                family.faces.push(WebFace {
+                    order: position,
+                    pending: true,
+                    ..WebFace::described(name, &f.face.weight, &f.face.style, &f.face.stretch)
+                });
+                continue;
+            }
             if let Some(web) = f.web.as_ref().filter(|_| !f.late) {
                 // (what the face's axes are clamped to and set to, CSS Fonts 4 §7.2)
                 let settings: smallvec::SmallVec<[snowlark_paint::FontVariation; 4]> = f
@@ -2203,6 +2248,168 @@ impl Renderer {
             }
         }
         *fonts.write().unwrap() = table;
+        doc.env.face_display.set(Self::hidden_faces(doc));
+    }
+
+    /// Whether a face may still load and is not loaded: its font is not there yet.
+    fn face_pending(f: &FaceLoad) -> bool {
+        f.active && !f.loaded && f.source < f.face.sources.len()
+    }
+
+    /// The name that stands for face `i` of the document while it is not loaded.
+    fn pending_name(doc: &Doc, i: usize) -> String {
+        format!(
+            "{}{}:{i}",
+            snowlark_paint::PENDING_FACE_PREFIX,
+            doc.face_namespace
+        )
+    }
+
+    /// The pending names of the faces in their block period now.
+    fn hidden_faces(doc: &Doc) -> Vec<String> {
+        doc.face_order
+            .iter()
+            .filter(|&&i| {
+                let f = &doc.faces[i];
+                Self::face_pending(f)
+                    && f.begun
+                        .is_some_and(|t| t.elapsed() < block_period(&f.face.display))
+            })
+            .map(|&i| Self::pending_name(doc, i))
+            .collect()
+    }
+
+    /// SVG text is laid out (SVG 2 §11.8) when its geometry is read or painted, not by the box
+    /// layout: while faces wait to be asked for, every rendered `text` element is laid out here so
+    /// that the faces its characters need start loading with the layout's own (CSS Fonts 4 §4.5),
+    /// before `document.fonts.ready` or a geometry read sees the fallback.
+    fn request_svg_text_faces(&mut self) {
+        if !self.faces_unrequested() {
+            return;
+        }
+        let Some(doc) = self.doc.as_deref() else {
+            return;
+        };
+        let key = (doc.dom.borrow().version(), doc.engine.sheets_generation());
+        if doc.svg_text_faces == Some(key) {
+            return;
+        }
+        let texts: Vec<NodeId> = {
+            let dom = doc.dom.borrow();
+            dom.shadow_including_descendants(doc.document)
+                .filter(|&n| {
+                    dom.element(n).is_some_and(|e| {
+                        e.name().ns == snowlark_dom::ns!(svg) && &*e.name().local == "text"
+                    }) && doc.data.styles(n).is_some()
+                })
+                .collect()
+        };
+        if let Some(q) = self.svg_query() {
+            for n in texts {
+                let _ = q.text_layout(n);
+            }
+        }
+        if let Some(doc) = self.doc.as_deref_mut() {
+            doc.svg_text_faces = Some(key);
+        }
+    }
+
+    /// Starts loading the faces text asked for since the last time (CSS Fonts 4 §4.5: a face loads
+    /// when it is first needed to draw text). Returns whether one of them loaded at once (a
+    /// `local()` face, a preloaded font): the text that asked is laid out again with it.
+    fn start_requested_faces(&mut self) -> bool {
+        let Some(doc) = self.doc.as_deref_mut() else {
+            return false;
+        };
+        let prefix = format!(
+            "{}{}:",
+            snowlark_paint::PENDING_FACE_PREFIX,
+            doc.face_namespace
+        );
+        let asked = self.text.take_face_requests(&prefix);
+        if asked.is_empty() {
+            return false;
+        }
+        let mut loaded = false;
+        let mut started = false;
+        for name in asked {
+            let Some(i) = name[prefix.len()..].parse::<usize>().ok() else {
+                continue;
+            };
+            let Some(f) = doc.faces.get_mut(i) else {
+                continue;
+            };
+            if f.started || !f.active {
+                continue;
+            }
+            f.started = true;
+            f.begun = Some(Instant::now());
+            started = true;
+            doc.faces_started.push(i);
+            Self::next_font_source(&self.text, doc, i, 0);
+            let f = &doc.faces[i];
+            if f.loaded || f.source >= f.face.sources.len() {
+                loaded = true;
+                if !doc
+                    .fonts_arrived
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&f.face.family))
+                {
+                    doc.fonts_arrived.push(f.face.family.clone());
+                }
+            }
+        }
+        if !started {
+            return false;
+        }
+        Self::rebuild_fonts(&self.text, &self.fonts, doc);
+        if loaded {
+            doc.env = Arc::new(StyleEnv {
+                fonts: self.fonts.read().unwrap().clone(),
+                images: self.image_table.clone(),
+                motion_paths: doc.env.motion_paths.clone(),
+                ramps: doc.env.ramps.clone(),
+                face_display: doc.env.face_display.clone(),
+            });
+            doc.engine.sheets_changed();
+            doc.needs_restyle = true;
+        }
+        loaded
+    }
+
+    /// Ends the block periods that are over (CSS Fonts 4 §4.10): the text waiting for those faces
+    /// is drawn in its fallback from now.
+    fn end_block_periods(&mut self) {
+        let Some(doc) = self.doc.as_deref_mut() else {
+            return;
+        };
+        if !doc.env.face_display.any() {
+            return;
+        }
+        let hidden = Self::hidden_faces(doc);
+        if doc.env.face_display.set(hidden) {
+            // (painted again: the styles see the faces through the shared set)
+            doc.engine.sheets_changed();
+            doc.needs_restyle = true;
+        }
+    }
+
+    /// When the next face's block period ends: its text is drawn then, a rendering update is due.
+    pub fn next_block_period_end(&self) -> Option<Instant> {
+        let doc = self.doc.as_deref()?;
+        if !doc.env.face_display.any() {
+            return None;
+        }
+        doc.face_order
+            .iter()
+            .filter_map(|&i| {
+                let f = &doc.faces[i];
+                if !Self::face_pending(f) {
+                    return None;
+                }
+                Some(f.begun? + block_period(&f.face.display))
+            })
+            .min()
     }
 
     /// Starts fetching source `from` (or the next usable one) of face `face`.
@@ -2295,6 +2502,7 @@ impl Renderer {
             images: self.image_table.clone(),
             motion_paths: doc.env.motion_paths.clone(),
             ramps: doc.env.ramps.clone(),
+            face_display: doc.env.face_display.clone(),
         });
         // Images. A walk over every element when the viewport, the device pixel ratio or the base
         // URL changed (`srcset` chooses again, relative URLs resolve again); otherwise only the
@@ -4298,12 +4506,19 @@ impl Renderer {
     /// containment keeps a container's queried size independent of what its queries change).
     pub fn layout(&mut self, viewport: Size) -> Option<Arc<Fragment<RenderStyle>>> {
         const ROUNDS: usize = 4;
+        self.end_block_periods();
         let mut root = self.layout_once(viewport)?;
         for _ in 0..ROUNDS {
             if !self.update_query_containers() {
                 break;
             }
             root = self.layout_once(viewport)?;
+        }
+        // The faces the text needed start loading; one there at once is used in this layout.
+        self.request_svg_text_faces();
+        if self.start_requested_faces() {
+            root = self.layout_once(viewport)?;
+            self.start_requested_faces();
         }
         // CSS Scroll Anchoring 1 §2.2: the anchor's movement is the viewport's adjustment (taken
         // by the embedder after each layout, forced ones included: a script reading the scroll
@@ -5972,6 +6187,7 @@ impl Renderer {
                 images: self.image_table.clone(),
                 motion_paths: doc.env.motion_paths.clone(),
                 ramps: doc.env.ramps.clone(),
+                face_display: doc.env.face_display.clone(),
             });
         }
         doc.face_order
@@ -6037,6 +6253,7 @@ impl Renderer {
             in_use: false,
             load_start: None,
             late: false,
+            begun: None,
         };
         match internal {
             Some(Some(internal)) => {
@@ -6080,6 +6297,7 @@ impl Renderer {
             images: self.image_table.clone(),
             motion_paths: doc.env.motion_paths.clone(),
             ramps: doc.env.ramps.clone(),
+            face_display: doc.env.face_display.clone(),
         });
     }
 
@@ -6117,18 +6335,37 @@ impl Renderer {
                 images: self.image_table.clone(),
                 motion_paths: doc.env.motion_paths.clone(),
                 ramps: doc.env.ramps.clone(),
+                face_display: doc.env.face_display.clone(),
             });
         }
     }
 
-    /// Starts loading a script's face that has not begun.
-    pub fn load_script_face(&mut self, id: usize) {
+    /// Starts loading a face that has not begun (`FontFace.load()`, `document.fonts.load()`).
+    pub fn load_face(&mut self, id: usize) {
         let Some(doc) = self.doc.as_deref_mut() else {
             return;
         };
         if doc.faces.get(id).is_some_and(|f| f.active && !f.started) {
             doc.faces[id].started = true;
+            doc.faces[id].begun = Some(Instant::now());
+            doc.faces_started.push(id);
             Self::next_font_source(&self.text, doc, id, 0);
+            let f = &doc.faces[id];
+            if f.loaded && f.in_use {
+                // (at once: a `local()` face, a preloaded font)
+                let family = f.face.family.clone();
+                doc.fonts_arrived.push(family);
+                doc.engine.sheets_changed();
+                doc.needs_restyle = true;
+            }
+            Self::rebuild_fonts(&self.text, &self.fonts, doc);
+            doc.env = Arc::new(StyleEnv {
+                fonts: self.fonts.read().unwrap().clone(),
+                images: self.image_table.clone(),
+                motion_paths: doc.env.motion_paths.clone(),
+                ramps: doc.env.ramps.clone(),
+                face_display: doc.env.face_display.clone(),
+            });
         }
     }
 
@@ -6175,6 +6412,25 @@ impl Renderer {
             }
         }
         out
+    }
+
+    /// The faces that began loading since the last call (CSS Font Loading 3 §2.4: their sets
+    /// switch to loading).
+    pub fn take_started_faces(&mut self) -> Vec<usize> {
+        self.doc
+            .as_deref_mut()
+            .map(|d| std::mem::take(&mut d.faces_started))
+            .unwrap_or_default()
+    }
+
+    /// Whether a face the document's fonts have has not been asked to load: text that needs it
+    /// starts its load when it is laid out.
+    pub fn faces_unrequested(&self) -> bool {
+        self.doc.as_deref().is_some_and(|d| {
+            d.face_order
+                .iter()
+                .any(|&i| !d.faces[i].started && Self::face_pending(&d.faces[i]))
+        })
     }
 
     /// Web fonts (`@font-face` sources) still loading.
@@ -6590,6 +6846,11 @@ impl Renderer {
         loop {
             self.pump();
             self.update_style_for_rendering();
+            // (the web fonts the text needs start loading when it is laid out)
+            if self.faces_unrequested() {
+                let (width, height) = self.config.viewport;
+                self.layout(Size::new(width, height));
+            }
             let pending = self.pending();
             if pending == 0 {
                 break;

@@ -735,9 +735,11 @@ impl Engine {
         let hidden = top.hidden;
         let wanted = |s: &RenderState| {
             s.wants_update()
-                || s.renderer
-                    .as_ref()
-                    .is_some_and(|r| r.image_frame_due(s.animation_view(hidden)))
+                || s.renderer.as_ref().is_some_and(|r| {
+                    r.image_frame_due(s.animation_view(hidden))
+                        || r.next_block_period_end()
+                            .is_some_and(|t| t <= std::time::Instant::now())
+                })
         };
         wanted(&top)
             || self.frame_renders.borrow().values().any(wanted)
@@ -752,10 +754,16 @@ impl Engine {
         if top.hidden {
             return None;
         }
+        // (and when text waiting for a web font is drawn in its fallback: its block period ends)
         let next = |s: &RenderState| {
-            s.renderer
-                .as_ref()?
-                .next_image_frame(s.animation_view(false))
+            let r = s.renderer.as_ref()?;
+            match (
+                r.next_image_frame(s.animation_view(false)),
+                r.next_block_period_end(),
+            ) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
         };
         let frames = self.frame_renders.borrow();
         std::iter::once(next(&top))
@@ -1462,6 +1470,7 @@ impl Engine {
         // CSS Font Loading "update the font loading status".
         self.update_fonts_ready(cx);
         self.update_font_waiters(cx);
+        self.update_font_set_events();
         if let Some(p) = &self.profile {
             let stats: Vec<_> = docs
                 .iter()

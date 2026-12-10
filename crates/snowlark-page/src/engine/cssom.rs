@@ -986,6 +986,9 @@ impl FontFaceSourceImpl for Engine {
             document: doc,
             script: Vec::new(),
             css: Vec::new(),
+            loading: Vec::new(),
+            loaded: Vec::new(),
+            failed: Vec::new(),
         });
         self.cssom.borrow_mut().font_sets.insert(doc, h);
         h

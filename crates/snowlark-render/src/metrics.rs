@@ -16,7 +16,7 @@ use style::values::computed::font::{GenericFontFamily, QueryFontMetricsFlags, Si
 use style::values::computed::{CSSPixelLength, Length};
 
 use crate::adapter::{font_stretch, font_style, generic_name};
-use crate::env::{face_rank, FontAliases, Wanted};
+use crate::env::{FontAliases, Wanted};
 
 /// The metrics provider handed to the style engine's device.
 pub struct TextMetrics {
@@ -65,10 +65,12 @@ impl FontMetricsProvider for TextMetrics {
                 SingleFontFamily::Generic(g) => names.push(generic_name(*g).to_owned()),
                 SingleFontFamily::FamilyName(n) => match aliases.family(&n.name) {
                     Some(family) => {
-                        let mut faces: Vec<_> = family.faces.iter().collect();
-                        let want = Wanted::of(font);
-                        faces.sort_by_key(|f| (face_rank(f, &want), std::cmp::Reverse(f.order)));
-                        names.extend(faces.iter().map(|f| f.internal.clone()));
+                        names.extend(
+                            family
+                                .names(&Wanted::of(font))
+                                .iter()
+                                .map(|n| n.to_string()),
+                        );
                     }
                     None => names.push(n.name.to_string()),
                 },

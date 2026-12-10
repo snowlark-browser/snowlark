@@ -25,7 +25,7 @@ use style::properties::ComputedValues;
 use style::values::computed::font::{GenericFontFamily, SingleFontFamily};
 use style::values::computed::{self as c, Length};
 
-use crate::env::{face_rank, StyleEnv, Wanted};
+use crate::env::{StyleEnv, Wanted};
 use style::color::mix::ColorInterpolationMethod;
 use style::color::AbsoluteColor;
 
@@ -1840,14 +1840,9 @@ impl<'a> Iterator for FontFamilies<'a> {
                         return Some(name);
                     };
                     // CSS Fonts 4 §4.1: a family defined by @font-face hides system fonts of the
-                    // same name. Faces sorted by match quality; equal ranks keep the later rule first
-                    // (unicode-range subsets are searched in reverse order of definition, §4.5).
-                    let mut faces: SmallVec<[&'a crate::env::WebFace; 8]> =
-                        family.faces.iter().collect();
-                    faces.sort_by_key(|f| (face_rank(f, &self.want), std::cmp::Reverse(f.order)));
-                    // `pending` pops from the end.
+                    // same name. `pending` pops from the end.
                     self.pending
-                        .extend(faces.iter().rev().map(|f| f.internal.as_str()));
+                        .extend(family.names(&self.want).into_iter().rev());
                 }
                 None => {
                     if !self.saw_serif && !self.done {
@@ -2634,6 +2629,29 @@ impl ls::Style for RenderStyle {
             saw_serif: false,
             done: false,
         }
+    }
+
+    fn text_hidden(&self) -> bool {
+        // CSS Fonts 4 §4.10: text whose font has a face in its block period is drawn invisible.
+        // The families are tried as text is mapped to them: until one that draws the text.
+        let display = &self.env.face_display;
+        if !display.any() {
+            return false;
+        }
+        let font = self.values.get_font();
+        let want = Wanted::of(font);
+        for f in font.font_family.families.list.iter() {
+            let SingleFontFamily::FamilyName(name) = f else {
+                return false;
+            };
+            let Some(family) = self.env.fonts.family(&name.name) else {
+                return false;
+            };
+            if let Some(hidden) = family.hidden(&want, display) {
+                return hidden;
+            }
+        }
+        false
     }
 
     fn font_size(&self) -> f32 {

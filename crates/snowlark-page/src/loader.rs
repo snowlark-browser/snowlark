@@ -2663,9 +2663,14 @@ impl Engine {
         // The web fonts in fetch do too (Chrome's are in the same fetcher).
         let style_images = since.1.elapsed() < IMAGES_LOAD_DELAY_MAX
             && self
-                .with_doc_renderer(doc, |r, _| {
+                .with_doc_renderer(doc, |r, st| {
                     if r.needs_restyle() {
                         r.restyle();
+                    }
+                    // (the web fonts its text needs start loading when it is laid out, CSS Fonts
+                    // 4 §4.5)
+                    if r.faces_unrequested() {
+                        r.layout_for_script(st.viewport);
                     }
                     r.any_image_pending() || r.fonts_loading() > 0
                 })

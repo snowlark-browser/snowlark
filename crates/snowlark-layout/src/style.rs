@@ -2606,6 +2606,11 @@ pub trait Style: Clone {
     fn font_family(&self) -> impl Iterator<Item = &str> + '_;
     /// Computed `font-size` in px.
     fn font_size(&self) -> f32;
+    /// Whether the text's glyphs are drawn invisible: a web font it waits for is in its font
+    /// display block period (CSS Fonts 4 §4.10). It is laid out as drawn with its fallback.
+    fn text_hidden(&self) -> bool {
+        false
+    }
     /// Computed `font-size-adjust` (`None` for `none`; `from-font` is a number once computed).
     fn font_size_adjust(&self) -> Option<FontSizeAdjust> {
         None

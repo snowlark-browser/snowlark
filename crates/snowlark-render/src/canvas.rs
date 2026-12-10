@@ -34,7 +34,7 @@ use snowlark_paint::{
     ShapedText, TextCache, TextEngine, VerticalText, WordCache,
 };
 
-use crate::env::{face_rank, StyleEnv, Wanted};
+use crate::env::{StyleEnv, Wanted};
 use resvg::tiny_skia::{
     self, BlendMode, FillRule, FilterQuality, GradientStop as SkiaStop, LineCap, LineJoin, Mask,
     Paint, PathBuilder, PathSegment, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, StrokeDash,
@@ -2459,10 +2459,7 @@ impl Canvas2D {
                 };
                 match fonts.env.fonts.family(name) {
                     Some(web) => {
-                        let mut faces: Vec<_> = web.faces.iter().collect();
-                        let want = Wanted::new(spec.weight, spec.style);
-                        faces.sort_by_key(|f| (face_rank(f, &want), std::cmp::Reverse(f.order)));
-                        names.extend(faces.iter().map(|f| f.internal.as_str()));
+                        names.extend(web.names(&Wanted::new(spec.weight, spec.style)));
                     }
                     // (a quoted keyword without such a rule names no installed family)
                     None if quoted_keyword => {}

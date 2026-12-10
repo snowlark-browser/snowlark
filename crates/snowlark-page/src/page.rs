@@ -607,6 +607,9 @@ impl Page {
             if e.font_waiters_pending() {
                 e.update_font_waiters(cx);
             }
+            if !e.cssom.borrow().font_sets.is_empty() {
+                e.update_font_set_events();
+            }
             // HTML §8.1.7.3: a microtask checkpoint whenever the JavaScript execution context
             // stack empties, also after what ran outside a task (rendering steps, promises the
             // engine resolved: `document.fonts.ready`, loading steps); without it their reactions

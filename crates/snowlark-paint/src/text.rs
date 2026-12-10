@@ -80,7 +80,28 @@ struct FontList {
     /// `unicode-range`) or `simple_range`'s.
     simple: bool,
     simple_range: Box<[(u32, u32)]>,
+    /// The `@font-face` faces not loaded yet that the query named ([`PENDING_FACE_PREFIX`]).
+    pending: Box<[PendingFace]>,
+    /// The `unicode-range`s of the pending faces before the first family: text with a character
+    /// in them is mapped (so that the faces it needs are asked for), never taken by `simple`.
+    simple_avoid: Box<[(u32, u32)]>,
 }
+
+/// A face of a font list that is not loaded yet: it takes no characters, but text that reaches it
+/// with a character of its `unicode-range` asks for it ([`TextEngine::take_face_requests`]).
+struct PendingFace {
+    /// The position in the list's families it stands at (the families before it come first).
+    level: usize,
+    name: Box<str>,
+    range: Box<[(u32, u32)]>,
+}
+
+/// A pending face as font mapping takes it: its level, name and range ([`PendingFace`]).
+type PendingEntry = (usize, Box<str>, Box<[(u32, u32)]>);
+
+/// The prefix of the family names that stand for `@font-face` faces not loaded yet
+/// ([`TextEngine::register_pending_face`]).
+pub const PENDING_FACE_PREFIX: &str = "\u{1}pending-face:";
 
 /// Whether `ranges` (a `unicode-range`, empty for every character) has `c`.
 fn range_has(ranges: &[(u32, u32)], c: u32) -> bool {
@@ -232,6 +253,10 @@ struct State {
     /// such face is installed).
     local_faces: HashMap<String, Option<LocalFace>>,
     memory_loader: Option<IDWriteInMemoryFontFileLoader>,
+    /// The `unicode-range` of each face not loaded yet, by its name ([`PENDING_FACE_PREFIX`]).
+    pending: HashMap<String, Box<[(u32, u32)]>>,
+    /// The pending faces text asked for since they were last taken.
+    face_requests: Vec<String>,
 }
 
 /// An installed face as a collection of that one face: the collection, its family name
@@ -741,7 +766,18 @@ impl TextEngine {
         };
         let stretch = DWRITE_FONT_STRETCH(query.stretch.0.clamp(1, 9) as i32);
         let mut families = Vec::new();
+        let mut pending = Vec::new();
         for name in query.families {
+            if name.starts_with(PENDING_FACE_PREFIX) {
+                if let Some(range) = self.state.read().unwrap().pending.get(*name) {
+                    pending.push(PendingFace {
+                        level: families.len(),
+                        name: (*name).into(),
+                        range: range.clone(),
+                    });
+                }
+                continue;
+            }
             if let Some(f) = self.find_family(name)? {
                 families.push(f);
             }
@@ -828,6 +864,16 @@ impl TextEngine {
                 return Ok(id);
             }
             let id = FontListId(state.lists.len() as u32);
+            // CSS Fonts 4 §5: the first available font is the first face whose range has U+0020;
+            // finding it starts the loads of the pending faces it passes that may be it.
+            for p in pending
+                .iter()
+                .filter(|p| p.level <= level && range_has(&p.range, 0x20))
+            {
+                if !state.face_requests.iter().any(|r| **r == *p.name) {
+                    state.face_requests.push(p.name.to_string());
+                }
+            }
             state.lists.push(FontList {
                 families,
                 weight,
@@ -835,8 +881,16 @@ impl TextEngine {
                 stretch,
                 variation: Variation::of(&key_query.variation),
                 primary,
-                simple: level == 0,
+                // (a pending face before the first family that may take any character: every
+                // text is mapped, so that it asks for the face)
+                simple: level == 0 && !pending.iter().any(|p| p.level == 0 && p.range.is_empty()),
                 simple_range: first_range,
+                simple_avoid: pending
+                    .iter()
+                    .filter(|p| p.level == 0)
+                    .flat_map(|p| p.range.iter().copied())
+                    .collect(),
+                pending: pending.into(),
             });
             state
                 .list_keys
@@ -1040,8 +1094,48 @@ impl TextEngine {
         (l.simple
             && l.variation.request.variant_emoji == VariantEmoji::Normal
             && (l.simple_range.is_empty()
-                || units.iter().all(|&u| range_has(&l.simple_range, u as u32))))
+                || units.iter().all(|&u| range_has(&l.simple_range, u as u32)))
+            && (l.simple_avoid.is_empty()
+                || !units.iter().any(|&u| range_has(&l.simple_avoid, u as u32))))
         .then_some(l.primary)
+    }
+
+    /// Registers a family name ([`PENDING_FACE_PREFIX`] and the caller's own key) that stands for
+    /// an `@font-face` face not loaded yet, with the face's `unicode-range` (empty: every
+    /// character). In a font list it takes no characters; text that reaches it with a character
+    /// of its range (no family before it took the character) asks for it, as CSS Fonts 4 §4.5
+    /// loads a face when text first needs it.
+    pub fn register_pending_face(&self, name: &str, unicode_range: &[(u32, u32)]) {
+        let mut state = self.state.write().unwrap();
+        if let Some(old) = state.pending.get(name) {
+            if **old == *unicode_range {
+                return;
+            }
+            for keys in state.list_keys.values_mut() {
+                keys.retain(|(k, _)| !k.families.iter().any(|f| f.eq_ignore_ascii_case(name)));
+            }
+        }
+        state.pending.insert(name.to_owned(), unicode_range.into());
+    }
+
+    /// Forgets a name [`TextEngine::register_pending_face`] registered (its face loaded or went).
+    pub fn forget_pending_face(&self, name: &str) {
+        let mut state = self.state.write().unwrap();
+        state.pending.remove(name);
+        state.face_requests.retain(|r| r != name);
+    }
+
+    /// Takes the pending faces that text asked for, of the names that start with `prefix`.
+    pub fn take_face_requests(&self, prefix: &str) -> Vec<String> {
+        let mut state = self.state.write().unwrap();
+        if state.face_requests.is_empty() {
+            return Vec::new();
+        }
+        let (mine, rest) = std::mem::take(&mut state.face_requests)
+            .into_iter()
+            .partition(|r| r.starts_with(prefix));
+        state.face_requests = rest;
+        mine
     }
 
     /// The list's first available font (the one CSS takes line metrics from).
@@ -1962,9 +2056,14 @@ impl TextEngine {
         font_of: &mut [FontId],
     ) -> Result<()> {
         let locale = String::from_utf16_lossy(locale.split(|&u| u == 0).next().unwrap_or(&[]));
-        let (families, weight, style, stretch, primary, css_faces, variant_emoji) = {
+        let (families, weight, style, stretch, primary, css_faces, variant_emoji, pending) = {
             let state = self.state.read().unwrap();
             let l = &state.lists[list.0 as usize];
+            let pending: Vec<PendingEntry> = l
+                .pending
+                .iter()
+                .map(|p| (p.level, p.name.clone(), p.range.clone()))
+                .collect();
             let families: Vec<MapFamily> = l
                 .families
                 .iter()
@@ -1990,6 +2089,7 @@ impl TextEngine {
                 l.primary,
                 css_faces,
                 variant_emoji,
+                pending,
             )
         };
         let ctx = MapContext {
@@ -2004,8 +2104,39 @@ impl TextEngine {
             primary,
             variant_emoji,
             han: HanScript::of_locale(&locale),
+            levels: RefCell::new(if pending.is_empty() {
+                Vec::new()
+            } else {
+                vec![u16::MAX; text.len()]
+            }),
         };
         self.map_range(&ctx, 0, font_of.len() as u32, 0, font_of)?;
+        if !pending.is_empty() {
+            // CSS Fonts 4 §4.5, §5: a face not loaded yet is loaded once text needs it, when a
+            // character of its range reaches it (no family before it took the character).
+            let levels = ctx.levels.borrow();
+            let mut asked: Vec<usize> = Vec::new();
+            let mut i = 0;
+            while i < text.len() {
+                let (c, n) = code_point_at(text, i);
+                let reached = levels.get(i).copied().unwrap_or(u16::MAX) as usize;
+                for (k, (level, _, range)) in pending.iter().enumerate() {
+                    if reached >= *level && range_has(range, c) && !asked.contains(&k) {
+                        asked.push(k);
+                    }
+                }
+                i += n;
+            }
+            if !asked.is_empty() {
+                let mut state = self.state.write().unwrap();
+                for k in asked {
+                    let name = &pending[k].1;
+                    if !state.face_requests.iter().any(|r| **r == **name) {
+                        state.face_requests.push(name.to_string());
+                    }
+                }
+            }
+        }
         self.map_presentation(&ctx, font_of)
     }
 
@@ -2181,6 +2312,7 @@ impl TextEngine {
                     }
                     if b.range.is_empty() {
                         font_of[piece.start as usize..piece.end as usize].fill(id);
+                        ctx.mark(piece.start as usize..piece.end as usize, level);
                     } else {
                         // CSS Fonts 4 §4.5: a face is used for the characters of its
                         // `unicode-range` only; the list's next family is tried for the others.
@@ -2199,6 +2331,7 @@ impl TextEngine {
                             let j = j.min(piece.end as usize);
                             if inside {
                                 font_of[i..j].fill(id);
+                                ctx.mark(i..j, level);
                             } else {
                                 self.map_range(ctx, i as u32, j as u32, level + 1, font_of)?;
                             }
@@ -2579,6 +2712,19 @@ struct MapContext<'a> {
     variant_emoji: VariantEmoji,
     /// The Han script of the content language, for [`system_fallback::choice`].
     han: HanScript,
+    /// Per UTF-16 unit, the position of the family that took it (`u16::MAX`: system fallback),
+    /// kept only for a list with pending faces (empty otherwise).
+    levels: RefCell<Vec<u16>>,
+}
+
+impl MapContext<'_> {
+    /// Notes that the list's family `level` took the units `range`.
+    fn mark(&self, range: std::ops::Range<usize>, level: usize) {
+        let mut levels = self.levels.borrow_mut();
+        if let Some(l) = levels.get_mut(range) {
+            l.fill(level.min(u16::MAX as usize - 1) as u16);
+        }
+    }
 }
 
 /// A family of a list as font mapping sees it.
