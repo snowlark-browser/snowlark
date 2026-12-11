@@ -1147,6 +1147,28 @@ fn warm_up(text: &Arc<TextEngine>) {
     let _ = snowlark_media::support();
 }
 
+/// A sandboxed renderer on Windows ends its warm-up (`warming`, the initial token this thread
+/// impersonates; `None` once done) and drops to its lockdown token and delayed integrity
+/// (`docs/process-isolation.md` §7): what needs the system is made by now. A spare does it before it
+/// takes a tab, a renderer started for one before its page.
+#[cfg(windows)]
+fn lower_windows(warming: Option<Option<snowlark_sandbox::Impersonation>>) {
+    let Some(warming) = warming else { return };
+    if !snowlark_ipc::sandboxed() {
+        return;
+    }
+    // (what the system plays, and the time zone, read from the registry the first time a page
+    // needs it; the players' Windows Runtime classes check the process's token when activated, which
+    // is why the lockdown level is `Media`: `Policy::RENDERER`)
+    let _ = snowlark_media::support();
+    let _ = snowlark_js::settle_time_zone();
+    drop(warming);
+    if let Err(e) = snowlark_sandbox::lock_down() {
+        eprintln!("[renderer] the sandbox cannot lock this renderer down: {e}");
+        std::process::exit(1);
+    }
+}
+
 /// The tab's thread: makes its [`TabRenderer`] in `slot` (where the caller finds it to drop after a
 /// panic) and handles commands until the window closes the tab.
 fn run(
@@ -1160,6 +1182,11 @@ fn run(
 ) {
     let began = Instant::now();
     let stats = std::env::var("SNOWLARK_TAB_STATS").is_ok_and(|v| v == "1");
+    // A sandboxed renderer on Windows warms up on the more capable initial token (the text engine,
+    // the canvas device, the media libraries); snowlark_sandbox::lock_down below ends it.
+    #[cfg(windows)]
+    let mut warming = Some(snowlark_sandbox::impersonate_initial());
+
     // A renderer process makes this thread's canvas device now, on a helper thread, while it
     // starts or waits as a spare: the process's first Direct3D device costs about 150 ms (the
     // driver's start in a process) and the window's process has the compositor's, so a canvas
@@ -1196,6 +1223,9 @@ fn run(
             let mut warmed = began.elapsed();
             if spare {
                 warm_up(&text);
+                // (a spare is locked down before it takes a tab)
+                #[cfg(windows)]
+                lower_windows(warming.take());
                 warmed = began.elapsed();
                 next = start.recv();
             }
@@ -1259,6 +1289,9 @@ fn run(
             std::process::exit(1);
         }
     }
+    // (a renderer started for its tab; a spare did it before it took one)
+    #[cfg(windows)]
+    lower_windows(warming.take());
     // The page is made once the tab is known, not before: it asks the browser (the user agent,
     // which decides what its `about:blank` realm installs), and only the tab's host answers.
     let shared_text = text.clone();

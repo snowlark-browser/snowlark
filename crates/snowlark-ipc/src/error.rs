@@ -56,3 +56,17 @@ impl From<windows::core::Error> for Error {
         Error::Os(e)
     }
 }
+
+#[cfg(windows)]
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        use windows::core::HRESULT;
+        // (an error the `windows` crate made carries its HRESULT, which is negative; one from the
+        // system's last error, a Win32 code)
+        Error::Os(match e.raw_os_error() {
+            Some(code) if code < 0 => windows::core::Error::from_hresult(HRESULT(code)),
+            Some(code) => windows::core::Error::from_hresult(HRESULT::from_win32(code as u32)),
+            None => windows::core::Error::new(HRESULT(-1), e.to_string()),
+        })
+    }
+}

@@ -14,6 +14,10 @@ use snowlark_tab::services::RendererPort;
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
 pub fn run() -> i32 {
+    // (the launcher had this thread impersonate the sandbox's initial token for the libraries the
+    // loader mapped; the threads that warm up take it themselves)
+    #[cfg(windows)]
+    snowlark_sandbox::stop_impersonating();
     let port: RendererPort = match snowlark_ipc::connect_to_browser(CONNECT_WAIT) {
         Ok(port) => port,
         Err(e) => {

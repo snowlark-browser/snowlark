@@ -8867,7 +8867,8 @@
   "/css/CSS2/backgrounds/background-position-001.xht",
   "/css/CSS2/backgrounds/background-position-029.xht",
   "/css/css-contain/container-iframe-resize-events.html",
-  "/css/css-fonts/font-synthesis-weight-first-line.html"
+  "/css/css-fonts/font-synthesis-weight-first-line.html",
+  "/css/css-pseudo/marker-content-014.html"
  ],
  "built": "2026-12-11",
  "from": [
@@ -8964,7 +8965,8 @@
   "ed1-cw-r3.jsonl",
   "gate re-check of gate-83152.jsonl",
   "gate re-check of gate-50940.jsonl",
-  "gate re-check of gate-12884.jsonl"
+  "gate re-check of gate-12884.jsonl",
+  "gate re-check of base-bff08c11.jsonl"
  ],
  "note": "Subtests and reftests whose result differed across runs of one binary; the gate reports their losses apart."
 }

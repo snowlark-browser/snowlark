@@ -12,10 +12,16 @@
 //! program, signal or trace another process, or reach the kernel's rarer surfaces. What it reads
 //! afterwards comes as descriptors from the browser.
 //!
-//! Windows has no sandbox of its own here yet (M6 of the process isolation plan).
+//! On Windows a sandboxed renderer is started on a restricted token at low integrity, with its
+//! threads that make what needs more impersonating a more capable token, until it locks itself
+//! down ([`lock_down`]): its integrity drops to untrusted and nothing impersonates any more.
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod win;
 
 #[cfg(target_os = "linux")]
 pub use linux::{in_namespaces, lock_down, Namespaces};
+#[cfg(windows)]
+pub use win::*;

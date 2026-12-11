@@ -188,6 +188,13 @@ pub struct Launch {
     limits: JobLimits,
     stderr: bool,
     crash_dumps: Option<PathBuf>,
+    sandbox: Option<snowlark_sandbox::Policy>,
+}
+
+/// Whether the browser started this process sandboxed ([Launch::sandbox]): it should lock itself
+/// down (snowlark_sandbox::lock_down) once it has made what needs the system.
+pub fn sandboxed() -> bool {
+    snowlark_sandbox::sandboxed()
 }
 
 impl Launch {
@@ -199,6 +206,7 @@ impl Launch {
             limits: JobLimits::default(),
             stderr: true,
             crash_dumps: None,
+            sandbox: None,
         };
         for name in BASE_ENV {
             launch = launch.allow_env(name);
@@ -243,10 +251,48 @@ impl Launch {
         self
     }
 
+    /// Starts the child sandboxed (`docs/process-isolation.md` §7): on a restricted token at low
+    /// integrity ([`snowlark_sandbox::Policy::renderer_from_env`]), its main thread impersonating
+    /// the more capable initial token until the child locks itself down, in a job that refuses it
+    /// processes of its own and the desktop's shared state (other processes' windows, the
+    /// clipboard, global atoms, system settings), with the mitigations a page process can have
+    /// ([`SANDBOX_MITIGATIONS`]).
+    pub fn sandbox(mut self, on: bool) -> Launch {
+        self.sandbox = on.then(snowlark_sandbox::Policy::renderer_from_env);
+        self
+    }
+
     /// Starts the child. It runs at once; [`Spawned::connect`] says hello.
     pub fn spawn(self) -> Result<Spawned, Error> {
         let (server, client) = pipe::pair()?;
-        let job = make_job(self.limits)?;
+        let mut limits = self.limits;
+        if self.sandbox.is_some() {
+            limits.no_children = true;
+        }
+        let job = make_job(limits, self.sandbox.is_some())?;
+        // The sandbox's two tokens: the process's own, and the initial one its main thread
+        // impersonates (inherited too, for the threads that warm up beside it).
+        let tokens = match &self.sandbox {
+            Some(policy) => {
+                use snowlark_sandbox::{restricted_token, TokenKind, UniqueSid};
+                let unique = UniqueSid::new()?;
+                let primary = restricted_token(
+                    policy.lockdown,
+                    policy.integrity,
+                    TokenKind::Primary,
+                    Some(&unique),
+                )?;
+                let initial = restricted_token(
+                    policy.initial,
+                    policy.integrity,
+                    TokenKind::Impersonation,
+                    Some(&unique),
+                )?;
+                make_inheritable(&initial)?;
+                Some((primary, initial, policy.variable()))
+            }
+            None => None,
+        };
         // Two launches here cannot take each other's handles: each lists its own. Only a
         // `CreateProcess` with no list, such as `std::process::Command` starting something else in
         // the moment before `client` closes below, could; the pipe would then outlive this child.
@@ -254,6 +300,7 @@ impl Launch {
         let stderr = self.stderr.then(inheritable_stderr).flatten();
         let mut list: Vec<HANDLE> = vec![raw(&client)];
         list.extend(stderr.as_ref().map(raw));
+        list.extend(tokens.as_ref().map(|t| raw(&t.1)));
         let crash = match &self.crash_dumps {
             Some(dir) => {
                 // (inheritable copies for the child, closed here when `spawn` returns, as `client`)
@@ -279,18 +326,43 @@ impl Launch {
         if let Some((_, copies, _)) = &crash {
             env.push((CRASH_VAR.into(), CrashLink::variable(copies).into()));
         }
+        if let Some((_, initial, variable)) = &tokens {
+            use snowlark_sandbox::{SANDBOX_VAR, TOKEN_VAR};
+            env.push((SANDBOX_VAR.into(), variable.into()));
+            env.push((
+                TOKEN_VAR.into(),
+                (raw(initial).0 as usize).to_string().into(),
+            ));
+        }
         let block = env_block(&env);
         let exe = HSTRING::from(self.exe.as_os_str());
-        let info = create(&exe, &mut command, &block, &list, stderr.as_ref().map(raw))?;
+        let sandbox = tokens.as_ref().map(|t| (raw(&t.0), SANDBOX_MITIGATIONS));
+        let info = create(
+            &exe,
+            &mut command,
+            &block,
+            &list,
+            stderr.as_ref().map(raw),
+            sandbox,
+        )?;
         let thread = owned(info.hThread);
         let process = owned(info.hProcess);
         // SAFETY: the process is suspended and its handle open. Assigned before its first
-        // instruction, so it has no moment outside the job; only then does it run.
+        // instruction, so it has no moment outside the job; only then does it run. Its main
+        // thread impersonates the initial token from its first instruction too (the loader maps
+        // the libraries the executable imports on it).
         unsafe {
             let assigned = AssignProcessToJobObject(raw(&job), raw(&process));
             if let Err(e) = assigned {
                 let _ = TerminateProcess(raw(&process), 1);
                 return Err(e.into());
+            }
+            if let Some((_, initial, _)) = &tokens {
+                let thread = raw(&thread);
+                if let Err(e) = SetThreadToken(Some(&thread), Some(raw(initial))) {
+                    let _ = TerminateProcess(raw(&process), 1);
+                    return Err(e.into());
+                }
             }
             if ResumeThread(raw(&thread)) == u32::MAX {
                 let _ = TerminateProcess(raw(&process), 1);
@@ -317,7 +389,30 @@ impl Launch {
     }
 }
 
-fn make_job(limits: JobLimits) -> Result<OwnedHandle, Error> {
+/// The mitigations of a sandboxed child, set as it is made (PROCESS_CREATION_MITIGATION_POLICY_*):
+/// DEP, forced relocation of images, bottom-up and high-entropy ASLR, heap termination on
+/// corruption, strict handle checks, legacy extension points off, no fonts from outside the system's
+/// font folder in the kernel's font code, no images from remote or low-integrity files, system
+/// images preferred.
+const SANDBOX_MITIGATIONS: [u64; 2] = [
+    0x01 // DEP_ENABLE
+        | (1 << 8) // FORCE_RELOCATE_IMAGES_ALWAYS_ON
+        | (1 << 12) // HEAP_TERMINATE_ALWAYS_ON
+        | (1 << 16) // BOTTOM_UP_ASLR_ALWAYS_ON
+        | (1 << 20) // HIGH_ENTROPY_ASLR_ALWAYS_ON
+        | (1 << 24) // STRICT_HANDLE_CHECKS_ALWAYS_ON
+        | (1 << 32) // EXTENSION_POINT_DISABLE_ALWAYS_ON
+        | (1 << 48) // FONT_DISABLE_ALWAYS_ON
+        | (1 << 52) // IMAGE_LOAD_NO_REMOTE_ALWAYS_ON
+        | (1 << 56) // IMAGE_LOAD_NO_LOW_LABEL_ALWAYS_ON
+        | (1 << 60), // IMAGE_LOAD_PREFER_SYSTEM32_ALWAYS_ON
+    0,
+];
+
+/// ui: the job's UI restrictions as well (a sandboxed child's): no handles to other processes'
+/// windows and other user objects, no clipboard, global atoms, system parameters, display settings,
+/// desktop switching or logging off.
+fn make_job(limits: JobLimits, ui: bool) -> Result<OwnedHandle, Error> {
     // SAFETY: an unnamed job, owned at once.
     let job = owned(unsafe { CreateJobObjectW(None, PCWSTR::null())? });
     let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -343,6 +438,24 @@ fn make_job(limits: JobLimits) -> Result<OwnedHandle, Error> {
             std::ptr::from_ref(&info).cast(),
             std::mem::size_of_val(&info) as u32,
         )?;
+        if ui {
+            let restrictions = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+                UIRestrictionsClass: JOB_OBJECT_UILIMIT_HANDLES
+                    | JOB_OBJECT_UILIMIT_READCLIPBOARD
+                    | JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+                    | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+                    | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+                    | JOB_OBJECT_UILIMIT_GLOBALATOMS
+                    | JOB_OBJECT_UILIMIT_DESKTOP
+                    | JOB_OBJECT_UILIMIT_EXITWINDOWS,
+            };
+            SetInformationJobObject(
+                raw(&job),
+                JobObjectBasicUIRestrictions,
+                std::ptr::from_ref(&restrictions).cast(),
+                std::mem::size_of_val(&restrictions) as u32,
+            )?;
+        }
     }
     Ok(job)
 }
@@ -368,23 +481,29 @@ fn inheritable_stderr() -> Option<OwnedHandle> {
     }
 }
 
-/// `CreateProcessW`, suspended, inheriting `list` and nothing else.
+/// `CreateProcessW`, suspended, inheriting `list` and nothing else; with `sandbox`,
+/// `CreateProcessAsUserW` on that token (a restricted copy of this process's own, which needs no
+/// privilege) with those mitigations.
 fn create(
     exe: &HSTRING,
     command: &mut [u16],
     env: &[u16],
     list: &[HANDLE],
     stderr: Option<HANDLE>,
+    sandbox: Option<(HANDLE, [u64; 2])>,
 ) -> Result<PROCESS_INFORMATION, Error> {
     let mut size = 0;
+    let count = if sandbox.is_some() { 2 } else { 1 };
     // SAFETY: the first call only reports the size (and fails for doing so). The buffer is 8-aligned
-    // and of that size. `list` outlives CreateProcessW, the attribute list's only reader, and the
-    // attribute list is deleted before it goes out of scope, on every path after it was initialized.
+    // and of that size. `list` and the mitigations outlive CreateProcess(AsUser)W, the attribute
+    // list's only reader, and the attribute list is deleted before it goes out of scope, on every
+    // path after it was initialized.
     unsafe {
-        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+        let _ = InitializeProcThreadAttributeList(None, count, None, &mut size);
         let mut memory = vec![0u64; size.div_ceil(8)];
         let attributes = LPPROC_THREAD_ATTRIBUTE_LIST(memory.as_mut_ptr().cast());
-        InitializeProcThreadAttributeList(Some(attributes), 1, None, &mut size)?;
+        InitializeProcThreadAttributeList(Some(attributes), count, None, &mut size)?;
+        let mitigations = sandbox.map(|s| s.1);
         let result = (|| -> Result<PROCESS_INFORMATION, Error> {
             UpdateProcThreadAttribute(
                 attributes,
@@ -395,6 +514,17 @@ fn create(
                 None,
                 None,
             )?;
+            if let Some(policy) = &mitigations {
+                UpdateProcThreadAttribute(
+                    attributes,
+                    0,
+                    PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY as usize,
+                    Some(policy.as_ptr().cast()),
+                    std::mem::size_of_val(policy),
+                    None,
+                    None,
+                )?;
+            }
             let mut startup = STARTUPINFOEXW::default();
             startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
             startup.lpAttributeList = attributes;
@@ -407,21 +537,37 @@ fn create(
                 startup.StartupInfo.hStdOutput = stderr;
             }
             let mut info = PROCESS_INFORMATION::default();
-            CreateProcessW(
-                PCWSTR(exe.as_ptr()),
-                Some(PWSTR(command.as_mut_ptr())),
-                None,
-                None,
-                true,
-                CREATE_SUSPENDED
-                    | EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_UNICODE_ENVIRONMENT
-                    | CREATE_NO_WINDOW,
-                Some(env.as_ptr().cast()),
-                PCWSTR::null(),
-                &startup.StartupInfo,
-                &mut info,
-            )?;
+            let flags = CREATE_SUSPENDED
+                | EXTENDED_STARTUPINFO_PRESENT
+                | CREATE_UNICODE_ENVIRONMENT
+                | CREATE_NO_WINDOW;
+            match sandbox {
+                Some((token, _)) => CreateProcessAsUserW(
+                    Some(token),
+                    PCWSTR(exe.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    None,
+                    None,
+                    true,
+                    flags,
+                    Some(env.as_ptr().cast()),
+                    PCWSTR::null(),
+                    &startup.StartupInfo,
+                    &mut info,
+                )?,
+                None => CreateProcessW(
+                    PCWSTR(exe.as_ptr()),
+                    Some(PWSTR(command.as_mut_ptr())),
+                    None,
+                    None,
+                    true,
+                    flags,
+                    Some(env.as_ptr().cast()),
+                    PCWSTR::null(),
+                    &startup.StartupInfo,
+                    &mut info,
+                )?,
+            }
             Ok(info)
         })();
         DeleteProcThreadAttributeList(attributes);

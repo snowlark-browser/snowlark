@@ -3695,6 +3695,7 @@ dependencies = [
  "snowlark-page",
  "snowlark-paint",
  "snowlark-render",
+ "snowlark-sandbox",
  "snowlark-shell",
  "snowlark-style",
  "snowlark-sw",
@@ -4014,6 +4015,7 @@ name = "snowlark-sandbox"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "windows",
 ]
 
 [[package]]

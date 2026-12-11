@@ -337,6 +337,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **Certificate viewer.** It shows the certificates the server sent, without the root certificate the system's
   store supplied; a certificate cannot be exported, and a certificate error page cannot show the refused
   certificate. (ref 845)
+- **The Windows renderer sandbox is off by default and not yet at its strictest.** `SNOWLARK_SANDBOX=1` turns it on.
+  Media playback needs a weaker token than the rest of the renderer, so a sandboxed renderer can still read the
+  user's files that low-integrity processes may read and the user's registry hive (ref 1165), and it can still open
+  sockets (ref 1166). The GPU process has no token sandbox yet.
 
 ## Tooling
 

@@ -19,6 +19,7 @@ snowlark-layout = { path = "../snowlark-layout" }
 snowlark-render = { path = "../snowlark-render" }
 snowlark-ipc = { path = "../snowlark-ipc" }
 snowlark-tab = { path = "../snowlark-tab" }
+snowlark-sandbox = { path = "../snowlark-sandbox" }
 snowlark-page = { path = "../snowlark-page" }
 snowlark-blocker = { path = "../snowlark-blocker" }
 snowlark-media = { path = "../snowlark-media" }

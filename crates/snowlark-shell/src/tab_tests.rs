@@ -914,9 +914,10 @@ fn a_tab_in_a_renderer_process_starts_again_in_a_new_one() {
     assert_eq!(code, Some(0), "the renderer did not end at the close");
 }
 
-/// A sandboxed renderer (`snowlark_sandbox`: its namespaces, then its system call filter once it
-/// has its tab) runs its page: script, layout and text from the font files it mapped before.
-#[cfg(target_os = "linux")]
+/// A sandboxed renderer (`snowlark_sandbox`: on Linux its namespaces, then its system call filter
+/// once it has its tab; on Windows its restricted tokens, then its lockdown token) runs its page:
+/// script, layout and text from the font files it mapped before.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_sandboxed_renderer_runs_its_page() {
     let (ctx, _net, rx, _comp_rx) = remote_context();

@@ -13,6 +13,7 @@ mod computed_cli;
 mod reftest_cli;
 mod render_animated_cli;
 mod render_watchdog_cli;
+mod sandbox_cli;
 mod speedometer_cli;
 mod wpt_cli;
 

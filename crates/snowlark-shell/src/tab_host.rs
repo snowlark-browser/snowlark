@@ -178,17 +178,24 @@ pub fn renderer_launch(tab: Option<TabId>, crash_dumps: &std::path::Path) -> Lau
             launch = launch.allow_env(name);
         }
     }
-    // The renderer sandbox (`snowlark_sandbox`), unless `SNOWLARK_SANDBOX=0`: the renderer's sound
-    // plays in the browser, and WebGL's device is opened before the lockdown.
-    #[cfg(target_os = "linux")]
-    {
-        launch = launch.sandbox(std::env::var_os("SNOWLARK_SANDBOX").is_none_or(|v| v != "0"));
-    }
+    launch = launch.sandbox(sandbox_on());
     // Where the GPU process runs the renderers' WebGL, the renderer opens no device of its own.
     if crate::gpu_process::serves_webgl() {
         launch = launch.env("SNOWLARK_WEBGL", "gpu-process");
     }
     launch
+}
+
+/// Whether renderers start sandboxed (`snowlark_sandbox`, `docs/process-isolation.md` §7). On Linux
+/// unless `SNOWLARK_SANDBOX=0` (the renderer's sound plays in the browser, and WebGL's device is
+/// opened before the lockdown). On Windows only with `SNOWLARK_SANDBOX=1` for now.
+pub fn sandbox_on() -> bool {
+    let value = std::env::var_os("SNOWLARK_SANDBOX");
+    if cfg!(windows) {
+        value.is_some_and(|v| v == "1")
+    } else {
+        value.is_none_or(|v| v != "0")
+    }
 }
 
 /// Whether `SNOWLARK_TEST_CRASH_TAB` names tab `tab`: its renderer must be one started for it, which

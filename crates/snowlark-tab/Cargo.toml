@@ -23,7 +23,7 @@ serde = { version = "1", features = ["derive"] }
 # (WebGL's protocol across the link to the GPU process, and its device when a renderer opens it)
 snowlark-gl = { path = "../snowlark-gl" }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 snowlark-sandbox = { path = "../snowlark-sandbox" }
 
 [lib]

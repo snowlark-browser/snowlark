@@ -20,7 +20,7 @@ Design of the multi-process browser, and the state of each milestone. Last revis
 | Process | Holds | Sandbox | State |
 |---|---|---|---|
 | **Browser** | Window, shell, session history, profile, navigation decisions, the security policy tables, the network thread (`snowlark-net`), the storage threads (cookies, Web Storage, IndexedDB, blobs) | None | Exists |
-| **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object today; restricted token planned | On by default |
+| **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object; on Windows restricted tokens and low integrity with `SNOWLARK_SANDBOX=1` (§7), on Linux namespaces and a system call filter | On by default |
 | **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, WebGL, canvas (planned) | Planned: medium | WebGL by default; the rest behind `--gpu-process` |
 | **Media**, one per renderer that plays media | Media Foundation: demuxing, decoding, audio | Planned: medium | Not started |
 | Network, storage | Threads in the browser process | n/a | Optional, probably never needed for security |
@@ -173,21 +173,24 @@ device makes, which the browser gives to the GPU process for that renderer's lin
 renderer names them by id. What comes on a link is checked there; a link that breaks its rules ends, and the GPU
 process names it to the browser, which ends that renderer.
 
-**Canvas.** A sandboxed renderer has no D3D device, so canvas falls back to the software backend (tiny-skia) there;
-the planned end state remotes the device-space draw calls into the GPU process, which would also remove the per-frame
+**Canvas.** A sandboxed renderer opens its D3D device during its warm-up (§7) and keeps it; once win32k lockdown
+takes the device away, canvas falls back to the software backend (tiny-skia) there. The planned end state remotes the device-space draw calls into the GPU process, which would also remove the per-frame
 readback and re-upload.
 
 ## 7. Sandbox
 
 The plan follows the published design of Chromium's Windows sandbox. In order:
 
-1. Job object: kill on close, active process limit, UI restrictions, commit limit, die on unhandled exception
-   (without that flag Windows Error Reporting held an overflowed renderer for more than 20 seconds). Done.
-2. Mitigations that need nothing else: DEP, forced ASLR, strict handle checks, extension points disabled, no remote
-   image loads. Done.
-3. Restricted token with low or untrusted integrity and a warm-up phase: a spare renderer starts on a more capable
-   token, creates what must exist (text engine, COM, the imaging factory, the random generator) and then reverts.
-   Not started.
+1. Job object: kill on close, commit limit, die on unhandled exception (without that flag Windows Error Reporting
+   held an overflowed renderer for more than 20 seconds). Done for every child. A sandboxed child's job also
+   limits it to one process and sets the UI restrictions (no other process's user handles, no clipboard, system
+   parameters, display settings, global atoms, desktop switching or logging off).
+2. Mitigations set as the process is made: DEP, forced and bottom-up ASLR with high entropy, terminate on heap
+   corruption, strict handle checks, extension points disabled, no fonts outside the system's font folder, no image
+   loads from remote shares or of low-integrity files, System32 searched first. Done for sandboxed children (step 3);
+   a renderer started without the sandbox has none of them.
+3. Restricted token with low integrity and a warm-up phase. Done (below); on Windows it is on only with
+   `SNOWLARK_SANDBOX=1` until the window checks pass.
 4. Alternate desktop; control-flow guard and CET in Rust (a few percent at most; measure Speedometer).
 5. win32k lockdown. `snowlark-paint::window` links user32, so either delay-load it or build a second renderer
    executable without the window code; DirectWrite and the imaging components may also touch gdi32. A Direct3D
@@ -196,12 +199,60 @@ The plan follows the published design of Chromium's Windows sandbox. In order:
    and the device its media players decode and copy frames on (the media process, or decoding in the GPU process).
 6. AppContainer or LPAC, only if the earlier steps leave a reason.
 
-Open questions that a sandbox prototype must settle: whether DirectWrite's shared factory and system font collection
-keep working after the token drops (fallbacks: map every font file read-only during warm-up, or a font broker);
-whether WIC works under the token (fallback: pure Rust decoders, which also put hostile bytes in memory-safe code);
-what Media Foundation needs, which is why media gets its own process (low integrity, less restricted token, one per
-renderer so a compromised decoder sees one site's media). Arbitrary Code Guard cannot coexist with V8's JIT, so it
-could only be an opt-in strict mode that disables the JIT for chosen sites.
+Arbitrary Code Guard cannot coexist with V8's JIT, so it could only be an opt-in strict mode that disables the JIT
+for chosen sites.
+
+**Windows tokens** (`snowlark-sandbox`, `snowlark_ipc::Launch::sandbox`). The launcher makes two restricted copies of
+the browser's own token, both at low integrity and both restricted by a random SID made for that child, which their
+default DACL grants (so the child can open its own token and the objects it makes; the display driver's shell calls
+fail without it): the process's primary token at the lockdown level, and an initial token at `same` (every group
+kept, but as restricting SIDs too, so each access is checked twice). The child is made suspended on the lockdown
+token, with its main thread impersonating the initial token; it inherits a handle to the initial token so that the
+threads that warm up can impersonate it as well. A renderer then makes what needs more than the lockdown token: V8,
+DirectWrite's factory and the system's font collection, its 2D canvas device, what the system plays, the time zone.
+A spare does this before it takes a tab, a renderer started for a tab before its page. `snowlark_sandbox::lock_down`
+then lowers the process to its delayed integrity, stops impersonating and closes the initial token's handle: from then
+on the process holds only its lockdown token.
+
+The levels (`snowlark_sandbox::TokenLevel`), from the most capable:
+
+| Level | Groups enabled | Restricting SIDs | Privileges |
+|---|---|---|---|
+| `same` | all | user, every group | kept |
+| `interactive` | Users, Everyone, Interactive, Authenticated Users (the rest deny-only) | Users, Everyone, Restricted, user, logon | none but change notify |
+| `media` | as `interactive` | as `interactive`, plus Interactive and Authenticated Users | as `interactive` |
+| `limited` | Users, Everyone, Interactive | Users, Everyone, Restricted, logon | as `interactive` |
+| `users` | Users, Everyone, the user | Users, Everyone, logon | as `interactive` |
+| `lockdown` | none (the user deny-only) | none | none |
+
+What a renderer still does after its lockdown, by level (measured in the window against the same page without the
+sandbox):
+
+| Feature | `users` | `limited` | `media` (the default) |
+|---|---|---|---|
+| V8 and its JIT, workers, WebAssembly, IPC pipes and shared memory | works | works | works |
+| System fonts, fallback (CJK, Arabic, emoji), web fonts from memory | works | works | works |
+| Images (PNG, JPEG, GIF, WebP, AVIF), `ImageBitmap`, `OffscreenCanvas` | works | works | works |
+| The 2D canvas device, WebGL (in the GPU process) | works | works | works |
+| Web Crypto, storage, crash dumps (written by the browser) | works | works | works |
+| The time zone | falls back to a default (it is read from the user's registry) | works | works |
+| VP9 in `canPlayType()` | missing (the codec's registration is under the user's registry) | works | works |
+| Media playback (`<video>`, `<audio>`, MSE) | refused | refused | works |
+
+Media Foundation's player classes check the process's token when they are activated, so warming them up does not
+help; they need the user, Interactive and Authenticated Users among the restricting SIDs, and low integrity (not
+untrusted). That is why the default is `media` with low integrity before and after the lockdown
+(`snowlark_sandbox::Policy::RENDERER`); the aim, once media leaves the renderer, is `users` with untrusted integrity
+after the lockdown, as the planned media process allows. `lockdown` itself cannot start a process on the user's
+desktop (its libraries fail to initialise without Everyone), so it waits for the alternate desktop.
+`SNOWLARK_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` (for example `users,low,untrusted`) tries other levels.
+
+What the default still leaves open, measured by the self-test: reading the user's files that low integrity may read
+(the profile among them) and the user's registry hive, and opening sockets. Writing outside low-integrity folders,
+starting a process, opening the browser's process and sending its windows messages are refused. Next steps: the
+media process (then `users` and untrusted integrity), the alternate desktop with the `lockdown` level, labelling the
+profile folder so that low-integrity processes cannot read it, CFG and CET, win32k lockdown, AppContainer. The GPU
+process runs without a token sandbox on Windows for now.
 
 **Linux** (`snowlark-sandbox`, `docs/linux.md` stage 8) has two layers. The launcher
 starts a sandboxed child (`snowlark_ipc::Launch::sandbox`) in a user namespace whose one user and group are the
@@ -222,9 +273,11 @@ driver as contexts need it). It is on by default; `SNOWLARK_SANDBOX=0` starts re
 tracing other processes), an allow-list filter in place of the deny-list, and `stat` calls with `AT_EMPTY_PATH` and
 a path (allowed, as the C library's `fstat` uses them: they show a file's metadata, not its contents).
 
-**Self-test.** `snowlark --sandbox-selftest` is planned to launch a renderer that tries to read a file in the
-profile, write to the temp folder, open a socket, start a process, open the browser's process handle, read the
-registry and send a window message; each must fail. It belongs in the merge gate once the sandbox exists.
+**Self-test.** `snowlark --sandbox-selftest` (Windows) launches a child as a renderer is launched, which locks
+itself down and then tries to read a file in the profile, write to the temporary folder, open a socket, start a
+process, open the browser's process, read the user's registry and send the browser a window message. It prints each
+result and exits 0 when every probe the level must refuse was refused and the rest succeeded (with
+`SNOWLARK_SANDBOX=0`: when every probe succeeded). The workspace tests run it both ways.
 
 Until the GPU process exists and the renderer is sandboxed, web font bytes from the renderer are parsed on the raster
 side, which is the unsandboxed browser process. DirectWrite there reads only what OTS rewrote: the outline, metric,
@@ -323,7 +376,7 @@ implementations, which are today's code behind the traits. Consequences:
 | M5 | Browser-owned navigation, process per site, site lock, opaque response blocking, evil-renderer suite | Done 2026-11-11 |
 | C1 | Cross-origin `Window` and `Location` in process, with V8 access checks | Done 2026-11-06 |
 | M7 | GPU process | Stages G1 to G5 done behind `--gpu-process`; G6 (canvas) not started; compositing in it not yet the default (it runs the renderers' WebGL by default) |
-| M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Not started (the job object and free mitigations from M4 are on) |
+| M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Tokens, low integrity, warm-up, mitigations and the self-test done on Windows, behind `SNOWLARK_SANDBOX=1` until the window checks pass; the media process not started |
 | M8 | win32k lockdown, stricter mitigations | Not started |
 | M9 | Out-of-process iframes, then auxiliary contexts and COOP/COEP | Not started; the in-process groundwork (auxiliary browsing contexts, access checks) is done |
 | M10 | Optional: network or storage out of process | Not planned |
@@ -447,7 +500,7 @@ does not show a hosted one yet.
 
 | Risk | If it goes wrong | Settled by |
 |---|---|---|
-| DirectWrite does not work under a real sandbox | Layout depends on it; a font broker is needed | A sandbox prototype under the planned token and job |
+| DirectWrite does not work under a real sandbox | Layout depends on it; a font broker is needed | Settled: system fonts, fallback and web fonts work after the lockdown at every level that can start (§7) |
 | A trust check is forgotten | A quiet site isolation hole | `Untrusted<T>`, shadow mode, the evil-renderer suite, fuzzing |
 | Hostile fonts reach the unsandboxed raster side before the GPU process is sandboxed | A full escape through one parser bug | Every web font goes through OTS, in the renderer and again on the raster side, so DirectWrite reads only fonts OTS rewrote (done); OTS's own parsers still run there. Make the GPU process the default; later, produce web font glyph masks inside the sandbox |
 | Media Foundation in a separate process | Video falls back to slower paths | Media process prototype |

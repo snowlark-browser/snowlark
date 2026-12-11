@@ -210,6 +210,15 @@ fn run(args: Vec<String>, setup: WindowSetup) -> i32 {
             mod gpu;
             gpu::run()
         }
+        #[cfg(windows)]
+        Some(mode @ ("--sandbox-selftest" | "--type=sandbox-probe")) => {
+            #[path = "cli/sandbox_selftest.rs"]
+            mod sandbox_selftest;
+            if mode == "--sandbox-selftest" {
+                std::process::exit(sandbox_selftest::run())
+            }
+            snowlark_ipc::exit_now(sandbox_selftest::probe())
+        }
         Some("--media-types") => {
             #[path = "cli/media_types.rs"]
             mod media_types;

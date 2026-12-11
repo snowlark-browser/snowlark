@@ -293,7 +293,7 @@ fn run_role(role: &str) -> i32 {
             c.flush(WAIT).unwrap();
             0
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         "crash-sandboxed" => {
             if !snowlark_ipc::install_crash_handler() || snowlark_sandbox::lock_down().is_err() {
                 return 3;
@@ -304,8 +304,43 @@ fn run_role(role: &str) -> i32 {
             };
             4
         }
+        // (started sandboxed: warms up, locks itself down as a renderer does, then runs the
+        // sandbox's probes and says which succeeded, and its integrity level before and after)
+        #[cfg(windows)]
+        "sandboxed" => {
+            snowlark_sandbox::stop_impersonating();
+            let c: Child = connect_to_browser(WAIT).unwrap();
+            let before = own_integrity();
+            let locked = snowlark_sandbox::lock_down().is_ok();
+            let after = own_integrity();
+            let args: Vec<std::ffi::OsString> = std::env::var("PROBES")
+                .unwrap()
+                .split('|')
+                .map(Into::into)
+                .collect();
+            let (bits, lines) = snowlark_sandbox::probes::run(&args);
+            for line in lines {
+                eprintln!("[sandboxed child] {line}");
+            }
+            let report = u64::from(snowlark_ipc::sandboxed())
+                | u64::from(locked) << 1
+                | u64::from(before) << 8
+                | u64::from(after) << 24
+                | u64::from(bits) << 40;
+            c.send(&Up::Count(report)).unwrap();
+            c.flush(WAIT).unwrap();
+            0
+        }
         other => panic!("role {other}"),
     }
+}
+
+/// This process's integrity level (its RID: 0x1000 low, 0 untrusted).
+#[cfg(windows)]
+fn own_integrity() -> u32 {
+    use windows::Win32::Foundation::HANDLE;
+    // (the pseudo handle of this process's token, which needs no opening)
+    snowlark_sandbox::integrity_rid(HANDLE(-4isize as *mut _)).unwrap_or(u32::MAX)
 }
 
 fn serve(c: Child) -> i32 {
@@ -902,6 +937,67 @@ fn the_job_can_refuse_child_processes() {
     stop(&c, &p);
 }
 
+/// A sandboxed child starts on its restricted token at low integrity, locks itself down to its
+/// delayed level, and then every probe of the sandbox's self-test is refused but those its lockdown
+/// token still reaches (`probes::expected_open`); the same child started without the sandbox gets
+/// every one.
+#[cfg(windows)]
+#[test]
+fn a_sandboxed_child_is_refused_every_probe() {
+    let dir = std::env::temp_dir().join(format!("snowlark-ipc-sandbox-{}", std::process::id()));
+    let targets = snowlark_sandbox::probes::Targets::prepare(dir).unwrap();
+    let probes: Vec<String> = targets
+        .args()
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let all = (1u64 << snowlark_sandbox::probes::PROBES.len()) - 1;
+    for sandbox in [true, false] {
+        let spawned = launch("sandboxed")
+            .sandbox(sandbox)
+            .env("PROBES", probes.join("|"))
+            .spawn()
+            .unwrap();
+        let child = spawned.process().clone();
+        let (c, p): (Browser, Arc<Process>) = spawned
+            .connect(policy(), 64 << 20, WAIT)
+            .unwrap_or_else(|e| panic!("{e}: exit {:x?}", child.wait(WAIT)));
+        let Ok(Received::Message(m)) = c.recv_timeout(WAIT) else {
+            panic!("no report; exit {:x?}", p.wait(WAIT));
+        };
+        let Up::Count(report) = c.check(m).unwrap() else {
+            panic!("not a count");
+        };
+        let (flags, before, after, bits) = (
+            report & 0xff,
+            (report >> 8) & 0xffff,
+            (report >> 24) & 0xffff,
+            report >> 40,
+        );
+        if sandbox {
+            let policy = snowlark_sandbox::Policy::renderer_from_env();
+            let rid = |i| match i {
+                snowlark_sandbox::Integrity::Medium => 0x2000,
+                snowlark_sandbox::Integrity::Low => 0x1000,
+                snowlark_sandbox::Integrity::Untrusted => 0,
+            };
+            assert_eq!(flags, 0b11, "{report:x}");
+            assert_eq!(
+                (before, after),
+                (rid(policy.integrity), rid(policy.delayed)),
+                "{report:x}"
+            );
+            let open = u64::from(snowlark_sandbox::probes::expected_open(policy.lockdown));
+            assert_eq!(bits, open, "probes that succeeded: {bits:b}");
+        } else {
+            assert_eq!(flags, 0b10, "{report:x}");
+            assert_eq!(bits, all, "probes that succeeded: {bits:b}");
+        }
+        assert_eq!(p.wait(WAIT), Some(0));
+    }
+    assert!(targets.messages() >= 1);
+}
+
 /// The commit limit holds: a child that asks for more private memory than it may have fails to get
 /// it (and aborts), while one within the limit goes on.
 #[cfg(unix)]
@@ -1195,7 +1291,7 @@ fn a_sandboxed_child_opens_no_file_connects_nowhere_and_starts_nothing() {
 }
 
 /// The browser still writes a locked-down child's minidump.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn a_sandboxed_child_that_crashes_leaves_a_minidump() {
     let dir = dump_dir("sandboxed");
