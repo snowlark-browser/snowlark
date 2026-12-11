@@ -915,12 +915,19 @@ impl Engine {
 
     /// HTML §6.6.4 "focusing steps" for an element, firing focus/blur and focusin/focusout.
     pub(crate) fn focus_element(&self, cx: &mut Cx, el: NodeId) {
-        // 1-2: a shadow host that delegates focus focuses its focusable area instead.
-        let el = if self.is_focusable(el) {
+        // 1-2: a shadow host that delegates focus focuses its focusable area instead; an element
+        // that is not being rendered (in a `display: none` subtree) is no focusable area, and
+        // nothing is focused. Styles alone may be stale where a container query decides `display`:
+        // an element they leave unrendered is checked again after layout.
+        let rendered = |e: NodeId| {
+            self.being_rendered(e)
+                || (self.with_layout_unscrolled(e, |_, _| ()).is_some() && self.being_rendered(e))
+        };
+        let el = if self.is_focusable(el) && rendered(el) {
             el
         } else {
             match self.focusable_area_for(el) {
-                Some(area) if self.is_focusable(area) => area,
+                Some(area) if self.is_focusable(area) && rendered(area) => area,
                 _ => return,
             }
         };

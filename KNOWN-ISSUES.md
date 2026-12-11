@@ -111,9 +111,10 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   fetch, so their fonts can come later than they should. Request modifiers on a `src` URL are not parsed. (ref 68)
 - **`font-size-adjust` details.** `font-size-adjust: ic-height` sizes every fallback face as 1em tall, and a few
   cases (length units, `0` with `line-height: normal`) differ. (ref 1078)
-- **Animations.** A new CSS animation is not play-pending (its `startTime` is set at once), and a later
-  `animation-play-state` no longer reaches an animation script paused, played or gave another effect. Script
-  animations on pseudo-elements other than `::before` and `::after` apply nothing. (ref 115, 33)
+- **Animations.** A CSS transition whose effect script replaced or cleared, or which script canceled and
+  re-used, does not always show or reverse as it should, and clearing its timeline gives a wrong
+  `transitioncancel` time. Script animations on pseudo-elements other than `::before` and `::after` apply
+  nothing. (ref 115, 33)
 - **Transitions under a transitioning parent.** An element that inherits a value its parent is transitioning
   transitions toward the parent's current, intermediate value instead of its new one, and so does an entry
   transition (`@starting-style`) inside a transitioning parent. (ref 1077)

@@ -36,6 +36,7 @@ mod cookie_store;
 mod cross_origin;
 mod csp;
 mod css_object_events;
+mod css_play_state;
 mod cue;
 mod details;
 mod devtools_node;

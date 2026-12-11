@@ -20,7 +20,9 @@ use snowlark_style::web_animations::CssEventKind;
 
 use super::model::{Model, PlayState};
 use super::scroll::{InsetSide, ScrollTimelineData, ViewData};
-use super::{AnimationData, CssEventState, CssOwner, EffectData, LazyPromise, ReplaceState};
+use super::{
+    AnimationData, CssEventState, CssOwner, EffectData, LazyPromise, PromiseState, ReplaceState,
+};
 
 /// The phase of an object's associated effect for its CSS events, its current iteration, the
 /// effect's timing and the object's current time (ms).
@@ -65,6 +67,9 @@ impl Engine {
             css_effect: Some(effect),
             css_timeline: None,
             css_seen: None,
+            css_play_paused: None,
+            css_ignore_play_state: false,
+            css_style_timing: None,
             range: (RangeOffset::normal(false), RangeOffset::normal(true)),
             id: String::new(),
             timeline: Some(timeline),
@@ -83,20 +88,30 @@ impl Engine {
         h
     }
 
-    /// Brings an object stylo leads up to date with its CSS animation's timing.
-    fn css_sync(&self, h: Handle, t: &CssTiming) {
+    /// Brings an object stylo leads up to date with its CSS animation's timing. One no rendering
+    /// update showed yet is play-pending (pause-pending when its style pauses it: a new CSS
+    /// animation is played, then paused, CSS Animations 2 §4.2), with a pending ready promise.
+    /// Returns whether it stopped being pending: its ready promise is to be resolved then.
+    fn css_sync(&self, h: Handle, t: &CssTiming) -> bool {
         if self.anim(h, |a| a.css_controlled) {
-            return;
+            return false;
         }
-        let effect = self.anim_mut(h, |a| {
+        let (effect, ready) = self.anim_mut(h, |a| {
+            let was_pending = a.model.pending();
             a.model.start_time = t.start_time;
             a.model.hold_time = t.hold_time;
             a.model.playback_rate = 1.0;
             a.model.pending_playback_rate = None;
-            a.model.pending_play = false;
-            a.model.pending_pause = false;
+            a.model.pending_play = t.pending && !t.play_paused;
+            a.model.pending_pause = t.pending && t.play_paused;
+            if t.pending && !was_pending && a.ready.state != PromiseState::Pending {
+                a.ready = LazyPromise::default();
+            }
             // (an effect script set keeps its own timing)
-            a.effect.filter(|&e| Some(e) == a.css_effect)
+            (
+                a.effect.filter(|&e| Some(e) == a.css_effect),
+                was_pending && !t.pending,
+            )
         });
         if let Some(e) = effect {
             self.effect_mut(e, |e| {
@@ -104,12 +119,138 @@ impl Engine {
                 e.composite = t.composite;
             });
         }
+        self.anim_mut(h, |a| a.css_style_timing = Some(t.timing.clone()));
+        ready
+    }
+
+    /// An object script drives takes up a change of the timing its style gives its own effect, unless
+    /// script changed the effect's timing since (CSS Animations 2 §4.2: script's changes override
+    /// the style's; Blink's `CSSAnimations` keeps the timing properties `updateTiming()` set).
+    fn css_follow_style_timing(&self, cx: &mut Cx, h: Handle, t: &CssTiming) {
+        let (own, seen) = self.anim(h, |a| {
+            (
+                a.effect
+                    .filter(|&e| Some(e) == a.css_effect && a.css_timeline.is_none()),
+                a.css_style_timing.clone(),
+            )
+        });
+        let Some(e) = own else {
+            return;
+        };
+        if seen.as_ref() == Some(&t.timing) {
+            return;
+        }
+        self.anim_mut(h, |a| a.css_style_timing = Some(t.timing.clone()));
+        let current = self.effect(e, |e| e.timing.clone());
+        if seen.is_some_and(|s| s != current) {
+            return;
+        }
+        self.effect_mut(e, |e| e.timing = t.timing.clone());
+        self.effect_timing_changed(cx, e);
+    }
+
+    /// CSS Animations 2 §4.2: a change of a CSS animation's `animation-play-state` (`paused` now
+    /// when `paused`) pauses or plays its object `h`, unless script played or paused it (Blink's
+    /// `CSSAnimations::CalculateAnimationUpdate` toggles pause unless `GetIgnoreCSSPlayState()`).
+    /// Runs before the object takes up its animation's new timing: the model pauses or plays from
+    /// where it was.
+    fn css_follow_play_state(&self, cx: &mut Cx, h: Handle, paused: bool) {
+        let (seen, ignore, animation) = self.anim(h, |a| {
+            (
+                a.css_play_paused,
+                a.css_ignore_play_state,
+                matches!(a.css, Some(CssOwner::Animation { .. })) && a.css_timeline.is_none(),
+            )
+        });
+        if !animation {
+            return;
+        }
+        self.anim_mut(h, |a| a.css_play_paused = Some(paused));
+        if ignore || seen.is_none_or(|s| s == paused) {
+            return;
+        }
+        // (resuming does not rewind: Blink's `Animation::Unpause`)
+        let _ = self.with_model(cx, h, |m, env, notes| {
+            if paused {
+                m.pause(env, notes)
+            } else {
+                m.play(env, false, notes)
+            }
+        });
+    }
+
+    /// The object `h` of a CSS animation or transition takes up `t`, its timing as its style gives it
+    /// now: a change of its `animation-play-state`, then the timing (stylo leads it).
+    fn css_take_up(&self, cx: &mut Cx, h: Handle, t: &CssTiming) {
+        if !t.key.transition {
+            self.css_follow_play_state(cx, h, t.play_paused);
+        }
+        if self.anim(h, |a| a.css_controlled) {
+            self.css_follow_style_timing(cx, h, t);
+        }
+        if self.css_sync(h, t) {
+            self.settle(cx, h, true, PromiseState::Resolved);
+        }
+    }
+
+    /// Script played or paused the `CSSAnimation` `h` (CSS Animations 2 §4.2): its
+    /// `animation-play-state` no longer pauses or plays it (Blink's `CSSAnimation::play`, `pause`,
+    /// and `reverse` and `setStartTime` when they change whether it is paused).
+    pub(crate) fn css_ignore_play_state(&self, h: Handle) {
+        self.anim_mut(h, |a| {
+            if matches!(a.css, Some(CssOwner::Animation { .. })) {
+                a.css_ignore_play_state = true;
+            }
+        });
+    }
+
+    /// The objects of `doc`'s CSS animations and transitions take up what their style changed
+    /// since they were last looked at ([`Engine::css_take_up`]): at each rendering update, and after
+    /// one showed new animations (they are no longer pending).
+    pub(crate) fn css_refresh_objects(&self, cx: &mut Cx, doc: NodeId) {
+        let objects: Vec<(CssKey, Handle)> = {
+            let dom = self.dom();
+            self.animations
+                .borrow()
+                .css
+                .iter()
+                .filter(|(k, _)| dom.is_alive(k.element) && dom.node_document(k.element) == doc)
+                .map(|(k, h)| (k.clone(), *h))
+                .collect()
+        };
+        if objects.is_empty() || !self.is_rendered_document(doc) {
+            return;
+        }
+        let Some(now) = self.document_time(doc) else {
+            return;
+        };
+        let timings = self
+            .with_doc_renderer(doc, |r, _| r.css_timings(now / 1000.0))
+            .unwrap_or_default();
+        for (k, h) in objects {
+            if !matches!(&*self.obj(h), Object::Animation(_)) {
+                continue;
+            }
+            if let Some(t) = timings.iter().find(|t| t.key == k) {
+                self.css_take_up(cx, h, t);
+            } else if self.anim(h, |a| a.css_events.is_none())
+                && !self
+                    .with_doc_renderer(doc, |r, _| r.css_key_alive(&k))
+                    .unwrap_or(false)
+            {
+                // (a style change removed it: its object is canceled, CSS Animations 2 §4.2, CSS
+                // Transitions 2 §4.1; one whose events come from its model is canceled with its
+                // events, `Engine::css_owned_update`)
+                self.css_gone(cx, h, &k);
+            }
+        }
     }
 
     /// The `CSSTransition` and `CSSAnimation` objects of `doc`'s running CSS transitions and
     /// animations, synced, in composite order (CSS Transitions 2 §4.1, CSS Animations 2 §4.2):
     /// transitions before animations, each by their owning element's tree order (the element before
-    /// its `::before` and `::after`), transitions then by property name, animations by name position.
+    /// its `::before` and `::after`), transitions then by when they were generated and by property name,
+    /// animations by name position.
     pub(crate) fn css_animation_objects(&self, cx: &mut Cx, doc: NodeId) -> Vec<Handle> {
         if !self.is_rendered_document(doc) {
             return Vec::new();
@@ -154,6 +295,8 @@ impl Engine {
                     !k.transition,
                     position[&k.element],
                     pseudo_rank(k),
+                    // (transitions by when they were generated, then by property name)
+                    t.generation,
                     if k.transition {
                         k.name.clone()
                     } else {
@@ -166,7 +309,7 @@ impl Engine {
         let mut out = Vec::with_capacity(timings.len());
         for t in &timings {
             let h = self.css_object(doc, &t.key);
-            self.css_sync(h, t);
+            self.css_take_up(cx, h, t);
             let _ = self.run_model(cx, h, |m, env, notes| {
                 m.update_finished_state(env, false, false, notes);
                 Ok(())
@@ -236,9 +379,11 @@ impl Engine {
     /// CSS Animations 2 §4.2, CSS Transitions 2 §4.2: before script reads the state of the object
     /// `h` of a CSS animation or transition, its owning element's style is updated (a change of
     /// `animation-name`, or `display: none`, cancels it then).
+    /// Then it takes up its style's `animation-play-state` and, while stylo leads it, its timing.
     pub(crate) fn css_flush_object(&self, cx: &mut Cx, h: Handle) {
-        // (one script drives follows its own model)
-        let Some(key) = self.anim(h, |a| a.css_key.clone().filter(|_| !a.css_controlled)) else {
+        let Some((key, controlled)) =
+            self.anim(h, |a| a.css_key.clone().map(|k| (k, a.css_controlled)))
+        else {
             return;
         };
         let doc = {
@@ -255,7 +400,27 @@ impl Engine {
                 .unwrap_or(false)
         });
         if !alive {
-            self.css_gone(cx, h, &key);
+            // (one script drives follows its own model)
+            if !controlled {
+                self.css_gone(cx, h, &key);
+            }
+            return;
+        }
+        let Some(doc) = doc else {
+            return;
+        };
+        // (its `animation-timeline` too)
+        self.sync_css_driven(cx, doc);
+        let Some(now) = self.document_time(doc) else {
+            return;
+        };
+        let timing = self
+            .with_doc_renderer(doc, |r, _| r.css_timings(now / 1000.0))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|t| t.key == key);
+        if let Some(t) = timing {
+            self.css_take_up(cx, h, &t);
         }
     }
 
@@ -279,6 +444,7 @@ impl Engine {
                 .unwrap_or_default();
             if let Some(t) = timings.iter().find(|t| t.key == *key) {
                 self.css_sync(h, t);
+                self.anim_mut(h, |a| a.css_play_paused = Some(t.play_paused));
             }
         }
         Some(h)

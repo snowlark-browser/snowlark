@@ -109,6 +109,17 @@ pub struct AnimationData {
     /// The `animation-play-state` and timing its style gave when last looked at (to follow their
     /// changes).
     pub css_seen: Option<(bool, Timing)>,
+    /// A `CSSAnimation`'s `animation-play-state` as its style last gave it (`true`: `paused`), to
+    /// follow its changes (CSS Animations 2 §4.2).
+    pub css_play_paused: Option<bool>,
+    /// Script played or paused this `CSSAnimation` (or changed whether it is paused by reversing it
+    /// or setting its start time): changes of its `animation-play-state` no longer pause or play it
+    /// (CSS Animations 2 §4.2).
+    pub css_ignore_play_state: bool,
+    /// The timing a CSS animation's or transition's style last gave its own effect: once script
+    /// drives the object, a change of it still reaches the effect unless script changed the
+    /// effect's timing since (CSS Animations 2 §4.2).
+    pub css_style_timing: Option<Timing>,
     /// Its range on a progress-based timeline (Scroll-driven Animations 1 §4.2): `normal` to
     /// `normal`, or a CSS animation's `animation-range`.
     pub range: (RangeOffset, RangeOffset),
@@ -823,6 +834,9 @@ impl Engine {
             css_effect: None,
             css_timeline: None,
             css_seen: None,
+            css_play_paused: None,
+            css_ignore_play_state: false,
+            css_style_timing: None,
             range: (RangeOffset::normal(false), RangeOffset::normal(true)),
             id: String::new(),
             timeline: None,
@@ -1339,6 +1353,14 @@ impl Engine {
         for &doc in &rendered {
             self.sync_css_driven(cx, doc);
         }
+        // The CSS animations and transitions made before this update are no longer play-pending
+        // (Web Animations 1 §4.5.10: their objects' ready promises resolve, before their events),
+        // and the objects take up their style's changes (a change of `animation-play-state`
+        // pauses or plays them, CSS Animations 2 §4.2).
+        for &doc in &rendered {
+            self.with_doc_renderer(doc, |r, _| r.css_commit_pending());
+            self.css_refresh_objects(cx, doc);
+        }
         // CSS animations' and transitions' events (CSS Animations 2 §4.1, CSS Transitions 2 §5.2).
         for doc in rendered {
             let Some(now) = self.animations.borrow().doc_times.get(&doc).copied() else {
@@ -1378,7 +1400,10 @@ impl Engine {
             let env = self.env(a);
             let mut notes = Vec::new();
             self.anim_mut(a, |a| {
-                if a.model.pending() {
+                // (one stylo leads is pending until a rendering update shows its animation:
+                // `Engine::css_commit_pending`)
+                let stylo_led = a.css_key.is_some() && !a.css_controlled;
+                if a.model.pending() && !stylo_led {
                     if let Some(t) = env.timeline_time {
                         a.model.run_pending_tasks(&env, t, &mut notes);
                     }

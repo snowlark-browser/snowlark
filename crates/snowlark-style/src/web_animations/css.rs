@@ -400,6 +400,17 @@ pub struct CssTiming {
     /// A CSS animation's position in its owning element's `animation-name` (CSS Animations 2
     /// §4.2: its composite order among the element's animations); `usize::MAX` for a transition.
     pub name_position: usize,
+    /// No rendering update has shown it yet (Web Animations 1 §4.5.10, CSS Animations 2 §4.2, CSS
+    /// Transitions 2 §4: a new CSS animation or transition is played, so it is play-pending until
+    /// then): its object has no start time and a pending ready promise. Never for one on a
+    /// progress-based timeline (the page plays those).
+    pub pending: bool,
+    /// A CSS animation's `animation-play-state` is `paused` (CSS Animations 2 §4.2: its object
+    /// follows a change of it unless script played or paused the object).
+    pub play_paused: bool,
+    /// A transition's generation (CSS Transitions 2 §4.1: transitions sort by when they were
+    /// generated, then by property name); 0 for an animation.
+    pub generation: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -490,6 +501,22 @@ pub(crate) fn animation_local(a: &Animation, start: f64, now: f64) -> f64 {
     }
 }
 
+/// The name of the property a transition animates (its `CssKey::name`).
+pub(crate) fn transition_property(t: &Transition) -> String {
+    let mut name = String::new();
+    let _ = t
+        .property_animation
+        .property_id()
+        .to_css(&mut style_traits::CssWriter::new(&mut name));
+    name
+}
+
+/// Whether `t` is the transition `key` names: by its creation time and its property (the
+/// transitions one style change makes share their creation time).
+pub(crate) fn transition_is(t: &Transition, key: &CssKey) -> bool {
+    t.created_at.to_bits() == key.index && transition_property(t) == key.name
+}
+
 pub(crate) fn transition_timing(t: &Transition) -> (Timing, f64) {
     let timing = Timing {
         delay: seconds(t.delay) * 1000.0,
@@ -540,14 +567,17 @@ fn phase_at(timing: &Timing, local: f64) -> (Phase, f64) {
     (c.phase, c.current_iteration.unwrap_or(0.0))
 }
 
-/// The keys and timings of the CSS animations and transitions of one element's set.
+/// The keys and timings of the CSS animations and transitions of one element's set: each key, its
+/// timing, start time (s), local time (ms) and whether it is paused, then whether it is
+/// play-pending ([`CssTiming::pending`]), its `animation-play-state` is `paused`, and its
+/// [`CssTiming::generation`].
 pub(crate) fn entries<'a>(
     element: NodeId,
     pseudo: &'a Option<PseudoElement>,
     animations: &'a [Animation],
     transitions: &'a [Transition],
     now: f64,
-) -> impl Iterator<Item = (CssKey, Timing, f64, f64, bool)> + 'a {
+) -> impl Iterator<Item = (CssKey, Timing, f64, f64, bool, (bool, bool, u64))> + 'a {
     let mut seen: FxHashMap<&'a str, u64> = FxHashMap::default();
     let a = animations.iter().filter_map(move |a| {
         let name: &str = &a.name;
@@ -573,6 +603,7 @@ pub(crate) fn entries<'a>(
             start,
             local,
             paused,
+            (a.play_pending && !progress_driven(a), a.play_paused, 0),
         ))
     });
     let t = transitions.iter().filter_map(move |t| {
@@ -580,11 +611,7 @@ pub(crate) fn entries<'a>(
             return None;
         }
         let (timing, start) = transition_timing(t);
-        let mut name = String::new();
-        let _ = t
-            .property_animation
-            .property_id()
-            .to_css(&mut style_traits::CssWriter::new(&mut name));
+        let name = transition_property(t);
         Some((
             CssKey {
                 element,
@@ -597,6 +624,7 @@ pub(crate) fn entries<'a>(
             start,
             (now - start) * 1000.0,
             false,
+            (t.play_pending, false, t.generation),
         ))
     });
     a.chain(t)
@@ -657,16 +685,27 @@ pub(crate) fn timings(
     now: f64,
     out: &mut Vec<CssTiming>,
 ) {
-    for (key, timing, start, local, paused) in
+    for (key, timing, start, local, paused, (pending, play_paused, generation)) in
         entries(element, pseudo, animations, transitions, now)
     {
+        // (a pending one holds its current time, which is zero: Web Animations 1 §4.5.10 "play an
+        // animation" seeks a new one to its start; stylo may have made it at the time of the last
+        // rendering update, before the document's time now)
+        let held = paused || pending;
         out.push(CssTiming {
             key,
             timing,
-            start_time: (!paused).then_some(start * 1000.0),
-            hold_time: paused.then_some(local),
+            start_time: (!held).then_some(start * 1000.0),
+            hold_time: if pending {
+                Some(0.0)
+            } else {
+                paused.then_some(local)
+            },
             composite: super::CompositeOperation::Replace,
             name_position: usize::MAX,
+            pending,
+            play_paused,
+            generation,
         });
     }
 }
@@ -888,6 +927,28 @@ pub struct CssEventTracker {
 impl CssEventTracker {
     /// The events of `key` come from its object from now on: its phase and current iteration as of
     /// the last scan (`None`: not seen yet).
+    /// Puts `keys` (one element's tracked entries) in that order among the places they had: a
+    /// change of `animation-name`'s order reorders their cancel events even when a restyle cancels
+    /// them before the next scan.
+    pub(crate) fn reorder(&mut self, keys: &[CssKey]) {
+        let mut places: Vec<u32> = keys
+            .iter()
+            .filter_map(|k| self.tracked.get(k).map(|t| t.position))
+            .collect();
+        if places.len() < 2 {
+            return;
+        }
+        places.sort_unstable();
+        let mut places = places.into_iter();
+        for k in keys {
+            if let Some(t) = self.tracked.get_mut(k) {
+                if let Some(p) = places.next() {
+                    t.position = p;
+                }
+            }
+        }
+    }
+
     pub(crate) fn hand_over(&mut self, key: &CssKey) -> Option<(Phase, f64)> {
         self.owned.insert(key.clone());
         self.next.remove(key);

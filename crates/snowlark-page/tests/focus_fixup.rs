@@ -74,3 +74,40 @@ fn a_focused_element_that_stays_focusable_keeps_focus() {
     let (before, after) = fixup("b", "b.textContent = 'changed'");
     assert_eq!((before.as_str(), after.as_str()), ("b", "b,0"));
 }
+
+/// HTML "focusing steps": an element that is not being rendered (in a `display: none` subtree, as
+/// a closed dialog's contents are) is no focusable area, and `focus()` leaves the focus where it is.
+#[test]
+fn script_cannot_focus_an_element_that_is_not_being_rendered() {
+    let mut page = page_with(PAGE);
+    let r = eval(
+        &mut page,
+        "wrap.style.display = 'none';
+         w.focus();
+         const a = document.activeElement.localName;
+         wrap.style.display = '';
+         w.focus();
+         a + ',' + document.activeElement.id + ',' + blurred",
+    );
+    assert_eq!(r, "body,w,0");
+}
+
+/// A canvas's fallback content is focusable though it is not rendered, unless its style is
+/// `display: none` (here through a container query on the canvas).
+#[test]
+fn canvas_fallback_content_is_focusable_unless_display_none() {
+    let mut page = page_with(
+        "<style>canvas { display: block; width: 100px; height: 100px; container-type: size }
+           #t { display: none } @container (width = 200px) { #t { display: block } }</style>
+         <canvas id=c><div id=t tabindex=1></div></canvas>",
+    );
+    let r = eval(
+        &mut page,
+        "t.focus();
+         const a = document.activeElement.localName;
+         c.style.width = '200px';
+         t.focus();
+         a + ',' + getComputedStyle(t).display + ',' + document.activeElement.id",
+    );
+    assert_eq!(r, "body,block,t");
+}

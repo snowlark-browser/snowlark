@@ -669,6 +669,11 @@ pub struct Animation {
     /// Snowlark patch 118: whether `animation-play-state` is `paused` (a progress-driven
     /// animation is held whatever its state: the page plays and pauses it).
     pub play_paused: bool,
+
+    /// Snowlark patch 125: made by a style change that no rendering update has shown yet (Web
+    /// Animations 1 §4.5.10: a new CSS animation is played, so it is play-pending until the frame
+    /// that shows it). The embedder clears it after each rendering update.
+    pub play_pending: bool,
 }
 
 impl Animation {
@@ -912,11 +917,14 @@ impl Animation {
         let old_iteration_state = self.iteration_state.clone();
         let effect_replaced = self.effect_replaced;
         let script_canceled = self.script_canceled;
+        let play_pending = self.play_pending;
 
         *self = other.clone();
         self.current_direction = old_direction;
         // (Snowlark patch 96: a replaced effect stays replaced)
         self.effect_replaced = effect_replaced;
+        // (Snowlark patch 125: an update is no new animation)
+        self.play_pending = play_pending;
         // (Snowlark patch 124: one script canceled takes up its new timing and stays held)
         if script_canceled {
             self.script_canceled = true;
@@ -1262,6 +1270,15 @@ pub struct Transition {
     /// If this `Transition` has been replaced by a new one this field is
     /// used to help produce better reversed transitions.
     pub reversing_shortening_factor: f64,
+
+    /// Snowlark patch 125: made by a style change that no rendering update has shown yet (CSS
+    /// Transitions 2 §4: a new transition is played, so it is play-pending until the frame that
+    /// shows it). The embedder clears it after each rendering update.
+    pub play_pending: bool,
+
+    /// Snowlark patch 126: the style change event that made it (CSS Transitions 2 §4.1: transitions
+    /// sort by when they were generated), numbered by the embedder after each restyle; 0 until then.
+    pub generation: u64,
 }
 
 impl Transition {
@@ -1287,6 +1304,8 @@ impl Transition {
             property_animation,
             state: AnimationState::Pending,
             is_new: true,
+            play_pending: true,
+            generation: 0,
             reversing_adjusted_start_value: from,
             reversing_shortening_factor: 1.0,
         }
@@ -2273,6 +2292,7 @@ pub fn maybe_start_animations<E>(
                 crate::values::generics::animation::AnimationDuration::Auto
             ),
             play_paused,
+            play_pending: true,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if

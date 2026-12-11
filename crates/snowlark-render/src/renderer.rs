@@ -3992,6 +3992,16 @@ impl Renderer {
         doc.engine.css_timings(&dom, &doc.data, now)
     }
 
+    /// A rendering update showed this document's CSS animations and transitions: none is
+    /// play-pending any more (see [`snowlark_style::StyleEngine::css_commit_pending`]). Returns
+    /// whether one was.
+    pub fn css_commit_pending(&mut self) -> bool {
+        match self.doc.as_deref_mut() {
+            Some(doc) => doc.engine.css_commit_pending(),
+            None => false,
+        }
+    }
+
     /// This document's CSS animations on progress-based timelines (see
     /// [`snowlark_style::StyleEngine::css_driven`]).
     pub fn css_driven(&self) -> Vec<snowlark_style::web_animations::CssDriven> {

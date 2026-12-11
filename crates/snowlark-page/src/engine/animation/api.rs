@@ -383,6 +383,9 @@ impl AnimationImpl for Engine {
         Ok(self.anim(this, |a| a.model.pending()))
     }
     fn ready(&self, cx: &mut Cx, this: Handle) -> rt::Result<JsPromise> {
+        // (a CSS animation's style is brought up to date first: a change of its
+        // `animation-play-state` replaces its ready promise)
+        self.css_flush_object(cx, this);
         self.lazy_promise(cx, this, true)
     }
     fn finished(&self, cx: &mut Cx, this: Handle) -> rt::Result<JsPromise> {
@@ -399,10 +402,15 @@ impl AnimationImpl for Engine {
         value: Option<DoubleOrCSSNumericValue>,
     ) -> rt::Result<()> {
         let value = self.anim_time_input(this, value)?;
+        let was = Engine::play_state(self, this) == PlayState::Paused;
         self.with_model(cx, this, |m, env, notes| {
             m.set_start_time(env, value, notes);
             Ok(())
-        })
+        })?;
+        if was != (Engine::play_state(self, this) == PlayState::Paused) {
+            self.css_ignore_play_state(this);
+        }
+        Ok(())
     }
     fn current_time(&self, this: Handle) -> Option<DoubleOrCSSNumericValue> {
         let t = self.anim_current_time(this)?;
@@ -446,10 +454,14 @@ impl AnimationImpl for Engine {
         self.with_model(cx, this, |m, env, notes| m.finish(env, notes))
     }
     fn play(&self, cx: &mut Cx, this: Handle) -> rt::Result<()> {
-        self.with_model(cx, this, |m, env, notes| m.play(env, true, notes))
+        self.with_model(cx, this, |m, env, notes| m.play(env, true, notes))?;
+        self.css_ignore_play_state(this);
+        Ok(())
     }
     fn pause(&self, cx: &mut Cx, this: Handle) -> rt::Result<()> {
-        self.with_model(cx, this, |m, env, notes| m.pause(env, notes))
+        self.with_model(cx, this, |m, env, notes| m.pause(env, notes))?;
+        self.css_ignore_play_state(this);
+        Ok(())
     }
     fn update_playback_rate(
         &self,
@@ -462,7 +474,12 @@ impl AnimationImpl for Engine {
         })
     }
     fn reverse(&self, cx: &mut Cx, this: Handle) -> rt::Result<()> {
-        self.with_model(cx, this, |m, env, notes| m.reverse(env, notes))
+        let was = Engine::play_state(self, this) == PlayState::Paused;
+        let r = self.with_model(cx, this, |m, env, notes| m.reverse(env, notes));
+        if was != (Engine::play_state(self, this) == PlayState::Paused) {
+            self.css_ignore_play_state(this);
+        }
+        r
     }
     fn persist(&self, _cx: &mut Cx, this: Handle) -> rt::Result<()> {
         self.anim_mut(this, |a| a.replace_state = ReplaceState::Persisted);
