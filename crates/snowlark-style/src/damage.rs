@@ -508,12 +508,14 @@ pub fn classify_pseudo(
 }
 
 /// Classifies an element's restyle from its old styles to its new ones (eager pseudo-elements by
-/// stylo's eager index).
+/// stylo's eager index; `marker`, the change of its `::marker` style kept beside them, as
+/// [`classify_pseudo`] gives it).
 pub(crate) fn classify_element(
     old: Option<&Arc<ComputedValues>>,
     new: Option<&Arc<ComputedValues>>,
     old_pseudos: &[Option<Arc<ComputedValues>>],
     new_pseudos: &[Option<Arc<ComputedValues>>],
+    marker: (StyleChange, bool),
 ) -> u32 {
     let mut c = match (old, new) {
         (Some(o), Some(n)) => classify(o, n),
@@ -535,5 +537,9 @@ pub(crate) fn classify_element(
         }
         c.counters |= counters;
     }
+    if marker.0 != StyleChange::Unchanged {
+        c.contents = StyleChange::Reconstruct;
+    }
+    c.counters |= marker.1;
     ElementRestyle::pack(c)
 }

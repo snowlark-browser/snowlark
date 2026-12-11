@@ -12,6 +12,7 @@ use servo_arc::Arc;
 use style::context::{SharedStyleContext, StyleContext};
 use style::dom::TNode;
 use style::properties::ComputedValues;
+use style::selector_parser::PseudoElement;
 
 use style::traversal::{recalc_style_at, DomTraversal};
 
@@ -93,6 +94,9 @@ impl<'a, 'dom> DomTraversal<StyleElement<'dom>> for Recalc<'a> {
             let mut data = element.ensure_data_mut();
             let old = data.styles.primary.clone();
             let old_pseudos = data.styles.pseudos.clone();
+            // (`::marker` is kept beside the element's data: see `StyleData::markers`)
+            let markers = element.view().styles_markers.then(|| element.view().data);
+            let old_marker = markers.and_then(|d| d.marker_style(element.node_id()));
             recalc_style_at(self, context, element, &mut data, note_child);
             // stylo's own damage is for Servo's layout; ours is classified below. Left set, it would
             // make every later traversal visit the element again.
@@ -110,12 +114,24 @@ impl<'a, 'dom> DomTraversal<StyleElement<'dom>> for Recalc<'a> {
                 .iter()
                 .zip(data.styles.pseudos.as_array())
                 .any(|(a, b)| !same(a.as_ref(), b.as_ref()));
-            let change = (primary_changed || pseudos_changed).then(|| {
+            let new_marker = markers.and_then(|d| d.marker_style(element.node_id()));
+            let marker = if same(old_marker.as_ref(), new_marker.as_ref()) {
+                (crate::StyleChange::Unchanged, false)
+            } else {
+                crate::damage::classify_pseudo(
+                    &PseudoElement::Marker,
+                    old_marker.as_deref(),
+                    new_marker.as_deref(),
+                )
+            };
+            let marker_changed = marker.0 != crate::StyleChange::Unchanged || marker.1;
+            let change = (primary_changed || pseudos_changed || marker_changed).then(|| {
                 crate::damage::classify_element(
                     old.as_ref(),
                     new.as_ref(),
                     old_pseudos.as_array(),
                     data.styles.pseudos.as_array(),
+                    marker,
                 )
             });
             (primary_changed, change)

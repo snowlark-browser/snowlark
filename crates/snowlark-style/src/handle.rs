@@ -109,6 +109,8 @@ pub(crate) struct TreeView<'a> {
     pub animating: bool,
     /// The script animations in effect, when there are any (`TElement::animation_rule`).
     pub script: Option<&'a std::sync::RwLock<crate::web_animations::ScriptAnimations>>,
+    /// Whether a rule other than the user agent's may style `::marker` (`TElement::may_style_markers`).
+    pub styles_markers: bool,
     /// Handles for the assigned nodes of each slot, parallel to `StyleData::slotted`, so
     /// `TElement::slotted_nodes` can return a slice.
     slotted: OnceLock<Vec<Vec<StyleNode<'a>>>>,
@@ -142,6 +144,7 @@ impl<'a> TreeView<'a> {
             html_document: dom.is_html_document(document),
             animating,
             script: None,
+            styles_markers: false,
             slotted: OnceLock::new(),
             cells: (0..data.slots.len().div_ceil(CELL_CHUNK))
                 .map(|_| OnceLock::new())
@@ -295,7 +298,7 @@ impl<'a> StyleElement<'a> {
     }
 
     #[inline]
-    fn view(self) -> &'a TreeView<'a> {
+    pub(crate) fn view(self) -> &'a TreeView<'a> {
         self.0.view
     }
 
@@ -996,6 +999,18 @@ impl<'a> TElement for StyleElement<'a> {
             css,
             &self.view().data.lock,
         ))
+    }
+
+    fn may_style_markers(&self) -> bool {
+        self.view().styles_markers
+    }
+
+    fn marker_style(&self) -> Option<Arc<style::properties::ComputedValues>> {
+        self.view().data.marker_style(self.node_id())
+    }
+
+    fn set_marker_style(&self, style: Option<Arc<style::properties::ComputedValues>>) {
+        self.view().data.set_marker_style(self.node_id(), style);
     }
 
     fn transition_rule(

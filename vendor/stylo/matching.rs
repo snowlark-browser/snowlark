@@ -645,6 +645,124 @@ trait PrivateMatchMethods: TElement {
             new_resolved_styles,
             PseudoElement::After,
         );
+        self.process_animations_for_marker(context, old_styles, new_resolved_styles);
+    }
+
+    /// Snowlark patch 123: the transitions and animations of `::marker`, which is not cascaded with
+    /// its element (it is a lazy pseudo-element) and so has no style in `ElementStyles`. A list
+    /// item that is rendered, when a rule other than the user agent's may style `::marker`,
+    /// resolves its marker style here, processes its animations under its own key, and keeps the
+    /// result for layout and for its next restyle (the before-change style). Anything else has no
+    /// marker box (CSS Lists 3 §3): its marker's animations are canceled (CSS Animations 1 §3,
+    /// CSS Transitions 1 §3).
+    #[cfg(feature = "servo")]
+    fn process_animations_for_marker(
+        &self,
+        context: &mut StyleContext<Self>,
+        old_styles: &ElementStyles,
+        new_resolved_styles: &ResolvedElementStyles,
+    ) {
+        use crate::animation::AnimationSetKey;
+
+        // (without such a rule the embedder keeps no marker styles and cancels what animations
+        // markers had)
+        if !self.may_style_markers() {
+            return;
+        }
+        let pseudo_element = PseudoElement::Marker;
+        let previous = self.marker_style();
+        let had_previous = previous.is_some();
+        let primary = new_resolved_styles.primary_style();
+        let display = primary.get_box().get_display();
+        if display.is_none() || !display.is_list_item() {
+            if previous.is_some() {
+                self.set_marker_style(None);
+            }
+            if self.has_css_animations(context.shared, Some(pseudo_element.clone()))
+                || self.has_css_transitions(context.shared, Some(pseudo_element.clone()))
+            {
+                let key = AnimationSetKey::new_for_pseudo(self.as_node().opaque(), pseudo_element);
+                context
+                    .shared
+                    .animations
+                    .cancel_all_animations_for_key(&key);
+            }
+            return;
+        }
+        let Some(style) = context.shared.stylist.lazily_compute_pseudo_element_style(
+            &context.shared.guards,
+            *self,
+            &pseudo_element,
+            RuleInclusion::All,
+            primary,
+            /* is_probe = */ false,
+            None,
+        ) else {
+            self.set_marker_style(None);
+            return;
+        };
+        // (a marker style kept from a restyle while the element was not rendered is not a
+        // before-change style)
+        let old_style = match old_styles.primary.as_deref() {
+            Some(old) if !old.get_box().get_display().is_none() => previous,
+            _ => None,
+        };
+        let declarations = self.pseudo_animation_declarations(
+            context,
+            old_style,
+            new_resolved_styles,
+            &pseudo_element,
+            &style,
+        );
+        let style = match declarations {
+            Some(declarations) => {
+                let mut rule_node = style.rules().clone();
+                Self::replace_single_rule_node(
+                    &context.shared,
+                    CascadeLevel::new(CascadeOrigin::Transitions),
+                    LayerOrder::root(),
+                    declarations.transitions.as_ref().map(|a| a.borrow_arc()),
+                    &mut rule_node,
+                );
+                Self::replace_single_rule_node(
+                    &context.shared,
+                    CascadeLevel::new(CascadeOrigin::Animations),
+                    LayerOrder::root(),
+                    declarations.animations.as_ref().map(|a| a.borrow_arc()),
+                    &mut rule_node,
+                );
+                if rule_node == *style.rules() {
+                    style
+                } else {
+                    let inputs = CascadeInputs {
+                        rules: Some(rule_node),
+                        visited_rules: style.visited_rules().cloned(),
+                        flags: style.flags.for_cascade_inputs(),
+                        included_cascade_flags: RuleCascadeFlags::empty(),
+                    };
+                    // (cascaded as the lazy style was)
+                    context.shared.stylist.compute_pseudo_element_style_with_inputs(
+                        inputs,
+                        &pseudo_element,
+                        &context.shared.guards,
+                        Some(primary),
+                        Some(*self),
+                    )
+                }
+            },
+            None => style,
+        };
+        // (kept only while it animates or may transition: otherwise the embedder resolves it
+        // when it needs it, so that what it depends on without restyling the element, such as an
+        // `attr()` of it, is current)
+        let ui = style.get_ui();
+        let keep = ui.specifies_animations()
+            || ui.specifies_transitions()
+            || self.has_css_animations(context.shared, Some(pseudo_element.clone()))
+            || self.has_css_transitions(context.shared, Some(pseudo_element));
+        if keep || had_previous {
+            self.set_marker_style(keep.then_some(style));
+        }
     }
 
     #[cfg(feature = "servo")]
@@ -681,9 +799,13 @@ trait PrivateMatchMethods: TElement {
                 .cancel_all_animations_for_key(&key);
             crate::properties::AnimationDeclarations::default()
         } else {
+            let old_style = match old_styles.primary.as_deref() {
+                Some(primary) if !is_none(primary) => old_styles.pseudos.get(&pseudo_element).cloned(),
+                _ => None,
+            };
             match self.pseudo_animation_declarations(
                 context,
-                old_styles,
+                old_style,
                 new_resolved_styles,
                 &pseudo_element,
                 &style,
@@ -737,12 +859,13 @@ trait PrivateMatchMethods: TElement {
     }
 
     /// The transitions and animations of a pseudo-element of a displayed element, updated for its
-    /// new style; `None` when it has none.
+    /// new style `style` from its previous style `old_style` (`None` when it had none or its
+    /// element was not rendered); `None` when it has none.
     #[cfg(feature = "servo")]
     fn pseudo_animation_declarations(
         &self,
         context: &mut StyleContext<Self>,
-        old_styles: &ElementStyles,
+        old_style: Option<Arc<ComputedValues>>,
         new_resolved_styles: &ResolvedElementStyles,
         pseudo_element: &PseudoElement,
         style: &Arc<ComputedValues>,
@@ -751,13 +874,8 @@ trait PrivateMatchMethods: TElement {
         use crate::dom::TDocument;
 
         let key = AnimationSetKey::new_for_pseudo(self.as_node().opaque(), pseudo_element.clone());
-        let is_none = |s: &ComputedValues| s.get_box().get_display().is_none();
         let pseudo_element = pseudo_element.clone();
         let style = Arc::clone(style);
-        let old_style = match old_styles.primary.as_deref() {
-            Some(primary) if !is_none(primary) => old_styles.pseudos.get(&pseudo_element).cloned(),
-            _ => None,
-        };
         // Snowlark patch 117: the pseudo-element's starting style, cascaded as its style is.
         let starting_style = if Self::needs_starting_style(old_style.as_deref(), &style)
             && crate::rule_tree::RuleTree::has_starting_style(style.rules())
@@ -768,7 +886,7 @@ trait PrivateMatchMethods: TElement {
                 flags: style.flags.for_cascade_inputs(),
                 included_cascade_flags: RuleCascadeFlags::STARTING_STYLE,
             };
-            Some(
+            Some(if pseudo_element.is_eager() {
                 StyleResolverForElement::new(
                     *self,
                     context,
@@ -780,8 +898,17 @@ trait PrivateMatchMethods: TElement {
                     &pseudo_element,
                     &new_resolved_styles.primary,
                 )
-                .0,
-            )
+                .0
+            } else {
+                // (a lazy pseudo-element, cascaded as its style was)
+                context.shared.stylist.compute_pseudo_element_style_with_inputs(
+                    inputs,
+                    &pseudo_element,
+                    &context.shared.guards,
+                    Some(new_resolved_styles.primary_style()),
+                    Some(*self),
+                )
+            })
             .filter(|s| !s.get_box().get_display().is_none())
         } else {
             None

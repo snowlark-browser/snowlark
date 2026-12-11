@@ -773,5 +773,20 @@ The patches below were written on 0.22.0 and carried to 0.24.0 by a three-way me
    listed more than once in `animation-name` runs an animation per occurrence (the n-th occurrence updates the
    n-th live animation of the name; fewer occurrences cancel the later ones).
 
+123. **Animations and transitions of `::marker` in the servo build** (CSS Lists 3 §3, CSS Animations 1 §3, CSS
+   Transitions 1 §3; `matching.rs` `process_animations_for_marker`, `dom.rs` `TElement::may_style_markers`,
+   `marker_style`, `set_marker_style`): `::marker` is a lazy pseudo-element, not cascaded with its element. When the
+   embedder says a rule other than the user agent's may style it, a rendered list item's restyle resolves its marker
+   style, processes its animations and transitions under the marker's own `AnimationSetKey` (its previous marker
+   style, which the embedder keeps, is the before-change style), cascades it again with their rule nodes and hands
+   the result to the embedder while the marker animates or its style specifies animations or transitions (the
+   embedder resolves any other marker style when it needs it, so an `attr()` in it stays current). Anything else cancels its marker's animations. `pseudo_animation_declarations` takes
+   the previous style from its caller and cascades a lazy pseudo-element's starting style as the stylist does.
+124. **A CSS animation script canceled stays, idle** (CSS Animations 2 §4.2, Web Animations 1 §4.5.17;
+   `servo/animation.rs` `Animation::script_canceled`): set by the embedder when script cancels the animation's
+   `CSSAnimation` object, instead of canceling it. It is held (`Paused`), applies no keyframes and animates no
+   property, keeps its place among the element's animations, and an update from a new style takes up its new
+   `animation-*` values without changing its state, so script can seek or play the object again (the embedder
+   clears the flag then). A change of `animation-name` that drops it, or `display: none`, cancels it as before.
 To move to a newer stylo: replace this directory with the new release, re-apply the changes that upstream
 still lacks, and run `cargo test -p snowlark-style`.

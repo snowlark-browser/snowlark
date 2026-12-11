@@ -146,7 +146,8 @@ impl Engine {
                 "::after" => 3,
                 _ => 4,
             };
-            // (a stable sort: an element's animations stay in their set's order)
+            // (a stable sort: an element's animations by their place in its `animation-name`, then
+            // in their set's order)
             timings.sort_by_cached_key(|t| {
                 let k = &t.key;
                 (
@@ -158,6 +159,7 @@ impl Engine {
                     } else {
                         String::new()
                     },
+                    t.name_position,
                 )
             });
         }
@@ -172,6 +174,7 @@ impl Engine {
             out.push(h);
         }
         // Objects whose animation is gone (finished, or removed by a style change) become idle.
+        // (one script canceled keeps its animation, idle: CSS Animations 2 §4.2)
         let gone: Vec<(CssKey, Handle)> = {
             let dom = self.dom();
             self.animations
@@ -185,6 +188,14 @@ impl Engine {
                 .map(|(k, h)| (k.clone(), *h))
                 .collect()
         };
+        let gone: Vec<(CssKey, Handle)> = gone
+            .into_iter()
+            .filter(|(k, _)| {
+                !self
+                    .with_doc_renderer(doc, |r, _| r.css_key_alive(k))
+                    .unwrap_or(false)
+            })
+            .collect();
         for (k, h) in gone {
             self.css_gone(cx, h, &k);
         }

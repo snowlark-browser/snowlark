@@ -180,3 +180,55 @@ fn play_state_follows_the_owning_elements_style() {
     );
     assert_eq!(r, "running running|idle|idle");
 }
+
+/// CSS Animations 1 §3: an element in a `display: none` subtree is not rendered, so its
+/// animations are canceled at once, as an element's own `display: none` cancels them.
+#[test]
+fn animations_in_a_display_none_subtree_are_canceled() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>
+         @keyframes m { to { margin-left: 200px } }
+         #child { animation: m 100s }
+         </style><div id=c><div><div id=child></div></div></div>",
+    );
+    let r = eval(
+        &mut page,
+        "const c = document.getElementById('c');
+         const n = () => c.getAnimations({ subtree: true }).length;
+         const out = [n()];
+         c.style.display = 'none';
+         out.push(n());
+         c.firstElementChild.style.marginLeft = '100px';
+         out.push(n());
+         out.join('|')",
+    );
+    assert_eq!(r, "1|0|0");
+}
+
+/// CSS Animations 2 §4.2: an element's CSS animations sort by their place in its
+/// `animation-name`, also after the list changed (an animation keeps its object).
+#[test]
+fn css_animations_sort_by_animation_name_after_changes() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut page = rendered(
+        &net,
+        "<!doctype html><style>
+         @keyframes a1 { to { left: 1px } } @keyframes a2 { to { top: 1px } }
+         @keyframes a3 { to { right: 1px } }
+         </style><div id=d style='animation: a1 100s'></div>",
+    );
+    let r = eval(
+        &mut page,
+        "const d = document.getElementById('d');
+         const first = d.getAnimations()[0];
+         d.style.animationName = 'a2, a1';
+         const names = () => d.getAnimations().map(a => a.animationName).join(',');
+         const out = [names(), d.getAnimations()[1] === first];
+         d.style.animationName = 'a1, a3, a2';
+         out.push(names());
+         out.join('|')",
+    );
+    assert_eq!(r, "a2,a1|true|a1,a3,a2");
+}

@@ -397,6 +397,9 @@ pub struct CssTiming {
     pub hold_time: Option<f64>,
     /// The effect's composite operation: a CSS animation's `animation-composition`.
     pub composite: super::CompositeOperation,
+    /// A CSS animation's position in its owning element's `animation-name` (CSS Animations 2
+    /// §4.2: its composite order among the element's animations); `usize::MAX` for a transition.
+    pub name_position: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -551,7 +554,8 @@ pub(crate) fn entries<'a>(
         let n = seen.entry(name).or_insert(0);
         let index = *n;
         *n += 1;
-        if matches!(a.state, AnimationState::Canceled) {
+        // (one script canceled is idle: its object stands for it)
+        if matches!(a.state, AnimationState::Canceled) || a.script_canceled {
             return None;
         }
         let (timing, start) = animation_timing(a);
@@ -662,6 +666,7 @@ pub(crate) fn timings(
             start_time: (!paused).then_some(start * 1000.0),
             hold_time: paused.then_some(local),
             composite: super::CompositeOperation::Replace,
+            name_position: usize::MAX,
         });
     }
 }

@@ -177,6 +177,11 @@ pub struct StyleData {
     /// the bit; a new slot assignment moves an element in the flat tree), which forgets it.
     marked: AtomicU64,
     in_batch: bool,
+    /// The `::marker` style of each list item whose last restyle resolved it (`::marker` is not
+    /// cascaded with its element): its animations and transitions applied, for layout, and its
+    /// before-change style at the next restyle. Only when a rule other than the user agent's may
+    /// style `::marker`.
+    markers: std::sync::Mutex<rustc_hash::FxHashMap<NodeId, Arc<ComputedValues>>>,
 }
 
 impl Default for StyleData {
@@ -210,6 +215,45 @@ impl StyleData {
             restyle_log_overflowed: false,
             marked: AtomicU64::new(0),
             in_batch: false,
+            markers: Default::default(),
+        }
+    }
+
+    /// The `::marker` style `id`'s last restyle left (see `StyleData::markers`).
+    pub(crate) fn marker_style(&self, id: NodeId) -> Option<Arc<ComputedValues>> {
+        let markers = self.markers.lock().unwrap_or_else(|e| e.into_inner());
+        if markers.is_empty() {
+            return None;
+        }
+        markers.get(&id).cloned()
+    }
+
+    /// Stores, or with `None` forgets, `id`'s `::marker` style.
+    pub(crate) fn set_marker_style(&self, id: NodeId, style: Option<Arc<ComputedValues>>) {
+        let mut markers = self.markers.lock().unwrap_or_else(|e| e.into_inner());
+        match style {
+            Some(style) => {
+                markers.insert(id, style);
+            }
+            None => {
+                markers.remove(&id);
+            }
+        }
+    }
+
+    /// Forgets every `::marker` style.
+    pub(crate) fn forget_marker_styles(&mut self) {
+        let markers = self.markers.get_mut().unwrap_or_else(|e| e.into_inner());
+        if !markers.is_empty() {
+            markers.clear();
+        }
+    }
+
+    /// Forgets `id`'s `::marker` style (its styles were dropped).
+    pub(crate) fn forget_marker_style(&mut self, id: NodeId) {
+        let markers = self.markers.get_mut().unwrap_or_else(|e| e.into_inner());
+        if !markers.is_empty() {
+            markers.remove(&id);
         }
     }
 
@@ -320,6 +364,10 @@ impl StyleData {
             self.restyled.push(AtomicU64::new(0));
             self.restyled_change.push(AtomicU32::new(0));
             return true;
+        }
+        let old = self.slots[dense as usize].id;
+        if old != id {
+            self.forget_marker_style(old);
         }
         let slot = &mut self.slots[dense as usize];
         if slot.id != id {

@@ -565,6 +565,26 @@ pub trait TElement:
         None
     }
 
+    /// Snowlark patch 123: whether a rule other than the user agent's may style `::marker`, so a
+    /// list item's restyle resolves its (lazy) `::marker` style to process its animations and
+    /// transitions. When there is none, the embedder forgets the marker styles it kept and
+    /// cancels the animations of markers.
+    #[cfg(feature = "servo")]
+    fn may_style_markers(&self) -> bool {
+        false
+    }
+
+    /// Snowlark patch 123: this element's `::marker` style as its last restyle left it (its
+    /// animations and transitions applied); `None` when that restyle did not resolve it.
+    #[cfg(feature = "servo")]
+    fn marker_style(&self) -> Option<Arc<ComputedValues>> {
+        None
+    }
+
+    /// Snowlark patch 123: stores (or with `None` forgets) this element's `::marker` style.
+    #[cfg(feature = "servo")]
+    fn set_marker_style(&self, _style: Option<Arc<ComputedValues>>) {}
+
     /// Get this element's state, for non-tree-structural pseudos.
     fn state(&self) -> ElementState;
 

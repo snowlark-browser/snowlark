@@ -2604,6 +2604,9 @@
   "/media-source/SourceBuffer-abort-updating.html": [
    "SourceBuffer#abort() (video/mp4) : Check the algorithm when the updating attribute is true."
   ],
+  "/media-source/mediasource-config-change-mp4-a-bitrate.html": [
+   "Tests mp4 audio-only bitrate changes."
+  ],
   "/media-source/mediasource-config-change-mp4-av-video-bitrate.html": [
    "Tests mp4 video bitrate changes in multiplexed content."
   ],
@@ -8863,9 +8866,10 @@
   "/css/CSS2/backgrounds/background-image-applies-to-013.xht",
   "/css/CSS2/backgrounds/background-position-001.xht",
   "/css/CSS2/backgrounds/background-position-029.xht",
+  "/css/css-contain/container-iframe-resize-events.html",
   "/css/css-fonts/font-synthesis-weight-first-line.html"
  ],
- "built": "2026-12-06",
+ "built": "2026-12-11",
  "from": [
   "l3-base-1.jsonl",
   "l3-base-2.jsonl",
@@ -8959,7 +8963,8 @@
   "ed1-cw-r2.jsonl",
   "ed1-cw-r3.jsonl",
   "gate re-check of gate-83152.jsonl",
-  "gate re-check of gate-50940.jsonl"
+  "gate re-check of gate-50940.jsonl",
+  "gate re-check of gate-12884.jsonl"
  ],
  "note": "Subtests and reftests whose result differed across runs of one binary; the gate reports their losses apart."
 }

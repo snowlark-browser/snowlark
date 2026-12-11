@@ -83,6 +83,7 @@ mod keyboard_editing;
 mod line_height_units;
 mod live_collections;
 mod loading;
+mod marker_animation;
 mod mask_clip;
 mod mask_composite;
 mod mask_reference;

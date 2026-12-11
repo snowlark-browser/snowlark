@@ -669,6 +669,9 @@ pub struct StyleEngine {
     css_events: crate::web_animations::css::CssEventTracker,
     /// A restyle may have started or canceled CSS animations or transitions since the last event scan.
     css_events_due: bool,
+    /// A restyle since the last one without a rule that may style `::marker` resolved marker styles
+    /// (their side table and animations are dropped when such rules are gone).
+    markers_styled: bool,
     /// Elements one of whose CSS animations or transitions script has driven through its object
     /// (`css_control`): their animations stay with the page's timeline, not a compositor's.
     css_controlled: FxHashSet<NodeId>,
@@ -1038,6 +1041,7 @@ impl StyleEngine {
             script_animations: Default::default(),
             css_events: Default::default(),
             css_events_due: false,
+            markers_styled: false,
             css_controlled: FxHashSet::default(),
             moved: FxHashSet::default(),
             on_compositor: FxHashMap::default(),
@@ -2020,6 +2024,7 @@ impl StyleEngine {
         let (cache, unshared) = self.attr_cache(dom, &data.lock, id);
         self.note_hints_shared(data);
         let state = derived_state(dom, id);
+        data.forget_marker_style(id);
         let slot = data.slot_mut(id).expect("prepared");
         slot.reset_data();
         slot.attrs = cache;
@@ -2669,6 +2674,7 @@ impl StyleEngine {
             let mut had_snapshot = false;
             let mut descendants_unprepared = false;
             let mut clear_list = false;
+            data.forget_marker_style(id);
             if let Some(slot) = data.slot_mut(id) {
                 had_snapshot = slot.has(bits::HAS_SNAPSHOT);
                 // (inserted since the last restyle: its descendants have no slots to clear)
@@ -3591,7 +3597,10 @@ impl StyleEngine {
             let Some(id) = node_from_opaque(key.node) else {
                 continue;
             };
-            if !dom.is_alive(id) {
+            // (an element that left the document, or does not display, has its animations
+            // canceled: as of now, CSS Animations 1 §3)
+            if !dom.is_alive(id) || !dom.is_connected(id) || !displayed(dom, data, &self.moved, id)
+            {
                 continue;
             }
             let first = out.len();
@@ -3608,9 +3617,8 @@ impl StyleEngine {
             // `animation-name`); a transition's replaces.
             let style = match &key.pseudo_element {
                 None => data.styles_arc(id),
-                Some(p) => data
-                    .slot(id)
-                    .and_then(|s| s.data.borrow().styles.pseudos.get(p).cloned()),
+                Some(PseudoElement::Marker) => data.marker_style(id),
+                Some(p) => data.eager_pseudo_styles(id, p),
             };
             let Some(style) = style else {
                 continue;
@@ -3627,6 +3635,7 @@ impl StyleEngine {
                     .nth(t.key.index as usize)
                     .map(|(i, _)| i);
                 if let Some(i) = position {
+                    t.name_position = i;
                     t.composite = match ui.animation_composition_mod(i) {
                         Composition::Replace => CompositeOperation::Replace,
                         Composition::Add => CompositeOperation::Add,
@@ -3855,13 +3864,20 @@ impl StyleEngine {
                         continue;
                     }
                     match local {
-                        Some(l) => crate::web_animations::css::control_animation(a, now, l, paused),
-                        None => {
+                        Some(l) => {
+                            a.script_canceled = false;
+                            crate::web_animations::css::control_animation(a, now, l, paused)
+                        }
+                        // (CSS Animations 2 §4.2: the object keeps its animation, which applies
+                        // nothing until script plays or seeks it again)
+                        None if !a.script_canceled => {
                             let (timing, start) = crate::web_animations::css::animation_timing(a);
                             let local = crate::web_animations::css::animation_local(a, start, now);
                             self.css_events.note_active(key, &timing, local);
-                            a.state = style::animation::AnimationState::Canceled;
+                            a.script_canceled = true;
+                            a.state = style::animation::AnimationState::Paused(0.0);
                         }
+                        None => {}
                     }
                     found = true;
                 }
@@ -4464,6 +4480,19 @@ impl StyleEngine {
             .is_empty();
 
         let scripted = self.has_script_effects();
+        let styles_markers = self.may_style_markers();
+        if !styles_markers && std::mem::replace(&mut self.markers_styled, false) {
+            // (no rule styles `::marker` any more: no marker has a style of its own to keep, or
+            // animations)
+            data.forget_marker_styles();
+            let mut sets = self.animations.sets.write();
+            for (key, set) in sets.iter_mut() {
+                if key.pseudo_element == Some(PseudoElement::Marker) {
+                    set.cancel_all_animations();
+                }
+            }
+        }
+        self.markers_styled |= styles_markers;
         let animating = scripted || !self.animations.sets.read().is_empty();
         let started_or_canceled = self.animations_signature();
         let stats = {
@@ -4471,6 +4500,7 @@ impl StyleEngine {
             if scripted {
                 view.script = Some(&self.script_animations);
             }
+            view.styles_markers = styles_markers;
             let root_el = view.element(root);
             invalidations.process_style(root_el, Some(&self.snapshots));
             self.invalidate_relative_selectors_for_snapshots(&view);
@@ -4688,6 +4718,12 @@ impl StyleEngine {
             // Anonymous-box pseudo-elements belong to layout.
             return None;
         }
+        if *pseudo == PseudoElement::Marker {
+            // (a list item's restyle resolved it, with its animations and transitions)
+            if let Some(style) = data.marker_style(element) {
+                return Some(style);
+            }
+        }
         let entered = !thread_state::get().is_layout();
         if entered {
             thread_state::enter(ThreadState::LAYOUT);
@@ -4901,6 +4937,12 @@ impl StyleEngine {
                     .get(pseudo)
                     .cloned()
             }
+        } else if let Some(marker) = (*pseudo == PseudoElement::Marker)
+            .then(|| data.marker_style(element))
+            .flatten()
+        {
+            // (a list item's restyle resolved it, with its animations and transitions)
+            Some(marker)
         } else if pseudo.is_lazy() {
             let entered = !thread_state::get().is_layout();
             if entered {
@@ -5389,6 +5431,7 @@ fn update_has_slotted(dom: &Dom, data: &mut StyleData, slot: NodeId) {
 fn drop_styles(dom: &Dom, data: &mut StyleData, root: NodeId) {
     let mut stack = vec![root];
     while let Some(id) = stack.pop() {
+        data.forget_marker_style(id);
         if let Some(slot) = data.slot_mut(id) {
             slot.reset_data();
         }

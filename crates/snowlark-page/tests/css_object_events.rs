@@ -86,3 +86,29 @@ fn a_running_animation_whose_effect_is_cleared_ends() {
     );
     assert_eq!(log, "animationstart 0,|,finished,animationend 0");
 }
+
+/// CSS Animations 2 §4.2: a `CSSAnimation` script canceled keeps its animation, idle: it applies
+/// nothing and is not listed, seeking or playing it again applies its keyframes and lists it
+/// again, and changes to its `animation-*` values leave it idle.
+#[test]
+fn a_canceled_css_animation_can_be_seeked_and_played_again() {
+    let log = run("const d = document.createElement('div');
+         d.style.animation = 'anim 100s linear -50s';
+         document.body.append(d);
+         const a = d.getAnimations()[0];
+         await a.ready;
+         const ml = () => getComputedStyle(d).marginLeft;
+         a.cancel();
+         log.push(ml(), d.getAnimations().length);
+         a.currentTime = 25000;
+         log.push(ml(), a.playState);
+         a.cancel();
+         a.play();
+         log.push(ml(), d.getAnimations().length, d.getAnimations()[0] === a);
+         await a.ready;
+         log.push(a.playState);
+         a.cancel();
+         d.style.animationDuration = '200s';
+         log.push(ml(), a.playState, d.getAnimations().length);");
+    assert_eq!(log, "0px,0,75px,paused,50px,1,true,running,0px,idle,0");
+}
