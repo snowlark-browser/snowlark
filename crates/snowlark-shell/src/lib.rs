@@ -89,8 +89,9 @@ pub use tab_host::ProcessModel;
 /// How the browser's first window opens (the command line's switches).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowFlags {
-    /// The windows composite in a GPU process (`--gpu-process`, `gpu_process::composites`).
-    pub gpu_process: bool,
+    /// Whether the windows composite in a GPU process, when the command line says
+    /// (`--gpu-process[=on|off]`); otherwise the default (`gpu_process::composites`).
+    pub gpu_process: Option<bool>,
     /// The first window is an Incognito window (`--incognito`).
     pub incognito: bool,
 }
@@ -138,7 +139,8 @@ pub fn run(start: Option<&str>, model: ProcessModel, flags: WindowFlags) -> i32 
     // A renderer process warms up while the window opens (`--process-model=tab`): the first tab
     // takes it.
     let dumps = profile.crash_dumps_dir();
-    // (the renderers' WebGL runs in it, and the windows composite in it only with `--gpu-process`)
+    // (the renderers' WebGL runs in it, and on Windows the windows composite in it unless
+    // `--gpu-process=off`)
     let gpu = gpu_process::wanted(model, gpu_process).then(|| {
         let dumps = dumps.clone();
         let host = gpu_process::GpuHost::start(move || gpu_process::gpu_launch(&dumps));

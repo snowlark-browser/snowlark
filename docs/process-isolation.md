@@ -21,7 +21,7 @@ Design of the multi-process browser, and the state of each milestone. Last revis
 |---|---|---|---|
 | **Browser** | Window, shell, session history, profile, navigation decisions, the security policy tables, the network thread (`snowlark-net`), the storage threads (cookies, Web Storage, IndexedDB, blobs) | None | Exists |
 | **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object; on Windows restricted tokens and low integrity (§7), on Linux namespaces and a system call filter; `SNOWLARK_SANDBOX=0` starts it without them | On by default |
-| **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, WebGL, canvas (planned) | Planned: medium | WebGL by default; the rest behind `--gpu-process` |
+| **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, WebGL, canvas (planned) | Job object; on Windows a restricted token at `users` and untrusted integrity after a warm-up (§7, "The GPU process"), on Linux namespaces and the renderers' system call filter; `SNOWLARK_GPU_SANDBOX=0` (or `SNOWLARK_SANDBOX=0`) starts it without them | On by default with renderer processes: on Windows everything here (`--gpu-process=off` or `SNOWLARK_GPU_COMPOSITING=0` keeps the compositor and raster in the browser), on Linux WebGL only |
 | **Media**, one per renderer that plays media | Media Foundation: demuxing, decoding, audio | Planned: medium | Not started |
 | Network, storage | Threads in the browser process | n/a | Optional, probably never needed for security |
 
@@ -133,7 +133,7 @@ fail, which is why that case is a refusal and not a kill.
 |---|---|
 | Build the display list, split layers, hash, skip if unchanged | Renderer page thread |
 | Encode | Renderer encode thread |
-| Raster threads, tile pool, retained tiles, compositor, present, device | Browser; GPU process when enabled |
+| Raster threads, tile pool, retained tiles, compositor, present, device | GPU process (Windows, with renderer processes); browser with `--gpu-process=off`, on Linux and in single-process mode |
 | Chrome list (tabs, address bar) | Browser, sent to the compositor like any list |
 
 **One frame.** The page thread hands the paint job to an encode thread by move, as it hands it to the raster thread
@@ -257,8 +257,30 @@ What the default still leaves open, measured by the self-test: reading the user'
 read and the user's registry hive, and opening sockets. Reading the profile, writing outside low-integrity folders,
 starting a process, opening the browser's process and sending its windows messages are refused. Next steps: the
 media process (then `users` and untrusted integrity, which close the user's files and registry), the alternate
-desktop with the `lockdown` level (sockets), CFG and CET, win32k lockdown, AppContainer. The GPU process runs without
-a token sandbox on Windows for now.
+desktop with the `lockdown` level (sockets), CFG and CET, win32k lockdown, AppContainer.
+
+**The GPU process** (Windows) is launched as a renderer is, with the same job and mitigations, on its own policy
+(`snowlark_sandbox::Policy::GPU`). Its main thread, still on the initial token, makes the Direct3D device and
+Direct2D's factory, then DirectWrite's shared factory, reads into memory the installed font files the lockdown token
+cannot open (the fonts installed for the user alone, whose files only the user may read: `snowlark_paint::keep_closed_fonts`,
+which the raster side's font tables then take before the path), and, where the renderers' WebGL runs in it, opens
+WebGL's device and draws once (ANGLE, its shader compiler and the driver's). Then it locks down for good and only
+then tells the browser it is ready; a lockdown that fails ends the process. The default is the `users` level with low
+integrity until the lockdown and untrusted after it. What the GPU process still does after its lockdown, by level
+(measured in the window on one page with the six kinds of canvas and a video, a GPU process killed under it, against
+the same page without the sandbox; `SNOWLARK_GPU_SANDBOX_LEVELS` tries the others):
+
+| Level (lockdown, integrity, delayed) | Starts and draws | Fonts (system, fallback, emoji, web, the user's own) | Video, WebGL, 2D canvas | WARP | Device removed, restart after a kill |
+|---|---|---|---|---|---|
+| `interactive`, `media`, `limited` (low, low) | yes | all | works | works | restarts, contexts restored |
+| `users`, low, low | yes | all | works | works | restarts, contexts restored |
+| `users`, low, untrusted (the default) | yes | all | works | works | restarts, contexts restored |
+| `limited`, untrusted from the start | no: the device cannot be made | | | | three failed starts, then the browser composites itself and WebGL is gone |
+| `lockdown` | no: its libraries fail to initialise without Everyone | | | | as above |
+
+The user's own fonts need the read before the lockdown at `limited` and below; without it their text is blank. With
+the sandbox off (`SNOWLARK_GPU_SANDBOX=0`, or `SNOWLARK_SANDBOX=0` for every child) the process runs on the
+browser's token, as before.
 
 **Linux** (`snowlark-sandbox`, `docs/linux.md` stage 8) has two layers. The launcher
 starts a sandboxed child (`snowlark_ipc::Launch::sandbox`) in a user namespace whose one user and group are the
@@ -283,18 +305,20 @@ a path (allowed, as the C library's `fstat` uses them: they show a file's metada
 renderer is launched, which locks itself down and then tries to read a file in the profile, write to the temporary folder, open a socket, start a
 process, open the browser's process, read the user's registry and send the browser a window message. It prints each
 result and exits 0 when every probe the level must refuse was refused and the rest succeeded (with
-`SNOWLARK_SANDBOX=0`: when every probe succeeded). The workspace tests run it both ways.
+`SNOWLARK_SANDBOX=0`: when every probe succeeded). `snowlark --sandbox-selftest gpu` launches the child as the GPU
+process is launched instead (its policy, `SNOWLARK_GPU_SANDBOX_LEVELS`, and off with `SNOWLARK_GPU_SANDBOX=0` as
+well). The workspace tests run both kinds both ways.
 
-**Web fonts on the raster side.** The renderer is sandboxed, but rasterization still runs in the browser process
-unless `--gpu-process` is given (Windows; on Linux the GPU process runs only WebGL), so a page's font bytes reach an
-unsandboxed process. They pass OTS twice: in the renderer, and again on the raster side before the text engine
-reads them (DirectWrite on Windows, Skia on Linux), because a renderer is not trusted. The text engine reads only
-what OTS rewrote: the outline, metric, naming and hinting tables parsed and written out again, unknown tables
-dropped. The color tables, the OpenType layout tables (`GSUB`, `GPOS`, `GDEF`, `BASE`) and the variation tables
-pass through unchanged, as in other engines, because OTS's checks of them refuse fonts in wide use. What remains
-exposed in the browser process is those tables, read by the text engine, and OTS's own parsing, which is fuzzed
-continuously upstream. Closing it means making the GPU process the default and giving it a sandbox of its own
-(the table of risks below).
+**Web fonts on the raster side.** The renderer is sandboxed, and on Windows rasterization runs in the sandboxed GPU
+process; with `--gpu-process=off`, on Linux (where the GPU process runs only WebGL) and in single-process mode it runs
+in the browser process, so there a page's font bytes reach an unsandboxed process. They pass OTS twice: in the
+renderer, and again on the raster side before the text engine reads them (DirectWrite on Windows, Skia on Linux),
+because a renderer is not trusted. The text engine reads only what OTS rewrote: the outline, metric, naming and
+hinting tables parsed and written out again, unknown tables dropped. The color tables, the OpenType layout tables
+(`GSUB`, `GPOS`, `GDEF`, `BASE`) and the variation tables pass through unchanged, as in other engines, because OTS's
+checks of them refuse fonts in wide use. What remains exposed on the raster side is those tables, read by the text
+engine, and OTS's own parsing, which is fuzzed continuously upstream: inside the GPU process's sandbox where it
+rasterizes, in the browser process where that does.
 
 ## 8. Site isolation
 
@@ -383,7 +407,7 @@ implementations, which are today's code behind the traits. Consequences:
 | M4 | Renderer process per tab, job object | Done; default since 2026-11-10 |
 | M5 | Browser-owned navigation, process per site, site lock, opaque response blocking, evil-renderer suite | Done 2026-11-11 |
 | C1 | Cross-origin `Window` and `Location` in process, with V8 access checks | Done 2026-11-06 |
-| M7 | GPU process | Stages G1 to G5 done behind `--gpu-process`; G6 (canvas) not started; compositing in it not yet the default (it runs the renderers' WebGL by default) |
+| M7 | GPU process | Stages G1 to G5 done; compositing in it the default on Windows with renderer processes since 2026-12-12 (`--gpu-process=off`: in the browser); the token sandbox on Windows done, on by default (`SNOWLARK_GPU_SANDBOX=0`: off); G6 (canvas) not started |
 | M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Tokens, low integrity, warm-up, mitigations and the self-test done on Windows, on by default (`SNOWLARK_SANDBOX=0`: off); the media process not started |
 | M8 | win32k lockdown, stricter mitigations | Not started |
 | M9 | Out-of-process iframes, then auxiliary contexts and COOP/COEP | Not started; the in-process groundwork (auxiliary browsing contexts, access checks) is done |
@@ -452,25 +476,47 @@ Staged, each stage verified with the browser working and single-process mode unc
   replaced while DWM composes its surface). 20 kills (at rest, while scrolling, while resizing, during video): no
   blank frame, the page live again 0.35 to 0.71 s after each. 100 kill cycles on an earlier build kept handles at
   695 to 674 and private bytes at 182 to 180 MiB. Past the crash limit, graphics-card crashes fall back to WARP first
-  and then to compositing in the browser; the 100-cycle run on the final build is still to be repeated on an idle
-  machine.
+  and then to compositing in the browser. The exit run, 100 kills at rest on the final build with the GPU process
+  sandboxed, on an idle machine: every kill recovered with no blank frame, the page live again 0.30 to 0.52 s after
+  each (median 0.45); the browser's handles went from 689 to 666 and its private bytes stayed at 237 to 238 MiB after
+  the first restart.
 - **WebGL** in the GPU process: on Linux, where the GPU process runs only that (the window composites in the
   browser there); renderers open no graphics device, about 47 MB and 45 ms of CPU less per renderer in WSL.
   The GPU process runs in namespaces of its own and, once WebGL's device is open and has compiled and drawn
-  once, locks itself down with the renderers' system call filter (Chromium's GPU sandbox brokers the driver's
-  later file opens instead; there is no broker here, so Mesa keeps no shader cache on disk in it). A link that
+  once, locks itself down with the renderers' system call filter (a broker could open the driver's later files
+  instead; there is none here, so Mesa keeps no shader cache on disk in it). A link that
   breaks its rules ends its renderer; contexts lost with a GPU process are restored when the page asks for it.
   Windows: the same link, by default with renderer processes (`SNOWLARK_GPU_PROCESS=0` keeps WebGL in the
-  renderers); without `--gpu-process` the GPU process runs only WebGL and the window composites in the browser.
+  renderers); with `--gpu-process=off` the GPU process runs only WebGL and the window composites in the browser.
   A WebGL 2.0 canvas presents into the browser's shared textures from the GPU process, as it did from the renderer.
   Measured in the window (cold start, three runs each): a WebGL page's renderer 105-107 MB private against 141-145 MB
   with its own ANGLE device, the same as a page without WebGL; `getContext` 1 ms against 20 ms and the first frame
   13 ms against 32 ms after navigation (the GPU process opened WebGL's device at its start); the GPU process itself
   73-74 MB private while idle, 107-108 MB with a context. What the win32k lockdown still needs: §7, item 5.
 - **G6** canvas remoted: not started. Exit tests: canvas WPT areas equal on and off, the Speedometer canvas suites at
-  or above today's, a canvas page surviving a GPU kill through the context-loss steps.
+  or above today's, a canvas page surviving a GPU kill through the context-loss steps. It is not needed for
+  compositing in the GPU process: a renderer's 2D canvas draws on the renderer's own device and its frames reach
+  the compositor as images, wherever the compositor runs. Measured in the window, eight kills of the GPU process
+  under a page with a 2D canvas, one over a video, one in an iframe, an `OffscreenCanvas` in a worker and a WebGL
+  canvas: every 2D canvas drew on through each kill and showed again 0.43 to 0.47 s after it (as every other part
+  of the page did), WebGL was restored in 0.4 to 1.4 s (the same spread with the compositor in the browser), and
+  the browser's handles and private bytes did not grow (686 to 681, 245 to 244 MiB).
+- **Sandbox** (Windows): the GPU process warms up on its initial token and then locks down to `users` with untrusted
+  integrity (§7, "The GPU process", with what each level breaks); the fonts installed for the user alone are read
+  into memory before the lockdown. `snowlark --sandbox-selftest gpu` checks it, both ways, in the workspace tests.
 
-The GPU process becomes the default with `--process-model=tab` once the G5 exit runs and G6 are accepted.
+**The default.** Since 2026-12-12 the windows composite in the GPU process with `--process-model=tab` on Windows;
+`--gpu-process=off` (or `SNOWLARK_GPU_COMPOSITING=0`) keeps the compositor and raster in the browser, and
+`--process-model=single` is unchanged. Measured with the sandboxed GPU process against compositing in the browser,
+on an idle machine whose displays were off (so begin frames came from the timer): windowed Speedometer, 6 rounds
+each, 28.66 +- 0.27 against 28.82 +- 0.23 (-0.6%, inside the spread); input to present over 10 rounds of scrolling,
+p95 5.58 ms both ways (paired median +0.02 ms), and the sandbox itself +0.04 ms over 6 rounds; the window frame
+check alike on every page; the window's processes together 715 MiB private against 716 MiB while idle on a simple
+page (the GPU process 104 MiB, the browser about 15 MiB less). Startup to the first paint of a page is 568 ms against
+515 ms (medians of 5): about 30 ms for starting the GPU process and 30 to 40 ms for its warm-up, which opens WebGL's
+device before the lockdown instead of after the hello. Resizing, moving the window across monitors and
+`SNOWLARK_SCALE=1.5` showed no frame with rows left uncovered. Protected media (PlayReady) shows no picture in either
+mode: the GPU process's compositor is given no protected player's surface.
 
 ### C1 and M9: frames
 
@@ -510,7 +556,8 @@ does not show a hosted one yet.
 |---|---|---|
 | DirectWrite does not work under a real sandbox | Layout depends on it; a font broker is needed | Settled: system fonts, fallback and web fonts work after the lockdown at every level that can start (§7) |
 | A trust check is forgotten | A quiet site isolation hole | `Untrusted<T>`, shadow mode, the evil-renderer suite, fuzzing |
-| Hostile fonts reach the unsandboxed raster side before the GPU process is sandboxed | A full escape through one parser bug | Every web font goes through OTS, in the renderer and again on the raster side, so DirectWrite reads only fonts OTS rewrote (done); OTS's own parsers still run there. Make the GPU process the default; later, produce web font glyph masks inside the sandbox |
+| Hostile fonts reach the unsandboxed raster side | A full escape through one parser bug | Every web font goes through OTS, in the renderer and again on the raster side, so DirectWrite reads only fonts OTS rewrote (done); OTS's own parsers still run there. On Windows they run in the sandboxed GPU process by default (done); with `--gpu-process=off`, on Linux and in single-process mode they stay in the browser process. Later, produce web font glyph masks inside the renderer's sandbox |
+| A driver needs more after the GPU process's lockdown | Its device or WebGL fails on some machines, while the process restarts and falls back | The warm-up makes the device, the compositor's factories and WebGL's device (one draw) before the lockdown; three failed starts fall back to WARP and then to compositing in the browser. `SNOWLARK_GPU_SANDBOX_LEVELS` finds the level a machine needs |
 | Media Foundation in a separate process | Video falls back to slower paths | Media process prototype |
 | Canvas without a GPU in the renderer | Speedometer chart suites fall | A `SNOWLARK_CANVAS=skia` run, then G6 |
 | A service worker design that assumes one process | Rework of the service traits and the lock | Service workers behind message-shaped traits in the browser half, with fetch interception at the network boundary (`docs/service-workers.md`) |

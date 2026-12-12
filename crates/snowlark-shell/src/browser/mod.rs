@@ -247,7 +247,7 @@ pub struct Browser {
     code_cache: Option<Arc<dyn snowlark_js::code_cache::CodeCacheStore>>,
     /// The spare renderer new tabs take (with `--process-model=tab`).
     spares: Option<snowlark_tab::spare::SparePool>,
-    /// The GPU process (`--gpu-process`, M7).
+    /// The GPU process (M7).
     gpu_process: Option<std::rc::Rc<crate::gpu_process::GpuHost>>,
     tabs: TabList<TabEntry>,
     next_id: TabId,

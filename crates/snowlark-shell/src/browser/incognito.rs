@@ -141,7 +141,7 @@ pub struct App {
     /// Content blocking (`None` with `SNOWLARK_BLOCK=0`): one engine and one list updater for
     /// every window.
     pub blocker: Option<Arc<snowlark_blocker::ContentBlocker>>,
-    /// The GPU process (`--gpu-process`), shared by the windows.
+    /// The GPU process (`--process-model=tab`), shared by the windows.
     pub gpu_process: Option<Rc<crate::gpu_process::GpuHost>>,
     /// The off-the-record partition while an Incognito window holds it.
     off_the_record: RefCell<Weak<Partition>>,

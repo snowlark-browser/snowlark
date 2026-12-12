@@ -56,7 +56,7 @@ const END_TASK: &str = "End task";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TaskKey {
     Browser,
-    /// The GPU process (`--gpu-process`).
+    /// The GPU process.
     Gpu,
     Tab(TabId),
 }

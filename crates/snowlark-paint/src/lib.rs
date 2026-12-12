@@ -107,6 +107,8 @@ pub use gpu::{Driver, Gpu};
 pub use gpu::{RasterStats, RasterWork, TileRasterizer, TiledFrame, TILE_SIZE};
 pub use image::{DecodedImage, Frame, ImageStore, Pixmap, ShownImage};
 pub use raster::{FontResolver, HeadlessRenderer, ImageResolver, Sources, Viewport};
+#[cfg(windows)]
+pub use raster_tables::keep_closed_fonts;
 pub use raster_tables::{
     FileHead, FontFile, FontSource, FontTable, ImageTable, Refused, Resource, ResourceHead,
     SystemFontFiles, MAX_FONT_AXES, MAX_FONT_PATH, MAX_LIST_BYTES, MAX_TILES,

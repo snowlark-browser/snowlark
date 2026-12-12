@@ -20,9 +20,9 @@
 //! process many times on purpose.
 //!
 //! With `--process-model=tab` it runs the renderers' WebGL ([`serves_webgl`]; not with
-//! `SNOWLARK_GPU_PROCESS=0`), and the windows composite in it only with `--gpu-process` or
-//! `SNOWLARK_GPU_PROCESS=1` ([`composites`]; never on Linux). Headless modes start one only for
-//! `SNOWLARK_WEBGL=gpu-process` ([`headless_webgl`]).
+//! `SNOWLARK_GPU_PROCESS=0`), and on Windows the windows composite in it unless
+//! `--gpu-process=off` or `SNOWLARK_GPU_COMPOSITING=0` says otherwise ([`composites`]; never on
+//! Linux). Headless modes start one only for `SNOWLARK_WEBGL=gpu-process` ([`headless_webgl`]).
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -308,6 +308,10 @@ pub type GpuPort = BrowserEnd<GpuDown, GpuUp>;
 /// the browser watches: tests of the browser's restart and fallback.
 pub fn run_child(port: GpuChildPort) -> i32 {
     let test = std::env::var("SNOWLARK_TEST_GPU").unwrap_or_default();
+    // A sandboxed one on Windows makes its device on the initial token, as what follows until its
+    // lockdown (`warm_up_and_lock_down`): a driver may read the user's settings as it starts.
+    #[cfg(windows)]
+    let warming = snowlark_sandbox::impersonate_initial();
     let made = if std::env::var(WARP_ENV).is_ok_and(|v| v == "1") {
         Gpu::with_driver(Driver::Warp)
     } else {
@@ -319,6 +323,19 @@ pub fn run_child(port: GpuChildPort) -> i32 {
             eprintln!("[gpu] no device: {e}");
             return EXIT_NO_DEVICE;
         }
+    };
+    // A sandboxed one on Windows locks itself down before it serves anything.
+    #[cfg(windows)]
+    let _warm = if snowlark_ipc::sandboxed() {
+        match warm_up_and_lock_down(warming) {
+            Ok(warm) => Some(warm),
+            Err(e) => {
+                eprintln!("[gpu] the sandbox cannot lock the GPU process down: {e}");
+                return 1;
+            }
+        }
+    } else {
+        None
     };
     let ready = GpuUp::Ready {
         adapter: gpu.adapter().chars().take(MAX_ADAPTER / 4).collect(),
@@ -335,7 +352,12 @@ pub fn run_child(port: GpuChildPort) -> i32 {
     // WebGL's device opens now, beside the rest, so a renderer's first context does not wait for it
     // (where renderers' WebGL runs here: `serves_webgl`). A sandboxed one then locks itself down,
     // as a renderer does: the driver's files are open by then.
-    if serves_webgl() {
+    // (on Windows a sandboxed one opened it in `warm_up_and_lock_down`)
+    #[cfg(windows)]
+    let open = serves_webgl() && !snowlark_ipc::sandboxed();
+    #[cfg(not(windows))]
+    let open = serves_webgl();
+    if open {
         #[cfg(target_os = "linux")]
         let lock = snowlark_ipc::sandboxed();
         #[cfg(not(target_os = "linux"))]
@@ -416,18 +438,75 @@ pub fn run_child(port: GpuChildPort) -> i32 {
     }
 }
 
+/// What a sandboxed GPU process made before its lockdown and keeps for its life.
+#[cfg(windows)]
+struct Warm {
+    /// DirectWrite's shared factory, whose system font collection the raster threads' font tables
+    /// share.
+    _text: Option<snowlark_paint::FontTable>,
+}
+
+/// A sandboxed GPU process on Windows (`docs/process-isolation.md` §7, "The GPU process"): its main
+/// thread, still on the initial token the launcher gave it, has made the Direct3D device and
+/// Direct2D's factory ([`Gpu::new`]); it now makes DirectWrite's shared factory, reads the installed
+/// font files the lockdown token cannot open (`snowlark_paint::keep_closed_fonts`) and, where the
+/// renderers' WebGL runs here, opens WebGL's device and draws once on it (ANGLE, its shader compiler
+/// and the driver's, whose first use loads and reads what the lockdown token may not: about 40 ms
+/// more before the first frame than where it opens after the hello, and no less on a thread of its
+/// own beside the device). Then it drops to its lockdown token for good
+/// ([`snowlark_sandbox::lock_down`]), before it serves anything.
+#[cfg(windows)]
+fn warm_up_and_lock_down(
+    mut warming: Option<snowlark_sandbox::Impersonation>,
+) -> Result<Warm, String> {
+    // (making the device ended this thread's impersonation on the driver this was measured with:
+    // it is taken again)
+    if !snowlark_sandbox::impersonating() {
+        drop(warming);
+        warming = snowlark_sandbox::impersonate_initial();
+    }
+    let text = snowlark_paint::FontTable::new().ok();
+    // (the fonts installed for the user alone: the lockdown token, which does not name the user,
+    // cannot open their files, so they are read now)
+    match snowlark_paint::keep_closed_fonts() {
+        Ok(0) => {}
+        Ok(n) => eprintln!("[gpu] {n} font files of the user's own read before the lockdown"),
+        Err(e) => eprintln!("[gpu] the user's own fonts cannot be read: {e}"),
+    }
+    if serves_webgl() {
+        if let Ok(mut b) = snowlark_tab::webgl_link::gpu_backend() {
+            let _ = snowlark_tab::webgl_link::draw_once(&mut *b, 1);
+        }
+    }
+    drop(warming);
+    snowlark_sandbox::lock_down().map_err(|e| e.to_string())?;
+    Ok(Warm { _text: text })
+}
+
 /// Whether the browser runs a GPU process: with renderer processes (`tab`), where it runs their
 /// WebGL (`serves_webgl`) or the windows composite in it ([`composites`]).
-pub fn wanted(model: crate::ProcessModel, switch: bool) -> bool {
+pub fn wanted(model: crate::ProcessModel, switch: Option<bool>) -> bool {
     model == crate::ProcessModel::Tab && (serves_webgl() || composites(switch))
 }
 
-/// Whether the windows composite in the GPU process: with `--gpu-process` (`switch`) or
-/// `SNOWLARK_GPU_PROCESS=1`, and never on Linux, whose GPU process runs only the renderers' WebGL.
-/// Otherwise the windows composite in the browser, and a GPU process runs the renderers' WebGL only.
-pub fn composites(switch: bool) -> bool {
-    !cfg!(target_os = "linux")
-        && (switch || std::env::var("SNOWLARK_GPU_PROCESS").is_ok_and(|v| v == "1"))
+/// Whether the windows composite in the GPU process (on Windows; never on Linux, whose GPU process
+/// runs only the renderers' WebGL): as the command line says (`switch`: `--gpu-process` or
+/// `--gpu-process=on`, `--gpu-process=off`), else unless `SNOWLARK_GPU_COMPOSITING=0` or
+/// `SNOWLARK_GPU_PROCESS=0` (no GPU process at all). Otherwise the windows composite in the
+/// browser, and a GPU process runs the renderers' WebGL only.
+pub fn composites(switch: Option<bool>) -> bool {
+    composites_with(switch, |name| std::env::var(name).ok())
+}
+
+/// [`composites`] with the environment read through `var`.
+fn composites_with(switch: Option<bool>, var: impl Fn(&str) -> Option<String>) -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    switch.unwrap_or_else(|| {
+        var("SNOWLARK_GPU_PROCESS").as_deref() != Some("0")
+            && var("SNOWLARK_GPU_COMPOSITING").as_deref() != Some("0")
+    })
 }
 
 /// The link a window's compositor runs in the GPU process through: none when the GPU process runs
@@ -695,18 +774,32 @@ pub fn gpu_launch(crash_dumps: &std::path::Path) -> Launch {
         }
     }
     // On Linux in namespaces of its own, as a renderer (no network, no capability), unless
-    // `SNOWLARK_SANDBOX=0`; once the GL driver opened its files for renderers' WebGL it locks
+    // [`sandboxed`] says otherwise; once the GL driver opened its files for renderers' WebGL it locks
     // itself down (`run_child`), so Mesa keeps no shader cache on disk there: it could not open its
     // files any more.
     #[cfg(target_os = "linux")]
     {
-        let sandbox = std::env::var_os("SNOWLARK_SANDBOX").is_none_or(|v| v != "0");
+        let sandbox = sandboxed();
         launch = launch.sandbox(sandbox);
         if sandbox {
             launch = launch.env("MESA_SHADER_CACHE_DISABLE", "true");
         }
     }
+    // On Windows on a restricted token at low integrity, untrusted once it has locked down
+    // (`snowlark_sandbox::Policy::GPU`), its main thread on the more capable initial token until it
+    // has made its devices (`run_child`).
+    #[cfg(windows)]
+    {
+        launch = launch.sandbox_policy(sandboxed().then(snowlark_sandbox::Policy::gpu_from_env));
+    }
     launch
+}
+
+/// Whether the GPU process starts sandboxed: unless `SNOWLARK_SANDBOX=0` (the renderers' switch, which
+/// turns both off) or `SNOWLARK_GPU_SANDBOX=0` (the GPU process's alone).
+pub fn sandboxed() -> bool {
+    let on = |name| std::env::var_os(name).is_none_or(|v| v != "0");
+    on("SNOWLARK_SANDBOX") && on("SNOWLARK_GPU_SANDBOX")
 }
 
 /// The GPU process's crashes, with the older ones forgiven.
@@ -877,7 +970,7 @@ impl GpuHost {
     }
 
     /// The windows do not composite in this GPU process ([`compositing`]): it runs the renderers'
-    /// WebGL only (on Linux always; on Windows without `--gpu-process`).
+    /// WebGL only (on Linux always; on Windows with `--gpu-process=off`).
     pub fn webgl_only(mut self) -> GpuHost {
         self.composites = false;
         self
@@ -1105,8 +1198,8 @@ fn supervise(inner: &Inner) {
         eprintln!("[gpu] the GPU process ended: {why}");
         if state.crashes.crashed(Instant::now()) {
             let limit = state.crashes.limit();
-            // (the graphics card first, then WARP, then the browser's own process: Chromium's
-            // order of GPU modes, each with its own count)
+            // (the graphics card first, then WARP, then the browser's own process, each with its
+            // own count)
             if !state.warp {
                 eprintln!("[gpu] {limit} GPU process crashes on the graphics card: the next draws with WARP");
                 state.warp = true;
@@ -1256,6 +1349,45 @@ fn ended(code: Option<u32>, end: &Error) -> String {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// On Windows the windows composite in the GPU process by default; the command line's switch
+    /// decides when given, and either setting at 0 keeps compositing in the browser.
+    #[test]
+    fn the_windows_composite_in_the_gpu_process_by_default() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let win = cfg!(windows);
+        assert_eq!(composites_with(None, env(&[])), win);
+        assert_eq!(composites_with(Some(true), env(&[])), win);
+        assert!(!composites_with(Some(false), env(&[])));
+        assert!(!composites_with(
+            None,
+            env(&[("SNOWLARK_GPU_COMPOSITING", "0")])
+        ));
+        assert!(!composites_with(
+            None,
+            env(&[("SNOWLARK_GPU_PROCESS", "0")])
+        ));
+        assert_eq!(
+            composites_with(None, env(&[("SNOWLARK_GPU_PROCESS", "1")])),
+            win
+        );
+        // (the command line wins over the environment)
+        assert_eq!(
+            composites_with(Some(true), env(&[("SNOWLARK_GPU_COMPOSITING", "0")])),
+            win
+        );
+        assert!(!composites_with(
+            Some(false),
+            env(&[("SNOWLARK_GPU_PROCESS", "1")])
+        ));
+    }
 
     const ROLE: &str = "SNOWLARK_GPU_TEST_ROLE";
     const WAIT: Duration = Duration::from_secs(60);
@@ -1435,8 +1567,9 @@ mod tests {
 
     #[test]
     fn only_tab_mode_with_the_switch_runs_one() {
-        assert!(!wanted(crate::ProcessModel::Single, true));
-        assert!(wanted(crate::ProcessModel::Tab, true));
+        assert!(!wanted(crate::ProcessModel::Single, Some(true)));
+        assert!(!wanted(crate::ProcessModel::Single, None));
+        assert!(wanted(crate::ProcessModel::Tab, Some(true)));
     }
 
     #[test]

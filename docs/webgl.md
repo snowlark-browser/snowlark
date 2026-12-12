@@ -30,9 +30,8 @@ recorded first (an object of another context, a deleted object, a wrong typed ar
 ## Where the service runs
 
 With renderer processes (the window's default), the service runs in the GPU process (`snowlark --type=gpu`) and a
-renderer holds no graphics device for WebGL. On Linux, and on Windows without `--gpu-process`, that process runs
-nothing else (the window composites in the browser); with `--gpu-process` on Windows the window's compositor runs
-in it too. In the single-process model and in the headless modes the service runs in the page's own process.
+renderer holds no graphics device for WebGL. On Windows the window's compositor runs in it too; on Linux, and on
+Windows with `--gpu-process=off`, that process runs nothing else (the window composites in the browser). In the single-process model and in the headless modes the service runs in the page's own process.
 `SNOWLARK_WEBGL=gpu-process` puts a headless mode's WebGL in a GPU process of its own, so WPT runs that path;
 `SNOWLARK_GPU_PROCESS=0` keeps a window's WebGL in its renderers (and starts no GPU process).
 

@@ -216,7 +216,7 @@ like any application, plus that extension.
 ### 4.1 Today
 
 The browser runs each tab's renderer in a process of its own by default, and their WebGL in a GPU process, where the
-compositor also runs with `--gpu-process` (`docs/process-isolation.md`). Both children are the running executable, started with
+compositor also runs on Windows unless `--gpu-process=off` (`docs/process-isolation.md`). Both children are the running executable, started with
 `--type=renderer` or `--type=gpu`; the child connects back over the pipe its environment names
 (`snowlark_ipc::connect_to_browser`) and runs `snowlark_tab::renderer_main::run_renderer` or
 `gpu_process::run_child`. `--process-model=single` keeps every tab on a thread of the browser's process.
@@ -238,8 +238,8 @@ the sandbox stages that need it. The browser keeps its own process model and exe
 engine's build id and a helper of another build ends at once with an exit code of its own, which the engine reports
 to `EngineDelegate` instead of showing every page as crashed.
 
-The GPU process stays the application's choice, off by default as it is in the browser until restarting it brings
-the content back on its own.
+The GPU process stays the application's choice. The browser composites in it by default on Windows, as restarting it
+brings the content back on its own.
 
 ### 4.3 What the sandbox needs from an application
 

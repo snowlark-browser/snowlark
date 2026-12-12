@@ -257,8 +257,15 @@ impl Launch {
     /// processes of its own and the desktop's shared state (other processes' windows, the
     /// clipboard, global atoms, system settings), with the mitigations a page process can have
     /// ([`SANDBOX_MITIGATIONS`]).
-    pub fn sandbox(mut self, on: bool) -> Launch {
-        self.sandbox = on.then(snowlark_sandbox::Policy::renderer_from_env);
+    pub fn sandbox(self, on: bool) -> Launch {
+        self.sandbox_policy(on.then(snowlark_sandbox::Policy::renderer_from_env))
+    }
+
+    /// Starts the child sandboxed as [`Launch::sandbox`] does, on the tokens and integrity levels of
+    /// `policy` (the GPU process's: [`snowlark_sandbox::Policy::gpu_from_env`]); `None` starts it
+    /// without the sandbox.
+    pub fn sandbox_policy(mut self, policy: Option<snowlark_sandbox::Policy>) -> Launch {
+        self.sandbox = policy;
         self
     }
 

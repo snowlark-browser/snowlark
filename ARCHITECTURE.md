@@ -176,8 +176,9 @@ blocks on a page thread: a tab's two ends (`TabHost`, `TabRenderer`) and the com
 isolate and can hand each other objects. Between origins, V8's access check on the `Window` and `Location` templates
 decides (`snowlark-js/src/access_check.rs`, `snowlark-bindings/src/rt/cross_origin.rs`): a realm that is not same
 origin-domain reaches only HTML's cross-origin properties, and a browsing context keeps one WindowProxy (one V8 global
-proxy) across its navigations. They share the address space all the same. The move to processes is planned in
-`docs/process-isolation.md`.
+proxy) across its navigations. They share the address space all the same. In the window, each tab's page thread runs
+in a renderer process, and on Windows the raster threads and the compositor run in a GPU process (with
+`--process-model=single`, all of them in the browser's process); `docs/process-isolation.md` has the process model.
 
 **Security defaults.** Mixed content blocked, HSTS persisted, file:// isolated, CSP enforced from the start,
 `unsafe` only in snowlark-js, snowlark-paint, snowlark-graphics's Windows clock (`ticks`), snowlark-media's Windows half, snowlark-ipc, snowlark-sandbox, snowlark-gl (its calls into ANGLE) and the generated

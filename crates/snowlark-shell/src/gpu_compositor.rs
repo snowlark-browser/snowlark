@@ -4,8 +4,9 @@
 
 //! The compositor in the GPU process (`docs/process-isolation.md`, M7 stage 3, step 2).
 //!
-//! With `--gpu-process` each window's compositor ([`crate::composite`]'s `State`, with its vsync
-//! thread) and its tabs' raster threads run in `--type=gpu`, on that process's device. The window
+//! When the windows composite in the GPU process (`gpu_process::composites`), each window's
+//! compositor ([`crate::composite`]'s `State`, with its vsync thread) and its tabs' raster threads
+//! run in `--type=gpu`, on that process's device. The window
 //! keeps its visual tree with a composition surface (step 1) and a [`CompositorThread`] whose input
 //! a proxy thread here passes on up the GPU process's pipe ([`start_proxy`]):
 //!

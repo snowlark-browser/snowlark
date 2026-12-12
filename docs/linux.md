@@ -36,8 +36,8 @@ and `snowlark-ipc` build and pass their tests; the page tests that need the GPU 
 and the modes that need a GPU device or Windows' CPU counters (`--video`, `--render-demo`, `--bench`,
 `--speedometer`) are compiled out until their stages. `snowlark [<url>]` without a `--` mode opens the browser
 window (`snowlark-shell`) on Wayland, with its tabs in renderer processes (`--process-model=single` keeps them in
-the browser's process; their WebGL runs in a GPU process, which runs nothing else there, so `--gpu-process` is
-ignored and `SNOWLARK_GPU_PROCESS=0` keeps WebGL in the renderers): tabs, toolbar, address bar,
+the browser's process; their WebGL runs in a GPU process, which runs nothing else there, so `--gpu-process` makes no
+difference and `SNOWLARK_GPU_PROCESS=0` keeps WebGL in the renderers): tabs, toolbar, address bar,
 menus and the internal pages, composited on the CPU. `snowlark-tab` and `snowlark-shell` build whole there and
 pass their tests but those that need a Windows window, a GPU device, the password store's key or shared video
 textures. The window has the desktop's clipboard (text and markup, both ways), the desktop's cursors and more

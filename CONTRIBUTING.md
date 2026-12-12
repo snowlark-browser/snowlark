@@ -137,9 +137,12 @@ Environment variables, in any mode that runs a page unless noted:
 | `SNOWLARK_PROFILE_DIR` | The profile folder (default `%LOCALAPPDATA%\Snowlark`). |
 | `SNOWLARK_NO_ACTIVATE=1` | The window never takes the foreground. |
 | `SNOWLARK_SCALE=1.5` | Draws the window as on a monitor at that display scale (0.5 to 4). |
-| `SNOWLARK_SANDBOX=0` | Starts renderers without their sandbox, which is on otherwise (`docs/process-isolation.md` §7): on Windows restricted tokens and low integrity, a warm-up, then the lockdown token; on Linux namespaces, then a system call filter. `snowlark --sandbox-selftest` checks what a sandboxed child is refused. |
-| `SNOWLARK_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` | Windows: the sandbox's lockdown token level (`same`, `interactive`, `media`, `limited`, `users`, `lockdown`) and its integrity before and after the lockdown (`low`, `untrusted`) in place of the default `media,low,low`, for trying stricter levels. |
+| `SNOWLARK_SANDBOX=0` | Starts renderers and the GPU process without their sandbox, which is on otherwise (`docs/process-isolation.md` §7): on Windows restricted tokens and low integrity, a warm-up, then the lockdown token; on Linux namespaces, then a system call filter. `snowlark --sandbox-selftest [gpu]` checks what a sandboxed renderer (or GPU process) is refused. |
+| `SNOWLARK_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` | Windows: the renderers' lockdown token level (`same`, `interactive`, `media`, `limited`, `users`, `lockdown`) and their integrity before and after the lockdown (`low`, `untrusted`) in place of the default `media,low,low`, for trying stricter levels. |
+| `SNOWLARK_GPU_SANDBOX=0` | Starts the GPU process without its sandbox, the renderers keeping theirs. |
+| `SNOWLARK_GPU_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` | Windows: as `SNOWLARK_SANDBOX_LEVELS`, for the GPU process (default `users,low,untrusted`). |
 | `SNOWLARK_PROCESS_MODEL=single` | Keeps every tab on a thread of the browser's process instead of a renderer process each (also `--process-model=single`). |
+| `SNOWLARK_GPU_COMPOSITING=0` | Windows, with renderer processes: the window's compositor and raster run in the browser's process instead of the GPU process (also `--gpu-process=off`), which then runs only the renderers' WebGL. |
 | `SNOWLARK_IPC=loopback` | Puts every tab message through the wire format inside `send`, so the window and `snowlark-shell`'s tests run as if each crossed a process. |
 | `SNOWLARK_PLAYREADY=0` | Stops offering the `com.microsoft.playready.recommendation.3000` key system to pages in the window (offered by default where Windows has it: Windows 10 2004 or later, hardware DRM). The headless modes never offer it. |
 | `SNOWLARK_TAB_STATS=1`, `SNOWLARK_GPU_STATS=1`, `SNOWLARK_VSYNC_STATS=1` | In the window: a line per batch of input a tab handles, per raster and presented frame, and per second of vsyncs. |

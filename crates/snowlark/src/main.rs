@@ -64,15 +64,22 @@ fn window_setup(args: &mut Vec<String>) -> WindowSetup {
             std::process::exit(2);
         }
     };
-    // `--gpu-process`: the window composites in a GPU process (with `--process-model=tab`).
-    let gpu_process = take_flag(args, "--gpu-process");
+    // `--gpu-process[=on|off]`: whether the window composites in a GPU process (with
+    // `--process-model=tab`; on by default on Windows).
+    let gpu_process = if take_flag(args, "--gpu-process") || take_flag(args, "--gpu-process=on") {
+        Some(true)
+    } else if take_flag(args, "--gpu-process=off") {
+        Some(false)
+    } else {
+        None
+    };
     // (the GPU process composites on a Direct3D device: Windows only so far)
     #[cfg(not(windows))]
     let gpu_process = {
-        if gpu_process {
+        if gpu_process == Some(true) {
             eprintln!("--gpu-process: not on this system; the window composites in the browser");
         }
-        false
+        gpu_process.map(|_| false)
     };
     // `--incognito`: the window opens as an Incognito window.
     let flags = snowlark_shell::WindowFlags {
@@ -215,7 +222,7 @@ fn run(args: Vec<String>, setup: WindowSetup) -> i32 {
             #[path = "cli/sandbox_selftest.rs"]
             mod sandbox_selftest;
             if mode == "--sandbox-selftest" {
-                std::process::exit(sandbox_selftest::run())
+                std::process::exit(sandbox_selftest::run(&args[2..]))
             }
             snowlark_ipc::exit_now(sandbox_selftest::probe())
         }
@@ -228,7 +235,7 @@ fn run(args: Vec<String>, setup: WindowSetup) -> i32 {
         None => snowlark_shell::run(None, setup.0, setup.1),
         Some(a) if !a.starts_with("--") => snowlark_shell::run(start.as_deref(), setup.0, setup.1),
         _ => {
-            eprintln!("usage: snowlark [--process-model=tab|single] [--gpu-process] [--incognito] [<url>] | --eval <js> | --render <url> <png> [width] | --reftest <list> <outdir> | --video <url> <png> [--time T] [--wait S] | --media-types");
+            eprintln!("usage: snowlark [--process-model=tab|single] [--gpu-process=on|off] [--incognito] [<url>] | --eval <js> | --render <url> <png> [width] | --reftest <list> <outdir> | --video <url> <png> [--time T] [--wait S] | --media-types");
             2
         }
     }

@@ -267,8 +267,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 - **DRM.** Encrypted Media Extensions offer Clear Key and, in the window on Windows 10 2004 or later with hardware
   DRM, PlayReady (`com.microsoft.playready.recommendation.3000`, or the name without `.3000` with robustness
   `"3000"`); Widevine is not offered, so services that need it cannot play. Netflix asks for Widevine only and shows
-  error D7701-1003. Protected video plays through Media Source Extensions only, with temporary sessions only, and stays
-  black with the GPU process (`--gpu-process`). Clear Key decrypts `cenc` and `cbcs` MP4 through Media Source
+  error D7701-1003. Protected video does not play: PlayReady is offered (through Media Source Extensions only, with
+  temporary sessions only), but its picture stays black. Clear Key decrypts `cenc` and `cbcs` MP4 through Media Source
   Extensions only (not a `src` file or WebM). (ref 548)
 - **Spotify does not play.** Its web player asks only for Widevine's robustness levels, which PlayReady does not
   recognize, so its player reports that no key system is supported. With the Default user agent Spotify also serves

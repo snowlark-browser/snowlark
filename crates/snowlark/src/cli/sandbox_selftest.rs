@@ -11,17 +11,39 @@
 //! `SNOWLARK_SANDBOX=0` the process starts without the sandbox and every probe must succeed (the
 //! proof that each probe can tell).
 //!
+//! `snowlark --sandbox-selftest gpu` starts it as the browser starts the GPU process instead: its
+//! policy (`SNOWLARK_GPU_SANDBOX_LEVELS`), and off with `SNOWLARK_GPU_SANDBOX=0` as well.
+//!
 //! `snowlark --type=sandbox-probe` is that process.
 
 use std::time::Duration;
 
 use snowlark_sandbox::probes::{self, Targets, PROBES};
+use snowlark_sandbox::Policy;
 
 /// The variable that gives the probe process its targets.
 const TARGETS_VAR: &str = "SNOWLARK_SANDBOX_PROBES";
 
-pub fn run() -> i32 {
-    let sandbox = std::env::var_os("SNOWLARK_SANDBOX").is_none_or(|v| v != "0");
+pub fn run(args: &[String]) -> i32 {
+    let gpu = match args.first().map(String::as_str) {
+        None => false,
+        Some("gpu") => true,
+        Some(other) => {
+            eprintln!("sandbox self-test: unknown process kind {other:?} (none, or gpu)");
+            return 2;
+        }
+    };
+    let (sandbox, policy) = if gpu {
+        (
+            snowlark_shell::gpu_process::sandboxed(),
+            Policy::gpu_from_env(),
+        )
+    } else {
+        (
+            std::env::var_os("SNOWLARK_SANDBOX").is_none_or(|v| v != "0"),
+            Policy::renderer_from_env(),
+        )
+    };
     let Some(profile) = std::env::var_os("SNOWLARK_PROFILE_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -56,8 +78,7 @@ pub fn run() -> i32 {
     let launch = snowlark_ipc::Launch::new(exe)
         .arg("--type=sandbox-probe")
         .env(TARGETS_VAR, joined)
-        .allow_env("SNOWLARK_SANDBOX_LEVELS")
-        .sandbox(sandbox);
+        .sandbox_policy(sandbox.then_some(policy));
     let spawned = match launch.spawn() {
         Ok(s) => s,
         Err(e) => {
@@ -70,7 +91,6 @@ pub fn run() -> i32 {
         eprintln!("sandbox self-test: the probe process did not finish");
         return 2;
     };
-    let policy = snowlark_sandbox::Policy::renderer_from_env();
     let expected = if sandbox {
         probes::expected_open(policy.lockdown)
     } else {
@@ -79,13 +99,14 @@ pub fn run() -> i32 {
     let mut wrong = 0;
     if sandbox {
         println!(
-            "sandbox: lockdown token {}, integrity {} then {}",
+            "sandbox ({}): lockdown token {}, integrity {} then {}",
+            if gpu { "GPU process" } else { "renderer" },
             policy.lockdown.name(),
             policy.integrity.name(),
             policy.delayed.name()
         );
     } else {
-        println!("sandbox: off (SNOWLARK_SANDBOX=0)");
+        println!("sandbox: off");
     }
     if bits >> PROBES.len() != 0 {
         println!("the probe process failed: exit code {bits:#x}");

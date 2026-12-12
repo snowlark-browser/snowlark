@@ -4,7 +4,8 @@
 
 //! The raster side's fonts on DirectWrite: a face per [`FontId`], from installed files only.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use windows::core::{Error, Interface, Result, PCWSTR};
@@ -200,6 +201,10 @@ impl FontTable {
     fn file(&mut self, file: &FontFile) -> Result<IDWriteFontFile> {
         match file {
             FontFile::System { path, last_write } => {
+                // (a file this process's token cannot open, read before it was lowered)
+                if let Some(file) = KEPT.get().and_then(|k| k.get(path, *last_write)) {
+                    return Ok(file);
+                }
                 self.check_installed(path)?;
                 let mut wide = Vec::with_capacity(path.len() + 1);
                 wide.extend_from_slice(path);
@@ -254,6 +259,143 @@ impl Drop for FontTable {
     }
 }
 
+/// The installed font files this process's own token cannot open, read while one of its threads
+/// still could ([`keep_closed_fonts`]): in a sandboxed GPU process, the fonts installed for the user
+/// alone, whose files only the user's own SID may read.
+static KEPT: OnceLock<KeptFonts> = OnceLock::new();
+
+/// The most bytes of such files kept.
+const MAX_KEPT_BYTES: usize = 256 << 20;
+
+/// Files by path, each with its last write time and DirectWrite's reference to its bytes in memory.
+struct KeptFonts {
+    files: HashMap<Vec<u16>, (u64, IDWriteFontFile)>,
+}
+
+// SAFETY: the references are made once, by the shared factory, and then only read: DirectWrite has
+// no apartments, and its font file objects are immutable and may be used from any thread (each
+// raster thread's font table makes faces from them).
+unsafe impl Send for KeptFonts {}
+// SAFETY: as for Send: nothing changes them after `keep_closed_fonts`.
+unsafe impl Sync for KeptFonts {}
+
+impl KeptFonts {
+    /// The kept file at `path`, if it was kept with this last write time.
+    fn get(&self, path: &[u16], last_write: u64) -> Option<IDWriteFontFile> {
+        self.files
+            .get(path)
+            .filter(|(time, _)| *time == last_write)
+            .map(|(_, file)| file.clone())
+    }
+}
+
+/// Every installed font file with its last write time (`FILETIME` as one number), as DirectWrite's
+/// system font set names them.
+fn installed_files(factory: &IDWriteFactory5) -> Result<Vec<(Vec<u16>, u64)>> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    // SAFETY: as in `SystemFontFiles::read`.
+    unsafe {
+        let set = factory.GetSystemFontSet()?;
+        for i in 0..set.GetFontCount() {
+            let Ok(file) = set.GetFontFaceReference(i).and_then(|r| r.GetFontFile()) else {
+                continue;
+            };
+            if let Ok(Some((path, time))) = local_file(&file) {
+                if seen.insert(path.clone()) {
+                    let time =
+                        (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+                    files.push((path, time));
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Reads into memory the installed font files that this process's own token cannot open and the
+/// calling thread can (a sandboxed process's thread impersonating its initial token, before the
+/// lockdown), so that font tables resolve them from memory afterwards: how many were kept. Files
+/// in the Windows folder are open to every token that can draw, and are not tried. Once per process;
+/// a font installed later is not among them.
+pub fn keep_closed_fonts() -> Result<usize> {
+    // SAFETY: plain factory creation; the returned interface is owned.
+    let factory: IDWriteFactory5 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
+    let windows = std::env::var("SystemRoot")
+        .map(|s| format!("{}\\", s.to_lowercase()))
+        .unwrap_or_else(|_| r"c:\windows\".into());
+    let candidates: Vec<(Vec<u16>, u64)> = installed_files(&factory)?
+        .into_iter()
+        .filter(|(path, _)| {
+            !String::from_utf16_lossy(path)
+                .to_lowercase()
+                .starts_with(&windows)
+        })
+        .collect();
+    let closed = closed_to_process_token(candidates.iter().map(|(p, _)| p.clone()).collect());
+    let kept = keep(&factory, candidates, |path| closed.contains(path))?;
+    let count = kept.files.len();
+    let _ = KEPT.set(kept);
+    Ok(count)
+}
+
+/// Which of `paths` a thread on this process's own token (a new thread, impersonating nothing)
+/// cannot open.
+fn closed_to_process_token(paths: Vec<Vec<u16>>) -> HashSet<Vec<u16>> {
+    use std::os::windows::ffi::OsStringExt;
+    std::thread::spawn(move || {
+        paths
+            .into_iter()
+            .filter(|p| std::fs::File::open(std::ffi::OsString::from_wide(p)).is_err())
+            .collect()
+    })
+    .join()
+    .unwrap_or_default()
+}
+
+/// Reads the files among `candidates` that `closed` names, on this thread, into references of an
+/// in-memory loader registered with `factory` (kept for the process's life), up to
+/// [`MAX_KEPT_BYTES`] in all; a file this thread cannot read either is left out.
+fn keep(
+    factory: &IDWriteFactory5,
+    candidates: Vec<(Vec<u16>, u64)>,
+    closed: impl Fn(&[u16]) -> bool,
+) -> Result<KeptFonts> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut files = HashMap::new();
+    let mut loader: Option<IDWriteInMemoryFontFileLoader> = None;
+    let mut total = 0usize;
+    for (path, time) in candidates {
+        if !closed(&path) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(std::ffi::OsString::from_wide(&path)) else {
+            continue;
+        };
+        if bytes.len() > MAX_FONT_BYTES || total + bytes.len() > MAX_KEPT_BYTES {
+            continue;
+        }
+        total += bytes.len();
+        // SAFETY: DirectWrite calls with owned interfaces; the bytes are copied by
+        // CreateInMemoryFontFileReference (no owner object), so they need not outlive the call.
+        let file = unsafe {
+            if loader.is_none() {
+                let l = factory.CreateInMemoryFontFileLoader()?;
+                factory.RegisterFontFileLoader(&l)?;
+                loader = Some(l);
+            }
+            loader.as_ref().unwrap().CreateInMemoryFontFileReference(
+                factory,
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+                None,
+            )?
+        };
+        files.insert(path, (time, file));
+    }
+    Ok(KeptFonts { files })
+}
+
 impl FontResolver for FontTable {
     fn factory(&self) -> &IDWriteFactory5 {
         &self.factory
@@ -261,5 +403,45 @@ impl FontResolver for FontTable {
 
     fn face(&self, font: FontId) -> Option<(IDWriteFontFace, bool)> {
         self.faces.get(font.0 as usize)?.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file the process's token is closed to is read on the calling thread and resolves from
+    /// memory under the time it was kept with; one that is open is left to its path.
+    #[test]
+    fn a_closed_font_file_is_kept_in_memory() {
+        // SAFETY: plain factory creation.
+        let factory: IDWriteFactory5 =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.unwrap();
+        let files = installed_files(&factory).unwrap();
+        let (closed, time) = files[0].clone();
+        let (open, _) = files[1].clone();
+        let kept = keep(&factory, files, |p| p == closed.as_slice()).unwrap();
+        assert_eq!(kept.files.len(), 1);
+        assert!(kept.get(&open, 0).is_none());
+        assert!(
+            kept.get(&closed, time + 1).is_none(),
+            "another last write time"
+        );
+        let file = kept.get(&closed, time).unwrap();
+        let (mut supported, mut kind, mut face_kind, mut faces) = (
+            Default::default(),
+            DWRITE_FONT_FILE_TYPE_UNKNOWN,
+            DWRITE_FONT_FACE_TYPE_UNKNOWN,
+            0,
+        );
+        // SAFETY: out-parameters are locals.
+        unsafe { file.Analyze(&mut supported, &mut kind, Some(&mut face_kind), &mut faces) }
+            .unwrap();
+        assert!(supported.as_bool() && faces >= 1);
+        // SAFETY: a face of the kept bytes, made as a font table makes one.
+        let face = unsafe {
+            factory.CreateFontFace(face_kind, &[Some(file)], 0, DWRITE_FONT_SIMULATIONS_NONE)
+        };
+        assert!(face.is_ok());
     }
 }

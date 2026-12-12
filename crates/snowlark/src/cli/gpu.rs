@@ -3,7 +3,7 @@
 // file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 //! `snowlark --type=gpu`: the GPU process (`docs/process-isolation.md`, M7). The browser starts it with
-//! `--gpu-process`; it takes the pipe the browser gave it, says hello and runs until the browser
+//! renderer processes; it takes the pipe the browser gave it, says hello and runs until the browser
 //! closes it or is gone, or its device is removed (`snowlark_shell::gpu_process`).
 
 use std::time::Duration;

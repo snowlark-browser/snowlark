@@ -21,7 +21,9 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{RevertToSelf, TOKEN_ADJUST_DEFAULT, TOKEN_QUERY};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, SetThreadToken};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken, SetThreadToken,
+};
 
 pub use label::protect_folder;
 pub use token::{
@@ -59,12 +61,36 @@ impl Policy {
         delayed: Integrity::Low,
     };
 
+    /// The GPU process's (`docs/process-isolation.md` §7, "The GPU process"): it makes its Direct3D
+    /// device, the compositor's factories and WebGL's device on the initial token and then runs on
+    /// [TokenLevel::Users] (it plays no media, so the user's files and registry can close), at low
+    /// integrity until its lockdown, which the device needs to be made, and untrusted after it. The
+    /// profile's label refuses it at either, as it refuses a renderer.
+    pub const GPU: Policy = Policy {
+        initial: TokenLevel::SameAccess,
+        lockdown: TokenLevel::Users,
+        integrity: Integrity::Low,
+        delayed: Integrity::Untrusted,
+    };
+
     /// [`Policy::RENDERER`] with what `SNOWLARK_SANDBOX_LEVELS` names
     /// (`<lockdown>[,<integrity>[,<delayed>]]`, for example `lockdown,low,untrusted`), for testing
     /// what the levels break.
     pub fn renderer_from_env() -> Policy {
-        let mut policy = Policy::RENDERER;
-        if let Ok(v) = std::env::var("SNOWLARK_SANDBOX_LEVELS") {
+        Policy::RENDERER.with_levels(std::env::var("SNOWLARK_SANDBOX_LEVELS").ok().as_deref())
+    }
+
+    /// [`Policy::GPU`] with what `SNOWLARK_GPU_SANDBOX_LEVELS` names, as
+    /// [`Policy::renderer_from_env`].
+    pub fn gpu_from_env() -> Policy {
+        Policy::GPU.with_levels(std::env::var("SNOWLARK_GPU_SANDBOX_LEVELS").ok().as_deref())
+    }
+
+    /// This policy with the levels `levels` names (`<lockdown>[,<integrity>[,<delayed>]]`); a part
+    /// that names no level keeps this policy's.
+    pub fn with_levels(self, levels: Option<&str>) -> Policy {
+        let mut policy = self;
+        if let Some(v) = levels {
             let mut parts = v.split(',').map(str::trim);
             if let Some(l) = parts.next().and_then(TokenLevel::parse) {
                 policy.lockdown = l;
@@ -116,6 +142,19 @@ pub fn impersonate_initial() -> Option<Impersonation> {
     // `None` names the calling thread.
     unsafe { SetThreadToken(None, Some(token)) }.ok()?;
     Some(Impersonation(()))
+}
+
+/// Whether this thread impersonates a token now.
+pub fn impersonating() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: this thread's pseudo handle; a token handle it returns is closed at once.
+    unsafe {
+        let open = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token).is_ok();
+        if open {
+            let _ = CloseHandle(token);
+        }
+        open
+    }
 }
 
 /// Ends this thread's impersonation (the main thread's, which the launcher set).
