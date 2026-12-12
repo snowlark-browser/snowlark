@@ -285,14 +285,16 @@ process, open the browser's process, read the user's registry and send the brows
 result and exits 0 when every probe the level must refuse was refused and the rest succeeded (with
 `SNOWLARK_SANDBOX=0`: when every probe succeeded). The workspace tests run it both ways.
 
-Until the GPU process exists and the renderer is sandboxed, web font bytes from the renderer are parsed on the raster
-side, which is the unsandboxed browser process. DirectWrite there reads only what OTS rewrote: the outline, metric,
-naming and hinting tables parsed and written out again, unknown tables dropped. The color tables, the OpenType
-layout tables (`GSUB`, `GPOS`, `GDEF`, `BASE`) and the variation tables pass through unchanged, as in other
-engines, because OTS's checks of them refuse fonts in wide use. What remains exposed is those tables, read by
-DirectWrite, and OTS's own parsing, which is fuzzed continuously upstream. Moving
-it and DirectWrite's into a sandboxed process is still the reason the GPU process comes before the renderer
-sandbox.
+**Web fonts on the raster side.** The renderer is sandboxed, but rasterization still runs in the browser process
+unless `--gpu-process` is given (Windows; on Linux the GPU process runs only WebGL), so a page's font bytes reach an
+unsandboxed process. They pass OTS twice: in the renderer, and again on the raster side before the text engine
+reads them (DirectWrite on Windows, Skia on Linux), because a renderer is not trusted. The text engine reads only
+what OTS rewrote: the outline, metric, naming and hinting tables parsed and written out again, unknown tables
+dropped. The color tables, the OpenType layout tables (`GSUB`, `GPOS`, `GDEF`, `BASE`) and the variation tables
+pass through unchanged, as in other engines, because OTS's checks of them refuse fonts in wide use. What remains
+exposed in the browser process is those tables, read by the text engine, and OTS's own parsing, which is fuzzed
+continuously upstream. Closing it means making the GPU process the default and giving it a sandbox of its own
+(the table of risks below).
 
 ## 8. Site isolation
 
