@@ -146,6 +146,8 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (ref 1007)
 - **Radial gradients on a 2D canvas are slow.** Each fill with a radial gradient costs about 5 ms, whatever its
   size, so a few per frame are enough to slow an animation. (ref 1008)
+- **Some animated SVG scenes run at a low frame rate.** A large inline SVG with blur filters, blend modes and
+  animated `filter` has been seen running at a low frame rate; the cause is not known yet. (ref 1172)
 - **Pixel snapping inside transforms.** Box edges inside a scale or rotate transform are not snapped to device pixels.
   (ref 34)
 - **Unpainted areas while scrolling fast.** A page whose main thread is busy can show its background where the view
