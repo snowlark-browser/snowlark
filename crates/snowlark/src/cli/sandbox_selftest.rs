@@ -22,12 +22,22 @@ const TARGETS_VAR: &str = "SNOWLARK_SANDBOX_PROBES";
 
 pub fn run() -> i32 {
     let sandbox = std::env::var_os("SNOWLARK_SANDBOX").is_none_or(|v| v != "0");
-    let profile = std::env::var_os("SNOWLARK_PROFILE_DIR")
+    let Some(profile) = std::env::var_os("SNOWLARK_PROFILE_DIR")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Snowlark"))
         })
-        .unwrap_or_else(std::env::temp_dir);
+    else {
+        eprintln!("sandbox self-test: no profile folder (SNOWLARK_PROFILE_DIR, LOCALAPPDATA)");
+        return 2;
+    };
+    // (labelled as the browser labels its profile, so the probe meets what a renderer would)
+    let labelled =
+        std::fs::create_dir_all(&profile).and_then(|()| snowlark_sandbox::protect_folder(&profile));
+    if let Err(e) = labelled {
+        eprintln!("sandbox self-test: the profile cannot be labelled: {e}");
+        return 2;
+    }
     let folder = profile.join(format!("sandbox-selftest-{}", std::process::id()));
     let targets = match Targets::prepare(folder) {
         Ok(t) => t,

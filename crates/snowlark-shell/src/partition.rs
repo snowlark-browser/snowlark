@@ -63,6 +63,7 @@ impl Partition {
     pub fn regular(profile: &Profile) -> Partition {
         let mut config = NetConfig::from_env();
         profile.ensure();
+        protect_profile(&profile.dir);
         config.profile_dir = Some(profile.dir.clone());
         let net_thread = snowlark_tab::script_check::start_net(config.clone())
             .or_else(|_| {
@@ -157,6 +158,26 @@ fn random_unit() -> f64 {
             .map_or(0, |d| d.as_nanos()),
     );
     (h.finish() >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Keeps low-integrity processes, sandboxed renderers among them, out of the profile's folder: its
+/// cookies, saved passwords and history (`docs/process-isolation.md` §7). Renderers touch no files.
+/// The first start labels what is already there, on a thread of its own; later starts find the label
+/// and stop.
+fn protect_profile(dir: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let dir = dir.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("snowlark profile label".into())
+            .spawn(move || {
+                if let Err(e) = snowlark_sandbox::protect_folder(&dir) {
+                    eprintln!("[profile] cannot label {}: {e}", dir.display());
+                }
+            });
+    }
+    #[cfg(not(windows))]
+    let _ = dir;
 }
 
 #[cfg(test)]

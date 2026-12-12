@@ -4042,6 +4042,7 @@ dependencies = [
  "snowlark-net",
  "snowlark-page",
  "snowlark-paint",
+ "snowlark-sandbox",
  "snowlark-sw",
  "snowlark-tab",
  "x509-cert",

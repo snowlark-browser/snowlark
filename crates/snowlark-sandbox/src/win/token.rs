@@ -101,7 +101,7 @@ impl Integrity {
         }
     }
 
-    fn sid(self) -> WELL_KNOWN_SID_TYPE {
+    pub(crate) fn sid(self) -> WELL_KNOWN_SID_TYPE {
         match self {
             Integrity::Medium => WinMediumLabelSid,
             Integrity::Low => WinLowLabelSid,
@@ -118,10 +118,10 @@ pub enum TokenKind {
 }
 
 /// A SID in a buffer of its own.
-struct Sid(Vec<u8>);
+pub(crate) struct Sid(Vec<u8>);
 
 impl Sid {
-    fn known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Error> {
+    pub(crate) fn known(kind: WELL_KNOWN_SID_TYPE) -> Result<Sid, Error> {
         let mut buf = vec![0u8; SECURITY_MAX_SID_SIZE as usize];
         let mut size = buf.len() as u32;
         // SAFETY: `buf` holds `size` bytes, the most any SID takes; no domain is needed for the
@@ -143,7 +143,12 @@ impl Sid {
         }
     }
 
-    fn psid(&self) -> PSID {
+    /// Its size in bytes.
+    pub(crate) fn byte_len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub(crate) fn psid(&self) -> PSID {
         PSID(self.0.as_ptr().cast_mut().cast())
     }
 }

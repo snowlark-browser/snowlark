@@ -36,16 +36,16 @@ pub const PROBES: [&str; 7] = [
 ];
 
 /// The probes a process locked down at `level` is not refused (the bits of [PROBES]): what that
-/// token still reaches. A token that names the user reads the user's files and registry; every
-/// token that can start on the session's desktop names Everyone, which opens the network's device.
+/// token still reaches. A token that names the user reads the user's registry (and the user's files,
+/// but not the profile: the browser labels it no-read-up, [super::protect_folder], which a process
+/// at low integrity cannot pass at any level); every token that can start on the session's desktop
+/// names Everyone, which opens the network's device.
 pub fn expected_open(level: super::TokenLevel) -> u32 {
     use super::TokenLevel::*;
-    const PROFILE: u32 = 1 << 0;
     const SOCKET: u32 = 1 << 2;
     const REGISTRY: u32 = 1 << 5;
     match level {
-        SameAccess | Interactive | Media => PROFILE | SOCKET | REGISTRY,
-        Limited => SOCKET | REGISTRY,
+        SameAccess | Interactive | Media | Limited => SOCKET | REGISTRY,
         Users => SOCKET,
         Lockdown => 0,
     }
@@ -67,6 +67,8 @@ impl Targets {
     /// that the file goes in.
     pub fn prepare(folder: PathBuf) -> std::io::Result<Targets> {
         std::fs::create_dir_all(&folder)?;
+        // (labelled as the browser labels its profile: what a renderer meets there)
+        super::protect_folder(&folder)?;
         let secret = folder.join("sandbox-selftest-secret.txt");
         std::fs::write(&secret, b"secret")?;
         let listener = TcpListener::bind("127.0.0.1:0")?;

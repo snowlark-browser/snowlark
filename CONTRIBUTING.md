@@ -137,8 +137,7 @@ Environment variables, in any mode that runs a page unless noted:
 | `SNOWLARK_PROFILE_DIR` | The profile folder (default `%LOCALAPPDATA%\Snowlark`). |
 | `SNOWLARK_NO_ACTIVATE=1` | The window never takes the foreground. |
 | `SNOWLARK_SCALE=1.5` | Draws the window as on a monitor at that display scale (0.5 to 4). |
-| `SNOWLARK_SANDBOX=0` | Linux: starts renderers without their sandbox (namespaces, then a system call filter; `docs/process-isolation.md` §7), which is on otherwise. |
-| `SNOWLARK_SANDBOX=1` | Windows: starts renderers in their sandbox (restricted tokens and low integrity, a warm-up, then the lockdown token; `docs/process-isolation.md` §7), which is off otherwise for now. `snowlark --sandbox-selftest` checks what a sandboxed child is refused. |
+| `SNOWLARK_SANDBOX=0` | Starts renderers without their sandbox, which is on otherwise (`docs/process-isolation.md` §7): on Windows restricted tokens and low integrity, a warm-up, then the lockdown token; on Linux namespaces, then a system call filter. `snowlark --sandbox-selftest` checks what a sandboxed child is refused. |
 | `SNOWLARK_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` | Windows: the sandbox's lockdown token level (`same`, `interactive`, `media`, `limited`, `users`, `lockdown`) and its integrity before and after the lockdown (`low`, `untrusted`) in place of the default `media,low,low`, for trying stricter levels. |
 | `SNOWLARK_PROCESS_MODEL=single` | Keeps every tab on a thread of the browser's process instead of a renderer process each (also `--process-model=single`). |
 | `SNOWLARK_IPC=loopback` | Puts every tab message through the wire format inside `send`, so the window and `snowlark-shell`'s tests run as if each crossed a process. |

@@ -11,6 +11,7 @@ snowlark-dom = { path = "../snowlark-dom" }
 snowlark-idb = { path = "../snowlark-idb" }
 snowlark-sw = { path = "../snowlark-sw" }
 snowlark-ipc = { path = "../snowlark-ipc" }
+snowlark-sandbox = { path = "../snowlark-sandbox" }
 snowlark-js = { path = "../snowlark-js" }
 snowlark-media = { path = "../snowlark-media" }
 snowlark-net = { path = "../snowlark-net" }

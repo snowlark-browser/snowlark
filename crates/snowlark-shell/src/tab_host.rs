@@ -186,16 +186,16 @@ pub fn renderer_launch(tab: Option<TabId>, crash_dumps: &std::path::Path) -> Lau
     launch
 }
 
-/// Whether renderers start sandboxed (`snowlark_sandbox`, `docs/process-isolation.md` §7). On Linux
-/// unless `SNOWLARK_SANDBOX=0` (the renderer's sound plays in the browser, and WebGL's device is
-/// opened before the lockdown). On Windows only with `SNOWLARK_SANDBOX=1` for now.
+/// Whether renderers start sandboxed (`snowlark_sandbox`, `docs/process-isolation.md` §7): unless
+/// `SNOWLARK_SANDBOX=0`. On Linux the renderer's sound plays in the browser and WebGL's device is
+/// opened before the lockdown; on Windows the renderer warms up on its initial token first.
 pub fn sandbox_on() -> bool {
-    let value = std::env::var_os("SNOWLARK_SANDBOX");
-    if cfg!(windows) {
-        value.is_some_and(|v| v == "1")
-    } else {
-        value.is_none_or(|v| v != "0")
-    }
+    sandbox_from(std::env::var_os("SNOWLARK_SANDBOX").as_deref())
+}
+
+/// [`sandbox_on`] for a value of `SNOWLARK_SANDBOX`.
+fn sandbox_from(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v != "0")
 }
 
 /// Whether `SNOWLARK_TEST_CRASH_TAB` names tab `tab`: its renderer must be one started for it, which
@@ -2254,6 +2254,15 @@ mod tests {
         assert!(passes_to_renderer("RUST_BACKTRACE", Some(4), None));
         assert!(!passes_to_renderer("SNOWLARK_IPC_PIPE", Some(4), None));
         assert!(!passes_to_renderer("PATH", Some(4), None));
+    }
+
+    #[test]
+    fn renderers_are_sandboxed_unless_the_switch_says_0() {
+        use std::ffi::OsStr;
+        assert!(sandbox_from(None));
+        assert!(sandbox_from(Some(OsStr::new("1"))));
+        assert!(sandbox_from(Some(OsStr::new(""))));
+        assert!(!sandbox_from(Some(OsStr::new("0"))));
     }
 
     #[test]

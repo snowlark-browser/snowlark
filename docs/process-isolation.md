@@ -20,7 +20,7 @@ Design of the multi-process browser, and the state of each milestone. Last revis
 | Process | Holds | Sandbox | State |
 |---|---|---|---|
 | **Browser** | Window, shell, session history, profile, navigation decisions, the security policy tables, the network thread (`snowlark-net`), the storage threads (cookies, Web Storage, IndexedDB, blobs) | None | Exists |
-| **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object; on Windows restricted tokens and low integrity with `SNOWLARK_SANDBOX=1` (§7), on Linux namespaces and a system call filter | On by default |
+| **Renderer**, one per (tab, site), plus one warm spare | V8, DOM, style, layout, text shaping, image decoding, display list building | Job object; on Windows restricted tokens and low integrity (§7), on Linux namespaces and a system call filter; `SNOWLARK_SANDBOX=0` starts it without them | On by default |
 | **GPU** | The Direct3D device, raster threads, tile caches, the compositor, video textures, WebGL, canvas (planned) | Planned: medium | WebGL by default; the rest behind `--gpu-process` |
 | **Media**, one per renderer that plays media | Media Foundation: demuxing, decoding, audio | Planned: medium | Not started |
 | Network, storage | Threads in the browser process | n/a | Optional, probably never needed for security |
@@ -189,8 +189,8 @@ The plan follows the published design of Chromium's Windows sandbox. In order:
    corruption, strict handle checks, extension points disabled, no fonts outside the system's font folder, no image
    loads from remote shares or of low-integrity files, System32 searched first. Done for sandboxed children (step 3);
    a renderer started without the sandbox has none of them.
-3. Restricted token with low integrity and a warm-up phase. Done (below); on Windows it is on only with
-   `SNOWLARK_SANDBOX=1` until the window checks pass.
+3. Restricted token with low integrity and a warm-up phase. Done (below), on by default; `SNOWLARK_SANDBOX=0` starts
+   renderers without it.
 4. Alternate desktop; control-flow guard and CET in Rust (a few percent at most; measure Speedometer).
 5. win32k lockdown. `snowlark-paint::window` links user32, so either delay-load it or build a second renderer
    executable without the window code; DirectWrite and the imaging components may also touch gdi32. A Direct3D
@@ -247,12 +247,18 @@ after the lockdown, as the planned media process allows. `lockdown` itself canno
 desktop (its libraries fail to initialise without Everyone), so it waits for the alternate desktop.
 `SNOWLARK_SANDBOX_LEVELS=<lockdown>[,<integrity>[,<delayed>]]` (for example `users,low,untrusted`) tries other levels.
 
-What the default still leaves open, measured by the self-test: reading the user's files that low integrity may read
-(the profile among them) and the user's registry hive, and opening sockets. Writing outside low-integrity folders,
+The profile is closed to renderers by its label: the browser labels its folder medium integrity with no read up and
+no write up, inherited by every file and folder in it (`snowlark_sandbox::protect_folder`; the first start labels
+what is already there, on a thread of its own). The browser, at medium integrity, is not affected, and renderers
+touch no files (storage, cookies, the code cache and crash dumps are the browser's), so a renderer at low integrity
+is refused the cookies, saved passwords and history whatever its token level.
+
+What the default still leaves open, measured by the self-test: reading the user's other files that low integrity may
+read and the user's registry hive, and opening sockets. Reading the profile, writing outside low-integrity folders,
 starting a process, opening the browser's process and sending its windows messages are refused. Next steps: the
-media process (then `users` and untrusted integrity), the alternate desktop with the `lockdown` level, labelling the
-profile folder so that low-integrity processes cannot read it, CFG and CET, win32k lockdown, AppContainer. The GPU
-process runs without a token sandbox on Windows for now.
+media process (then `users` and untrusted integrity, which close the user's files and registry), the alternate
+desktop with the `lockdown` level (sockets), CFG and CET, win32k lockdown, AppContainer. The GPU process runs without
+a token sandbox on Windows for now.
 
 **Linux** (`snowlark-sandbox`, `docs/linux.md` stage 8) has two layers. The launcher
 starts a sandboxed child (`snowlark_ipc::Launch::sandbox`) in a user namespace whose one user and group are the
@@ -273,8 +279,8 @@ driver as contexts need it). It is on by default; `SNOWLARK_SANDBOX=0` starts re
 tracing other processes), an allow-list filter in place of the deny-list, and `stat` calls with `AT_EMPTY_PATH` and
 a path (allowed, as the C library's `fstat` uses them: they show a file's metadata, not its contents).
 
-**Self-test.** `snowlark --sandbox-selftest` (Windows) launches a child as a renderer is launched, which locks
-itself down and then tries to read a file in the profile, write to the temporary folder, open a socket, start a
+**Self-test.** `snowlark --sandbox-selftest` (Windows) labels the profile as the browser does, launches a child as a
+renderer is launched, which locks itself down and then tries to read a file in the profile, write to the temporary folder, open a socket, start a
 process, open the browser's process, read the user's registry and send the browser a window message. It prints each
 result and exits 0 when every probe the level must refuse was refused and the rest succeeded (with
 `SNOWLARK_SANDBOX=0`: when every probe succeeded). The workspace tests run it both ways.
@@ -376,7 +382,7 @@ implementations, which are today's code behind the traits. Consequences:
 | M5 | Browser-owned navigation, process per site, site lock, opaque response blocking, evil-renderer suite | Done 2026-11-11 |
 | C1 | Cross-origin `Window` and `Location` in process, with V8 access checks | Done 2026-11-06 |
 | M7 | GPU process | Stages G1 to G5 done behind `--gpu-process`; G6 (canvas) not started; compositing in it not yet the default (it runs the renderers' WebGL by default) |
-| M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Tokens, low integrity, warm-up, mitigations and the self-test done on Windows, behind `SNOWLARK_SANDBOX=1` until the window checks pass; the media process not started |
+| M6 | Renderer sandbox: restricted token, low integrity, warm-up, media process | Tokens, low integrity, warm-up, mitigations and the self-test done on Windows, on by default (`SNOWLARK_SANDBOX=0`: off); the media process not started |
 | M8 | win32k lockdown, stricter mitigations | Not started |
 | M9 | Out-of-process iframes, then auxiliary contexts and COOP/COEP | Not started; the in-process groundwork (auxiliary browsing contexts, access checks) is done |
 | M10 | Optional: network or storage out of process | Not planned |

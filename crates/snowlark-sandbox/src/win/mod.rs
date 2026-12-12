@@ -12,6 +12,7 @@
 //! its delayed level, stops impersonating and closes the handle: from then on every thread runs on
 //! the lockdown token alone, and nothing in the process can take the initial one back.
 
+mod label;
 pub mod probes;
 mod token;
 
@@ -22,6 +23,7 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{RevertToSelf, TOKEN_ADJUST_DEFAULT, TOKEN_QUERY};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken, SetThreadToken};
 
+pub use label::protect_folder;
 pub use token::{
     integrity_rid, is_restricted, restricted_token, Integrity, TokenKind, TokenLevel, UniqueSid,
 };
