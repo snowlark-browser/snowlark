@@ -71,8 +71,10 @@ crates/
                    executor on ANGLE (OpenGL ES over Direct3D 11), loaded at run time.
   snowlark-ipc       The process boundary (docs/process-isolation.md section 7): pipes on one IO thread,
                    sections, handle passing, framing, send and call, Untrusted<T>, process launch, a loopback.
-  snowlark-sandbox   The page processes' sandbox (docs/process-isolation.md section 7): on Linux the user and
-                   network namespaces a renderer starts in and the seccomp-bpf filter it locks itself into.
+  snowlark-sandbox   The page processes' sandbox (docs/process-isolation.md section 7): on Windows the restricted
+                   tokens and integrity levels a renderer starts on and lowers itself to, the profile folder's
+                   integrity label and the self-test's probes; on Linux the user and network namespaces a
+                   renderer starts in and the seccomp-bpf filter it locks itself into.
   snowlark-idb       IndexedDB's storage, free of V8: keys and key paths, databases with object stores and
                    indexes, the backend a browser's event loops share (connection queues, versionchange,
                    transaction scheduling) and the per-database append-only log files on a disk thread.

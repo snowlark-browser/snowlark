@@ -24,7 +24,8 @@ Where a proven component exists as a library, Snowlark uses it:
 The rest has no reusable form outside a whole engine: the DOM, the JavaScript bindings (generated from the
 specifications' Web IDL), block and inline layout, painting, the rendering pipeline, networking, the process
 model and the browser window are Snowlark's own code, written in Rust. Each tab runs its pages in a renderer
-process of its own, one per site; a full sandbox for those processes is in progress
+process of its own, one per site, and those processes run in a sandbox: on Windows restricted rights at low
+integrity, on Linux namespaces and a system call filter, with stricter levels still to come
 ([process isolation](docs/process-isolation.md)). It runs on Windows 10 and 11 (64-bit), and on Linux (x86-64, on a Wayland desktop) in
 preview.
 
