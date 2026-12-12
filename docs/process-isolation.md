@@ -274,8 +274,8 @@ tracing another process, changing credentials, and the kernel's rarer surfaces; 
 ends the process. What it reads afterwards it must hold already or receive as a descriptor from the browser (a font
 installed after the renderer started is in the next renderer). Media elements' sound goes to the browser as
 AudioContexts' does (the browser plays it on the sound server), and WebGL runs in the GPU process (a renderer opens no graphics device;
-`docs/webgl.md`), which runs in namespaces of its own but has no system call filter yet (it opens the system's GL
-driver as contexts need it). It is on by default; `SNOWLARK_SANDBOX=0` starts renderers without it. Not done yet: a PID namespace (the filter already keeps the renderer from signalling or
+`docs/webgl.md`), which runs in namespaces of its own and, once WebGL's device is open and has drawn once, locks
+itself down with the same system call filter (M7, WebGL). It is on by default; `SNOWLARK_SANDBOX=0` starts renderers without it. Not done yet: a PID namespace (the filter already keeps the renderer from signalling or
 tracing other processes), an allow-list filter in place of the deny-list, and `stat` calls with `AT_EMPTY_PATH` and
 a path (allowed, as the C library's `fstat` uses them: they show a file's metadata, not its contents).
 
