@@ -415,6 +415,7 @@ fn group_name(item: &Item) -> Option<&'static str> {
         Item::PushClipPath { .. } => "clip path",
         Item::PushTransform { .. } => "transform",
         Item::PushOpacity { .. } => "opacity",
+        Item::PushBlend { .. } => "blend",
         Item::PushFilter { .. } => "filter",
         Item::PushMask { .. } => "mask",
         Item::PushTransform3d { .. } => "3D plane",
@@ -731,6 +732,17 @@ pub enum Item {
         bounds: Rect,
     },
     PopOpacity,
+    /// Paints what follows, up to the matching [`Item::PopBlend`], into an isolated group that is
+    /// blended with what is under it (the backdrop: what was painted since the nearest enclosing
+    /// group, or the list's start) with the separable or non-separable blend mode `mode`
+    /// (Compositing and Blending 1 §5, by its index in §10's order: `normal` 0, `multiply` 1 ...
+    /// `luminosity` 15), then composited source-over. `bounds` (local coordinates) bound the
+    /// group's content.
+    PushBlend {
+        mode: u8,
+        bounds: Rect,
+    },
+    PopBlend,
     /// Paints what follows, up to the matching [`Item::PopFilter`], into a group whose content goes
     /// through `filters` (Filter Effects 1 §10: the functions in order, the first on the content)
     /// and shows their result. `bounds` (local coordinates) is where the result can show (the
@@ -836,6 +848,8 @@ impl Item {
                 | Item::PopTransform
                 | Item::PushOpacity { .. }
                 | Item::PopOpacity
+                | Item::PushBlend { .. }
+                | Item::PopBlend
                 | Item::PushFilter { .. }
                 | Item::PopFilter
                 | Item::PushTransform3d { .. }
@@ -861,6 +875,9 @@ impl Item {
     }
 }
 
+/// The highest blend mode index ([`Item::PushBlend`]): `luminosity`.
+pub const MAX_BLEND_MODE: u8 = 15;
+
 /// The kinds of nesting group, for checking that pushes and pops match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
@@ -877,6 +894,8 @@ enum Group {
     /// A mask's content (up to [`Item::PopMask`]).
     MaskBody,
     Plus,
+    /// A blend group ([`Item::PushBlend`]).
+    Blend,
 }
 
 /// A finished display list. The fields are public for the rasterizer and for tests; build lists with
@@ -974,12 +993,15 @@ impl DisplayList {
                     transforms.pop();
                 }
                 Item::PushOpacity { .. }
+                | Item::PushBlend { .. }
                 | Item::PushFilter { .. }
                 | Item::PushMask { .. }
                 | Item::PushPlus => groups += 1,
-                Item::PopOpacity | Item::PopFilter | Item::PopMask | Item::PopPlus => {
-                    groups = groups.saturating_sub(1)
-                }
+                Item::PopOpacity
+                | Item::PopBlend
+                | Item::PopFilter
+                | Item::PopMask
+                | Item::PopPlus => groups = groups.saturating_sub(1),
                 Item::PushTransform3d { .. } => planes += 1,
                 Item::PopTransform3d => planes = planes.saturating_sub(1),
                 Item::Video { .. } | Item::ProtectedVideo { .. } => {
@@ -1178,6 +1200,13 @@ impl DisplayList {
                 }
                 Item::PushPlus => stack.push(Group::Plus),
                 Item::PopPlus => pop(&mut stack, Group::Plus)?,
+                Item::PushBlend { mode, .. } => {
+                    if *mode > MAX_BLEND_MODE {
+                        return Err(ListError::BadValue(i));
+                    }
+                    stack.push(Group::Blend)
+                }
+                Item::PopBlend => pop(&mut stack, Group::Blend)?,
                 Item::Image { opacity, .. } | Item::PushOpacity { opacity, .. } => {
                     if !(0.0..=1.0).contains(opacity) {
                         return Err(ListError::BadValue(i));
@@ -1511,12 +1540,14 @@ impl DisplayList {
                 | Item::PushClipPath { .. }
                 | Item::PushTransform { .. }
                 | Item::PushOpacity { .. }
+                | Item::PushBlend { .. }
                 | Item::PushFilter { .. }
                 | Item::PushMask { .. }
                 | Item::PushPlus => open += 1,
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PopMask
                 | Item::PopPlus => open = open.saturating_sub(1),
@@ -1598,6 +1629,8 @@ impl DisplayList {
                 Item::BackdropFilter { rect, .. } => Some(*rect),
                 Item::PushOpacity { .. }
                 | Item::PopOpacity
+                | Item::PushBlend { .. }
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PushLayer { .. }
                 | Item::PopLayer
@@ -1631,6 +1664,7 @@ impl DisplayList {
                 | Item::PushClipPath { .. }
                 | Item::PushTransform { .. }
                 | Item::PushOpacity { .. }
+                | Item::PushBlend { .. }
                 | Item::PushLayer { .. }
                 | Item::PushPlus
                 | Item::PushFilter { .. }
@@ -1639,6 +1673,7 @@ impl DisplayList {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopLayer
                 | Item::PopPlus
                 | Item::PopFilter
@@ -1923,6 +1958,17 @@ impl DisplayList {
             for item in inner {
                 match item {
                     Item::PushOpacity { opacity, .. } => open.push(Open::Opacity(*opacity <= 0.0)),
+                    // (a blend group reads what was painted since the nearest root: one that
+                    // reads under the layer holds it; its content's root is the group itself)
+                    Item::PushBlend { .. } => {
+                        if !open
+                            .iter()
+                            .any(|g| matches!(g, Open::Opacity(_) | Open::Mask))
+                        {
+                            return Backdrops::Held;
+                        }
+                        open.push(Open::Mask)
+                    }
                     // (a plane is painted on its own, then projected: a backdrop root)
                     Item::PushMask { .. } | Item::PushTransform3d { .. } => open.push(Open::Mask),
                     Item::PushClipRect { .. } => open.push(Open::Through),
@@ -1939,6 +1985,7 @@ impl DisplayList {
                     Item::PopClip
                     | Item::PopTransform
                     | Item::PopOpacity
+                    | Item::PopBlend
                     | Item::PopFilter
                     | Item::PopLayer
                     | Item::PopMask
@@ -1989,7 +2036,7 @@ impl DisplayList {
                             moving -= 1;
                         }
                     }
-                    Item::BackdropFilter { .. } if moving == 0 => {
+                    Item::BackdropFilter { .. } | Item::PushBlend { .. } if moving == 0 => {
                         any = true;
                         break;
                     }
@@ -2024,6 +2071,7 @@ impl DisplayList {
                     | Item::PushClipPath { .. } => Group::Clip,
                     Item::PushTransform { .. } => Group::Transform,
                     Item::PushOpacity { .. } => Group::Opacity,
+                    Item::PushBlend { .. } => Group::Blend,
                     Item::PushFilter { .. } => Group::Filter,
                     Item::PushTransform3d { .. } => Group::Transform3d,
                     Item::PushMask { .. } => Group::Mask,
@@ -2055,9 +2103,9 @@ impl DisplayList {
                     let reads =
                         layer_end(i).map_or(Backdrops::Held, |j| backdrops(&items[i + 1..j]));
                     let reads_backdrop = layer_end(i).is_some_and(|j| {
-                        items[i..j]
-                            .iter()
-                            .any(|it| matches!(it, Item::BackdropFilter { .. }))
+                        items[i..j].iter().any(|it| {
+                            matches!(it, Item::BackdropFilter { .. } | Item::PushBlend { .. })
+                        })
                     });
                     // (a fixed layer under everything, the canvas background's: what scrolls over
                     // it with a backdrop filter is painted with it)
@@ -2248,6 +2296,7 @@ impl DisplayList {
                             matches!(
                                 items[g],
                                 Item::PushOpacity { .. }
+                                    | Item::PushBlend { .. }
                                     | Item::PushMask { .. }
                                     | Item::PushTransform3d { .. }
                             )
@@ -2280,6 +2329,10 @@ impl DisplayList {
                     contexts.last_mut().unwrap().groups.push(i);
                     current.stack.push(Group::Opacity);
                 }
+                Item::PushBlend { .. } => {
+                    contexts.last_mut().unwrap().groups.push(i);
+                    current.stack.push(Group::Blend);
+                }
                 Item::PushFilter { .. } => {
                     contexts.last_mut().unwrap().groups.push(i);
                     current.stack.push(Group::Filter);
@@ -2299,6 +2352,7 @@ impl DisplayList {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PopTransform3d
                 | Item::PopMask
@@ -2329,6 +2383,7 @@ impl DisplayList {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PopMask
                 | Item::PopPlus
@@ -2366,6 +2421,7 @@ impl DisplayList {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PopMask
                 | Item::PopPlus
@@ -2487,6 +2543,7 @@ impl DisplayList {
                 | Item::PushClipPath { .. }
                 | Item::PushTransform { .. }
                 | Item::PushOpacity { .. }
+                | Item::PushBlend { .. }
                 | Item::PushFilter { .. }
                 | Item::PushLayer { .. }
                 | Item::PushMask { .. }
@@ -2495,6 +2552,7 @@ impl DisplayList {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopFilter
                 | Item::PopLayer
                 | Item::PopMask
@@ -2990,6 +3048,7 @@ fn item_finite(item: &Item) -> bool {
         Item::PushTransform { matrix } => matrix.is_finite(),
         Item::PushTransform3d { matrix, bounds, .. } => matrix.is_finite() && rect_finite(bounds),
         Item::PushOpacity { opacity, bounds } => opacity.is_finite() && rect_finite(bounds),
+        Item::PushBlend { bounds, .. } => rect_finite(bounds),
         Item::PushFilter { bounds, .. } => rect_finite(bounds),
         Item::BackdropFilter { rect, radii, .. } => rect_finite(rect) && radii_finite(radii),
         Item::PushLayer { kind } => kind.is_valid(),
@@ -3007,6 +3066,7 @@ fn item_finite(item: &Item) -> bool {
         Item::PopClip
         | Item::PopTransform
         | Item::PopOpacity
+        | Item::PopBlend
         | Item::PopFilter
         | Item::PopTransform3d
         | Item::PopLayer
@@ -3060,6 +3120,7 @@ impl DisplayListBuilder {
                 Group::Clip => Item::PopClip,
                 Group::Transform => Item::PopTransform,
                 Group::Opacity => Item::PopOpacity,
+                Group::Blend => Item::PopBlend,
                 Group::Filter => Item::PopFilter,
                 Group::Transform3d => Item::PopTransform3d,
                 Group::Layer => Item::PopLayer,
@@ -3583,6 +3644,21 @@ impl DisplayListBuilder {
 
     pub fn pop_opacity(&mut self) {
         self.pop(Group::Opacity, Item::PopOpacity);
+    }
+
+    /// Starts a blend group ([`Item::PushBlend`]) with the blend mode of index `mode` (a mode past
+    /// [`MAX_BLEND_MODE`] is taken as `normal`), whose content is within `bounds`; ended by
+    /// [`DisplayListBuilder::pop_blend`].
+    pub fn push_blend(&mut self, mode: u8, bounds: Rect) {
+        self.stack.push(Group::Blend);
+        self.list.items.push(Item::PushBlend {
+            mode: if mode > MAX_BLEND_MODE { 0 } else { mode },
+            bounds,
+        });
+    }
+
+    pub fn pop_blend(&mut self) {
+        self.pop(Group::Blend, Item::PopBlend);
     }
 
     /// Starts a filter group ([`Item::PushFilter`]) of `ops` (in order, the first applied to the
@@ -4202,6 +4278,12 @@ impl Enc<'_> {
                 self.rect(bounds);
             }
             Item::PopOpacity => self.u8(17),
+            Item::PushBlend { mode, bounds } => {
+                self.u8(38);
+                self.u8(*mode);
+                self.rect(bounds);
+            }
+            Item::PopBlend => self.u8(39),
             Item::PushFilter { filters, bounds } => {
                 self.u8(30);
                 self.u32(filters.start);
@@ -4828,6 +4910,11 @@ impl<'a> Dec<'a> {
                 bounds: self.rect()?,
             },
             17 => Item::PopOpacity,
+            38 => Item::PushBlend {
+                mode: self.u8()?,
+                bounds: self.rect()?,
+            },
+            39 => Item::PopBlend,
             30 => Item::PushFilter {
                 filters: FilterRange {
                     start: self.u32()?,
@@ -5224,6 +5311,9 @@ mod tests {
             ],
             Extend::Repeat,
         );
+        b.push_blend(1, Rect::new(0.0, 0.0, 100.0, 50.0));
+        b.fill_rect(Rect::new(2.0, 2.0, 20.0, 10.0), Color::hex(0xcc8844));
+        b.pop_blend();
         b.push_filter(
             &[
                 FilterOp::Blur(2.5),
@@ -5482,6 +5572,29 @@ mod tests {
         let mut open = list.clone();
         open.items.pop();
         assert!(open.validate().is_err());
+    }
+
+    /// A blend group's mode is a blend mode's index: one past the last is refused, and the
+    /// builder takes it as `normal`.
+    #[test]
+    fn a_blend_mode_out_of_range_is_refused() {
+        let mut b = DisplayListBuilder::new();
+        b.push_blend(MAX_BLEND_MODE + 1, Rect::new(0.0, 0.0, 10.0, 10.0));
+        b.fill_rect(Rect::new(0.0, 0.0, 10.0, 10.0), Color::BLACK);
+        b.pop_blend();
+        let mut list = b.build();
+        assert!(matches!(list.items[0], Item::PushBlend { mode: 0, .. }));
+        assert_eq!(list.validate(), Ok(()));
+        list.items[0] = Item::PushBlend {
+            mode: MAX_BLEND_MODE + 1,
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+        };
+        assert_eq!(list.validate(), Err(ListError::BadValue(0)));
+        list.items[0] = Item::PushOpacity {
+            opacity: 1.0,
+            bounds: Rect::new(0.0, 0.0, 10.0, 10.0),
+        };
+        assert!(list.validate().is_err());
     }
 
     #[test]

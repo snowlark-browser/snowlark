@@ -1,6 +1,6 @@
 # Inline SVG painted from the DOM
 
-Status: step 1 done 2026-11-16; presentation attributes parsed one by one 2026-11-17; `d` parsed once, clip paths of any shapes and linear and radial gradients 2026-11-17; patterns 2026-11-22; focal points, markers, `pathLength` and steps 4-6 open.
+Status: step 1 done 2026-11-16; presentation attributes parsed one by one 2026-11-17; `d` parsed once, clip paths of any shapes and linear and radial gradients 2026-11-17; patterns 2026-11-22; filters, masks, `image` and nested `svg` (step 6 but `mix-blend-mode`) 2026-12-12; `use` (step 5, same document), `context-fill`/`-stroke` and `mix-blend-mode` 2026-12-13; focal points, markers, `pathLength` and step 4 open.
 
 ## Where we are
 
@@ -53,14 +53,15 @@ iteration on the complex-DOM pages' icons before recordings were shared).
 | Clip paths (`write_referenced`, `style_reference`) | shapes under their transforms, the `clipPath`'s transform and units: one as a path clip (a rectangle along the axes as a clip rectangle), several as an alpha mask | done; `text` and `use` in a clip path, and a clip path's own `clip-path`, fall back |
 | Paint servers: gradients, patterns (`write_referenced`, `write_resources`) | linear and radial gradients (`Gradient`): the fill's path as a clip, the stroke as a mask, under the gradient's units and transform | done: patterns as a recorded tile (`Item::FillPattern`: the tile's own list beside the list, repeated by the raster side through an image brush at device pixels); a pattern inside a pattern's tile ("pattern in a pattern") and radial focal points ("gradient focal point") fall back |
 | Markers (`marker_path`, `marker_instances`) | falls back ("markers") | step 3: vertices from the parsed path, the marker's content recorded as a container per vertex |
-| `use` and its instance ids (`use_reference`, `prefix`, `prefixed_refs`, `write_instances`) | falls back ("use") | step 5: record the referenced content under the `use`'s transform; instance styling needs the shadow tree's cascade (the DOM already builds a `use` shadow tree: `inline_svg.rs` reads `dom.shadow_root(el)`) |
+| `use` and its instance ids (`use_reference`, `prefix`, `prefixed_refs`, `write_instances`) | the instance in the `use`'s shadow tree, recorded as a container under the `use`'s `x`/`y`; a `symbol` instance as a viewport sized by the `use`'s `width`/`height`; `context-fill`/`-stroke` read the `use`'s paint (SVG 2 §13.3) | done, same document; a `use` in a clip path falls back |
 | External resources: `use` of another document, `url()` of another document (`External`, `svg_resource.rs`) | falls back | after step 5; the fetches stay where they are (see step 1) |
 | `textPath` (`text_path_source`) | falls back | step 4, with `svg_text.rs`'s layout |
-| Masks, filters (`drawn_filter`), `mix-blend-mode` | fall back | step 6: mask and filter items exist for CSS; SVG filters through `filter_ref.rs` |
+| Masks, filters (`drawn_filter`), `mix-blend-mode` | filter functions and `<filter>` elements (`filter_ref.rs`, resolved in the element's user space) as filter groups; `<mask>` elements as mask groups (luminance and alpha, both units); the order is filter, clip, mask, opacity, then the element as a blend group (`Item::PushBlend`); `isolation: isolate` on a container is a group of its own; the outermost `svg` is no group, so its content blends with the page behind it | done but `plus-lighter` and `feImage`, which fall back |
 | Bounding boxes for `objectBoundingBox` units (`object_bbox`, `stroke_bbox`, `attribute_bbox`) | `svg_geometry` has the boxes | with the resource that needs them |
 | Dash scaling by `pathLength` (`dash_scale`, `shape_length`) | falls back ("pathLength") | step 3 |
-| `<image>` and its fetch (`Serialized::images`) | falls back ("image") | step 6, drawn as an image item |
-| Nested `svg`, `switch`, `foreignObject`, `animateMotion`, `vector-effect`, `zoom`, `calc()` geometry | fall back | as found in real pages |
+| `<image>` and its fetch (`Serialized::images`) | an image item of the document's image (fetched as other images are; the fingerprint holds each URL's load state, so an arrival records the svg again), placed by `preserveAspectRatio` | done; an `image` of an element (`#id`) falls back |
+| Nested `svg` | a viewport: its `viewBox` transform, clipped unless `overflow` is visible | done |
+| `switch`, `foreignObject`, `animateMotion`, `vector-effect`, `zoom`, `calc()` geometry | fall back | as found in real pages |
 
 ## Steps
 

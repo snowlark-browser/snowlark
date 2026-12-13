@@ -10,6 +10,7 @@
 
 mod animated_images;
 mod animation;
+mod blending;
 mod incremental;
 mod layers;
 mod render;

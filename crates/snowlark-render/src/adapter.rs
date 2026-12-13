@@ -211,9 +211,9 @@ impl RenderStyle {
         v
     }
 
-    /// A computed `filter` or `backdrop-filter` list's functions, lengths in px and colors
-    /// resolved, a `url()`'s filter for the border box `reference_box`; empty when a `url()`
-    /// names no `<filter>` (Filter Effects 1 §5: the whole list is ignored).
+    /// A computed `filter` or `backdrop-filter` list's functions ([`filter_function`]), a `url()`'s
+    /// filter for the border box `reference_box`; empty when a `url()` names no `<filter>` (Filter
+    /// Effects 1 §5: the whole list is ignored).
     fn filter_list_ops(
         &self,
         list: &[style::values::computed::effects::Filter],
@@ -221,32 +221,17 @@ impl RenderStyle {
     ) -> Vec<FilterOp> {
         use style::values::generics::effects::Filter as F;
         list.iter()
-            .map(|f| {
-                Some(match f {
-                    F::Blur(l) => FilterOp::Blur(l.0.px()),
-                    F::Brightness(a) => FilterOp::Brightness(a.0),
-                    F::Contrast(a) => FilterOp::Contrast(a.0),
-                    F::Grayscale(a) => FilterOp::Grayscale(a.0),
-                    F::HueRotate(a) => FilterOp::HueRotate(a.degrees()),
-                    F::Invert(a) => FilterOp::Invert(a.0),
-                    F::Opacity(a) => FilterOp::Opacity(a.0),
-                    F::Saturate(a) => FilterOp::Saturate(a.0),
-                    F::Sepia(a) => FilterOp::Sepia(a.0),
-                    F::DropShadow(s) => FilterOp::DropShadow {
-                        offset: Point::new(s.horizontal.px(), s.vertical.px()),
-                        sigma: s.blur.0.px(),
-                        color: self.color_of(&s.color),
-                    },
-                    F::Url(url) => {
-                        let url = crate::renderer::url_text(url);
-                        let found = self
-                            .filter_references
-                            .as_ref()
-                            .and_then(|refs| refs.iter().find(|(u, _)| *u == url))
-                            .and_then(|(_, r)| r.as_ref());
-                        return found.map(|r| FilterOp::Svg(Arc::new(r.resolve(reference_box))));
-                    }
-                })
+            .map(|f| match f {
+                F::Url(url) => {
+                    let url = crate::renderer::url_text(url);
+                    let found = self
+                        .filter_references
+                        .as_ref()
+                        .and_then(|refs| refs.iter().find(|(u, _)| *u == url))
+                        .and_then(|(_, r)| r.as_ref());
+                    found.map(|r| FilterOp::Svg(Arc::new(r.resolve(reference_box))))
+                }
+                f => filter_function(f, &|c| self.color_of(c)),
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default()
@@ -943,6 +928,32 @@ fn break_between(v: style::values::computed::BreakBetween) -> ls::BreakBetween {
         B::Verso => ls::BreakBetween::Verso,
         B::Column => ls::BreakBetween::Column,
     }
+}
+
+/// A computed `filter` function other than `url()` as a display-list filter (Filter Effects 1
+/// §13), lengths in px, a drop shadow's color resolved by `color`; `None` for a `url()`.
+pub(crate) fn filter_function(
+    f: &style::values::computed::effects::Filter,
+    color: &dyn Fn(&c::Color) -> Color,
+) -> Option<FilterOp> {
+    use style::values::generics::effects::Filter as F;
+    Some(match f {
+        F::Blur(l) => FilterOp::Blur(l.0.px()),
+        F::Brightness(a) => FilterOp::Brightness(a.0),
+        F::Contrast(a) => FilterOp::Contrast(a.0),
+        F::Grayscale(a) => FilterOp::Grayscale(a.0),
+        F::HueRotate(a) => FilterOp::HueRotate(a.degrees()),
+        F::Invert(a) => FilterOp::Invert(a.0),
+        F::Opacity(a) => FilterOp::Opacity(a.0),
+        F::Saturate(a) => FilterOp::Saturate(a.0),
+        F::Sepia(a) => FilterOp::Sepia(a.0),
+        F::DropShadow(s) => FilterOp::DropShadow {
+            offset: Point::new(s.horizontal.px(), s.vertical.px()),
+            sigma: s.blur.0.px(),
+            color: color(&s.color),
+        },
+        F::Url(_) => return None,
+    })
 }
 
 /// An sRGB color with 8-bit channels.
@@ -3895,6 +3906,15 @@ impl ls::Style for RenderStyle {
             // Animations 1 §5.7; Blink's `ComputedStyle::ShouldCompositeForCurrentAnimations` in
             // `CalculateIsStackingContextWithoutContainment`)
             || self.animations != 0
+    }
+
+    fn mix_blend_mode(&self) -> u8 {
+        use style::properties::longhands::mix_blend_mode::computed_value::T as Blend;
+        match self.values.get_effects().mix_blend_mode {
+            // (`plus-lighter`: not drawn as a blend mode yet)
+            Blend::PlusLighter => 0,
+            mode => mode as u8,
+        }
     }
 
     fn forms_backdrop_root(&self) -> bool {

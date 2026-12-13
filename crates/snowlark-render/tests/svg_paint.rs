@@ -411,72 +411,468 @@ fn patterns_are_recorded_and_draw_as_the_image_path() {
     ];
     let net = NetThread::start(NetConfig::default()).unwrap();
     for (i, case) in cases.iter().enumerate() {
-        let svg =
-            format!("<svg xmlns='http://www.w3.org/2000/svg' width='50' height='50'>{case}</svg>");
-        let data: String = svg
-            .bytes()
-            .map(|c| match c {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => (c as char).to_string(),
-                c => format!("%{c:02X}"),
-            })
-            .collect();
-        let mut r = render(
-            &net,
-            &format!(
-                "{svg}<img style='position: absolute; left: 60px; top: 0' \
-                 src=\"data:image/svg+xml,{data}\">"
-            ),
-        );
-        let list = r.paint(VIEWPORT, Point::ZERO);
-        assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None, "case {i}");
-        assert!(
-            list.items
-                .iter()
-                .any(|it| matches!(it, Item::FillPattern { .. })),
-            "case {i}: no pattern fill"
-        );
-        let px = pixels(&mut r);
-        let mut off = 0;
-        let mut painted = 0;
-        for y in 0..50 {
-            for x in 0..50 {
-                let (a, b) = (px.pixel(x, y), px.pixel(x + 60, y));
-                let d = |p: u8, q: u8| (p as i32 - q as i32).abs();
-                if d(a.r, b.r).max(d(a.g, b.g)).max(d(a.b, b.b)) > 40 {
-                    off += 1;
-                }
-                if b != WHITE {
-                    painted += 1;
-                }
-            }
-        }
-        assert!(
-            painted >= 200,
-            "case {i}: the image painted {painted} pixels ({:?})",
-            r.resource_counts()
-        );
         // (edges are antialiased and tiles sampled a little differently)
-        assert!(off <= 60, "case {i}: {off} of 2500 pixels differ");
+        assert_draws_like_the_image_path(
+            &net,
+            &format!("pattern case {i}"),
+            case,
+            |items| {
+                items
+                    .iter()
+                    .any(|it| matches!(it, Item::FillPattern { .. }))
+            },
+            60,
+        );
     }
 }
 
+/// Renders `case` (the content of a 50 by 50 svg) inline and, beside it, as an image, and checks
+/// that the inline svg is recorded, with an item `want` accepts, and draws what the image path
+/// draws: at most `max_off` of its 2500 pixels differ.
+#[track_caller]
+fn assert_draws_like_the_image_path(
+    net: &NetThread,
+    label: &str,
+    case: &str,
+    want: fn(&[Item]) -> bool,
+    max_off: usize,
+) {
+    let svg = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' \
+         width='50' height='50'>{case}</svg>"
+    );
+    let data: String = svg
+        .bytes()
+        .map(|c| match c {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => (c as char).to_string(),
+            c => format!("%{c:02X}"),
+        })
+        .collect();
+    let mut r = render(
+        net,
+        &format!(
+            "{svg}<img style='position: absolute; left: 60px; top: 0' \
+             src=\"data:image/svg+xml,{data}\">"
+        ),
+    );
+    let list = r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None, "{label}");
+    assert!(want(&list.items), "{label}: the item is not there");
+    let px = pixels(&mut r);
+    let mut off = 0;
+    let mut painted = 0;
+    for y in 0..50 {
+        for x in 0..50 {
+            let (a, b) = (px.pixel(x, y), px.pixel(x + 60, y));
+            let d = |p: u8, q: u8| (p as i32 - q as i32).abs();
+            if d(a.r, b.r).max(d(a.g, b.g)).max(d(a.b, b.b)) > 40 {
+                off += 1;
+            }
+            if b != WHITE {
+                painted += 1;
+            }
+        }
+    }
+    assert!(
+        painted >= 200,
+        "{label}: the image painted {painted} pixels ({:?})",
+        r.resource_counts()
+    );
+    let samples: Vec<String> = [(10, 10), (25, 25), (40, 25), (25, 40), (37, 37), (37, 20)]
+        .iter()
+        .map(|&(x, y)| format!("({x},{y}) {:?} / {:?}", px.pixel(x, y), px.pixel(x + 60, y)))
+        .collect();
+    assert!(
+        off <= max_off,
+        "{label}: {off} of 2500 pixels differ (recorded / image): {samples:?}"
+    );
+}
+
+/// CSS filter functions on SVG elements (Filter Effects 1 §13) are recorded as filter groups in
+/// the element's user space, and draw as the image path does.
 #[test]
-fn effect_attributes_the_style_engine_drops_fall_back() {
-    // (`filter: url()` does not parse in the style engine; the image path reads the attribute)
+fn filter_functions_on_svg_elements_are_recorded() {
+    let cases = [
+        "<g style='filter: brightness(.5)'><rect x='5' y='5' width='40' height='40' fill='white' /></g>",
+        "<rect x='5' y='5' width='20' height='40' fill='red' style='filter: hue-rotate(120deg) saturate(.8)' />
+         <circle cx='35' cy='25' r='12' fill='blue' style='filter: invert(1)' opacity='.7' />",
+        "<g transform='translate(10 5) scale(1.5)' style='filter: blur(2px)'>
+           <rect width='20' height='20' fill='green' /></g>",
+    ];
     let net = NetThread::start(NetConfig::default()).unwrap();
-    let r = render(
+    for (i, case) in cases.iter().enumerate() {
+        assert_draws_like_the_image_path(
+            &net,
+            &format!("filter function case {i}"),
+            case,
+            |items| items.iter().any(|it| matches!(it, Item::PushFilter { .. })),
+            60,
+        );
+    }
+}
+
+/// The outermost `svg` element's own `filter` is its box's, which layout draws: the svg is still
+/// recorded, and filtered once.
+#[test]
+fn the_outermost_svg_filter_is_its_box_filter() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<svg width=60 height=40 style='filter: invert(1)'>
+           <rect width=30 height=40 fill=white /><rect x=30 width=30 height=40 fill=blue /></svg>",
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 10, 20, BLACK);
+    assert_pixel(&px, 45, 20, Color::rgb(255, 255, 0));
+    assert_pixel(&px, 90, 20, WHITE);
+}
+
+/// A drop shadow on an SVG element draws under it, offset in its user space (the image path draws
+/// none: it is checked against the pixels).
+#[test]
+fn a_drop_shadow_on_an_svg_element_is_drawn() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100><g transform='scale(2)'>
+           <rect x=5 y=5 width=15 height=15 fill=blue style='filter: drop-shadow(4px 4px 0 red)' />
+         </g></svg>",
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 20, 20, BLUE);
+    // (4 user units, 8 px at this scale)
+    assert_pixel(&px, 44, 44, RED);
+    assert_pixel(&px, 49, 49, WHITE);
+}
+
+/// `filter` references to `<filter>` elements (Filter Effects 1 §5-§9: the region in bounding
+/// box and user space units, `primitiveUnits`, blur, color matrix, component transfer, flood,
+/// offset, merge) are recorded as filter graphs, as the attribute and as the property.
+#[test]
+fn filter_elements_are_recorded() {
+    let cases = [
+        "<filter id='f'><feGaussianBlur stdDeviation='2' /></filter>
+         <rect x='10' y='10' width='30' height='30' fill='blue' filter='url(#f)' />",
+        "<filter id='f' color-interpolation-filters='sRGB'>
+           <feColorMatrix type='matrix' values='0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0' />
+           <feComponentTransfer><feFuncG type='table' tableValues='1 0' /></feComponentTransfer></filter>
+         <circle cx='25' cy='25' r='18' fill='red' style='filter: url(#f)' />",
+        "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='50' height='50'>
+           <feFlood flood-color='green' result='a' /><feOffset in='SourceGraphic' dx='5' dy='5' result='b' />
+           <feMerge><feMergeNode in='a' /><feMergeNode in='b' /></feMerge></filter>
+         <rect x='10' y='10' width='20' height='20' fill='yellow' filter='url(#f)' />",
+        "<filter id='f' primitiveUnits='objectBoundingBox'><feGaussianBlur stdDeviation='.05' /></filter>
+         <g filter='url(#f)' transform='translate(5 5)'><rect width='30' height='15' fill='red' />
+           <rect y='15' width='30' height='15' fill='blue' /></g>",
+    ];
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    for (i, case) in cases.iter().enumerate() {
+        assert_draws_like_the_image_path(
+            &net,
+            &format!("filter element case {i}"),
+            case,
+            |items| items.iter().any(|it| matches!(it, Item::PushFilter { .. })),
+            80,
+        );
+    }
+}
+
+/// `mask` references to `<mask>` elements (CSS Masking 1 §7: luminance and alpha, `maskUnits`,
+/// `maskContentUnits`, the region) are recorded as mask groups.
+#[test]
+fn mask_elements_are_recorded() {
+    let cases = [
+        "<linearGradient id='g'><stop stop-color='white' /><stop offset='1' stop-color='black' /></linearGradient>
+         <mask id='m'><rect width='50' height='50' fill='url(#g)' /></mask>
+         <rect x='5' y='5' width='40' height='40' fill='blue' mask='url(#m)' />",
+        "<mask id='m' mask-type='alpha' maskUnits='userSpaceOnUse' x='0' y='0' width='30' height='50'>
+           <circle cx='20' cy='25' r='18' fill='red' fill-opacity='.5' /></mask>
+         <rect x='5' y='5' width='40' height='40' fill='green' style='mask: url(#m)' />",
+        "<mask id='m' maskContentUnits='objectBoundingBox'><rect width='.5' height='1' fill='white' />
+           <rect x='.5' width='.5' height='.5' fill='#808080' /></mask>
+         <g mask='url(#m)'><rect x='10' y='10' width='30' height='30' fill='red' /></g>",
+    ];
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    for (i, case) in cases.iter().enumerate() {
+        assert_draws_like_the_image_path(
+            &net,
+            &format!("mask case {i}"),
+            case,
+            |items| items.iter().any(|it| matches!(it, Item::PushMask { .. })),
+            60,
+        );
+    }
+}
+
+/// Counts the pixels of the left 60 columns that differ from those 60 to their right by more
+/// than `tolerance` in a channel.
+fn halves_differ(px: &Pixmap, tolerance: i32) -> usize {
+    let mut off = 0;
+    for y in 0..100 {
+        for x in 0..60 {
+            let (a, b) = (px.pixel(x, y), px.pixel(x + 60, y));
+            let d = |p: u8, q: u8| (p as i32 - q as i32).abs();
+            if d(a.r, b.r).max(d(a.g, b.g)).max(d(a.b, b.b)) > tolerance {
+                off += 1;
+            }
+        }
+    }
+    off
+}
+
+/// CSS Masking 1 §7.1: a luminance mask's value is the luminance times the alpha, so a white
+/// shape's antialiased edge masks only as much as it covers, as the shape drawn itself does.
+#[test]
+fn a_luminance_mask_keeps_its_contents_antialiased_edges() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100>
+           <mask id=m><circle cx=30 cy=50 r=20.3 fill=white /></mask>
+           <rect width=60 height=100 fill=black mask='url(#m)' />
+           <circle cx=90 cy=50 r=20.3 fill=black />
+         </svg>",
+    );
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_eq!(halves_differ(&px, 24), 0, "the masked circle's edge");
+}
+
+/// Filter Effects 1: a `filter`'s `href` template lends the primitives and attributes it has none
+/// of (SVG 1.1 §15.3); `feTile` fills the filter region by default (§9.4); a light's angles a
+/// whole turn apart light alike (§9.22).
+#[test]
+fn filter_templates_tiles_and_light_angles() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100>
+           <filter id=b filterUnits=userSpaceOnUse x=0 y=0 width=30 height=30>
+             <feFlood flood-color=green /></filter>
+           <filter id=t href='#b' />
+           <rect x=10 y=10 width=10 height=10 fill=red filter='url(#t)' />
+           <filter id=tile filterUnits=userSpaceOnUse x=0 y=40 width=60 height=60>
+             <feFlood flood-color=blue x=0 y=40 width=5 height=5 /><feTile /></filter>
+           <rect y=40 width=10 height=10 filter='url(#tile)' />
+         </svg>",
+    );
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 25, 25, GREEN);
+    assert_pixel(&px, 35, 25, WHITE);
+    assert_pixel(&px, 50, 90, BLUE);
+    assert_pixel(&px, 70, 90, WHITE);
+
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100>
+           <filter id=a><feDiffuseLighting><feDistantLight azimuth=-45 elevation=390 />
+             </feDiffuseLighting></filter>
+           <filter id=b><feDiffuseLighting><feDistantLight azimuth=315 elevation=30 />
+             </feDiffuseLighting></filter>
+           <rect x=10 y=10 width=40 height=80 filter='url(#a)' />
+           <rect x=70 y=10 width=40 height=80 filter='url(#b)' />
+         </svg>",
+    );
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    // (a flat surface lit from 30 degrees up: half the light)
+    assert_like(&px, 30, 50, "half lit", |c| c.r > 170 && c.r < 200);
+    assert_eq!(px.pixel(30, 50), px.pixel(90, 50));
+}
+
+/// A 16 by 8 PNG, red on its left half and blue on its right.
+const RED_BLUE_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAYAAADwdn+XAAAAGUlEQVR4nGP4z8DwHx8mIP2foIpRA4aCAQCNpv8BMqhbfwAAAABJRU5ErkJggg==";
+
+/// `image` elements (SVG 2 §5.7) are recorded as image draws placed by `preserveAspectRatio`,
+/// with an `auto` size from the image, `xlink:href`, and nested `svg` viewports (§5.1.1).
+#[test]
+fn images_and_nested_svgs_are_recorded() {
+    let cases = [
+        format!("<image href='{RED_BLUE_PNG}' x='2' y='4' width='40' />"),
+        format!("<image href='{RED_BLUE_PNG}' x='5' y='5' width='40' height='40' />"),
+        format!("<image xlink:href='{RED_BLUE_PNG}' x='5' y='5' width='40' height='40' preserveAspectRatio='xMinYMax slice' />"),
+        format!("<image href='{RED_BLUE_PNG}' x='5' y='5' width='40' height='30' preserveAspectRatio='none' opacity='.5' />"),
+        format!("<svg x='5' y='5' width='30' height='40' viewBox='0 0 16 8'><image href='{RED_BLUE_PNG}' width='32' height='16' /></svg>"),
+    ];
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    for (i, case) in cases.iter().enumerate() {
+        assert_draws_like_the_image_path(
+            &net,
+            &format!("image case {i}"),
+            case,
+            // (the `img` beside it is one)
+            |items| {
+                items
+                    .iter()
+                    .filter(|it| matches!(it, Item::Image { .. }))
+                    .count()
+                    >= 2
+            },
+            60,
+        );
+    }
+}
+
+/// An SVG image with only a `viewBox` drawn by an `image` element is fitted by the element's
+/// `preserveAspectRatio`, not its own (SVG 2 §5.7): with `none` it is stretched, with no bands.
+#[test]
+fn an_svg_image_is_fitted_by_the_image_elements_aspect_ratio() {
+    let image =
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 10'%3E\
+                 %3Crect width='20' height='10' fill='green'/%3E%3C/svg%3E";
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        &format!(
+            "<svg width=120 height=100>
+               <image href=\"{image}\" x=10 y=10 width=40 height=60 preserveAspectRatio=none />
+               <image href=\"{image}\" x=60 y=10 width=40 height=60 />
+             </svg>"
+        ),
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    // (stretched over the whole 40 by 60 box)
+    assert_pixel(&px, 12, 12, GREEN);
+    assert_pixel(&px, 30, 40, GREEN);
+    assert_pixel(&px, 48, 68, GREEN);
+    // (by default, met: 40 by 20 in the middle of the box)
+    assert_pixel(&px, 80, 40, GREEN);
+    assert_pixel(&px, 80, 25, WHITE);
+    assert_pixel(&px, 80, 55, WHITE);
+}
+
+/// A clip path of several shapes is a mask of their union, drawn where it was recorded: a mask
+/// whose bounds start at a fraction of a pixel is not moved by that fraction.
+#[test]
+fn a_mask_at_a_fractional_position_is_not_moved() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100>
+           <clipPath id=c><rect x=10.5 y=0.5 width=2 height=40 /><rect x=20 y=10 width=10 height=10 /></clipPath>
+           <rect width=60 height=60 fill=green clip-path='url(#c)' />
+         </svg>",
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 20, 15, GREEN);
+    assert_pixel(&px, 29, 15, GREEN);
+    assert_pixel(&px, 19, 15, WHITE);
+    assert_pixel(&px, 30, 15, WHITE);
+    assert_pixel(&px, 25, 10, GREEN);
+    assert_pixel(&px, 25, 9, WHITE);
+}
+
+/// `mix-blend-mode` (Compositing and Blending 1 §3.1) is recorded: the element blends with what
+/// is under it, the page behind the svg included (the outermost svg is not a group by itself),
+/// and `isolation: isolate` (§3.2) makes a group whose blending reads only what it painted.
+#[test]
+fn blend_modes_blend_with_the_page_and_isolation_groups_them() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        "<div style='background:#00ff00; width:120px; height:100px'><svg width=120 height=100>
+           <rect width=60 height=50 fill=red />
+           <rect x=30 width=60 height=50 fill=#808080 style='mix-blend-mode:multiply' />
+           <g style='isolation:isolate'>
+             <rect y=50 width=20 height=50 fill=yellow />
+             <rect y=60 width=120 height=30 fill=white style='mix-blend-mode:difference' />
+           </g>
+         </svg></div>",
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 10, 20, Color::rgb(255, 0, 0));
+    assert_pixel(&px, 45, 20, Color::rgb(128, 0, 0));
+    assert_pixel(&px, 75, 20, Color::rgb(0, 128, 0));
+    assert_pixel(&px, 100, 20, Color::rgb(0, 255, 0));
+    assert_pixel(&px, 10, 75, Color::rgb(0, 0, 255));
+    assert_pixel(&px, 100, 75, WHITE);
+}
+
+#[test]
+fn effect_attributes_the_style_engine_drops_are_read_as_written() {
+    // (`filter: url()` does not parse in the style engine as an attribute: it is read as written;
+    // markers are not recorded yet)
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
         &net,
         "<svg width=120 height=100>
            <filter id=f><feFlood flood-color=green /></filter>
            <rect width=20 height=20 fill=red filter='url(#f)' />
          </svg>",
     );
-    let mut r = r;
     r.paint(VIEWPORT, Point::ZERO);
-    assert_eq!(
-        r.inline_svg_unsupported(svg_of(&r)),
-        Some("effect attribute")
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    let px = pixels(&mut r);
+    assert_pixel(&px, 10, 10, GREEN);
+    // (the default region: 10% beyond the bounding box)
+    assert_pixel(&px, 21, 21, GREEN);
+    assert_pixel(&px, 30, 30, WHITE);
+    let mut r = render(
+        &net,
+        "<svg width=120 height=100>
+           <marker id=m><rect width=2 height=2 /></marker>
+           <path d='M0 0 L20 20' stroke=red marker-end='url(#m)' />
+         </svg>",
     );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), Some("markers"));
+}
+
+/// What is not recorded yet still falls back, with its own reason: `mix-blend-mode`, an
+/// `feImage`, a mask's own content naming it.
+#[test]
+fn plus_lighter_and_filter_images_fall_back() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    for (body, why) in [
+        (
+            "<rect width=20 height=20 fill=red style='mix-blend-mode: plus-lighter' />",
+            "mix-blend-mode",
+        ),
+        (
+            "<filter id=f><feImage href='#r' /></filter><rect id=r width=9 height=9 />
+             <rect width=20 height=20 fill=red filter='url(#f)' />",
+            "feImage",
+        ),
+        (
+            "<mask id=m><rect width=20 height=20 fill=white mask='url(#m)' /></mask>
+             <rect width=20 height=20 fill=red mask='url(#m)' />",
+            "mask in its own content",
+        ),
+    ] {
+        let mut r = render(&net, &format!("<svg width=120 height=100>{body}</svg>"));
+        r.paint(VIEWPORT, Point::ZERO);
+        assert_eq!(r.inline_svg_unsupported(svg_of(&r)), Some(why), "{body}");
+    }
+}
+
+/// An `image` element's image is fetched as the document's images are, and the svg is recorded
+/// again when it arrives, without its markup.
+#[test]
+fn an_image_arriving_records_the_svg_again() {
+    let net = NetThread::start(NetConfig::default()).unwrap();
+    let mut r = render(
+        &net,
+        &format!(
+            "<svg width=120 height=100><image href='{RED_BLUE_PNG}' width=32 height=16 /></svg>"
+        ),
+    );
+    r.paint(VIEWPORT, Point::ZERO);
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), None);
+    assert_eq!(r.stats().svgs_serialized, 0, "no markup was written");
+    let px = pixels(&mut r);
+    assert_pixel(&px, 4, 8, RED);
+    assert_pixel(&px, 28, 8, BLUE);
 }
 
 #[test]
@@ -638,11 +1034,11 @@ fn an_svg_that_fetches_is_written_out() {
     let net = NetThread::start(NetConfig::default()).unwrap();
     let mut r = render(
         &net,
-        "<svg width=120 height=100><image href='x.png' width=10 height=10 /></svg>",
+        "<svg width=120 height=100><use href='other.svg#a' /></svg>",
     );
     assert_eq!(r.stats().svgs_serialized, 1);
     r.paint(VIEWPORT, Point::ZERO);
-    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), Some("image"));
+    assert_eq!(r.inline_svg_unsupported(svg_of(&r)), Some("use"));
 }
 
 #[test]

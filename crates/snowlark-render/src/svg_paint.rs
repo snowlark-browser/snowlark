@@ -14,16 +14,20 @@
 //! the basic shapes and `path` with solid paints, gradients and patterns (a pattern's tile recorded
 //! once and repeated by the raster side, [`snowlark_paint::Item::FillPattern`]; fill and stroke
 //! opacity, `fill-rule`, caps, joins, dashes, `shape-rendering`, `paint-order`), `transform`, `opacity`, `visibility`, clip paths of one
-//! `rect` in user space, and `text` and `tspan` of horizontal text with one position per element.
+//! `rect` in user space, and `text` and `tspan` of horizontal text with one position per element;
+//! `filter` (functions, and `<filter>` elements as [`snowlark_paint::FilterOp::Svg`] graphs), `mask`
+//! (`<mask>` elements as mask groups), `image` elements as image draws of the document's images,
+//! and nested `svg` viewports.
 
 use kurbo::BezPath;
 use servo_arc::Arc;
 use snowlark_dom::{ns, NodeData, NodeId};
 use snowlark_layout::svg::{LengthDir, Matrix};
 use snowlark_layout::Style as _;
+use snowlark_paint::svg_filter::SvgFilter;
 use snowlark_paint::{
-    Color, DisplayList, DisplayListBuilder, LineCap, LineJoin, PathEl, ShapeOptions, ShapedText,
-    Stroke, VerticalText,
+    Color, DisplayList, DisplayListBuilder, FilterOp, LineCap, LineJoin, PathEl, ShapeOptions,
+    ShapedText, Stroke, VerticalText,
 };
 use snowlark_style::ComputedValues;
 use std::collections::HashMap;
@@ -56,7 +60,8 @@ pub fn record(q: &SvgQuery, svg: NodeId, size: (f32, f32)) -> Result<DisplayList
     if zero_view_box {
         return Ok(DisplayList::new());
     }
-    // (layout draws no filter on the box: the image path applies the root's)
+    // (its `filter` property is its box's, which layout draws; its mask and its effect
+    // attributes the image path applies)
     if let Some(v) = q.values(svg) {
         unsupported_effects(q, svg, v)?;
     }
@@ -80,6 +85,7 @@ pub fn record(q: &SvgQuery, svg: NodeId, size: (f32, f32)) -> Result<DisplayList
         diag: ((vw * vw + vh * vh) / 2.0).sqrt(),
         path: Vec::new(),
         in_pattern: false,
+        masks: Default::default(),
     };
     r.b.push_transform(paint_matrix(&m));
     r.children(svg)?;
@@ -94,6 +100,71 @@ pub(crate) struct Fingerprint {
     hash: u64,
     styles: Vec<Arc<ComputedValues>>,
     key: u64,
+    /// The URLs its `<image>` elements show (absolute), each once.
+    images: Vec<String>,
+}
+
+/// What the image an `<image>` element names is, as the page's images have it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SvgImageState {
+    /// Not requested or not arrived yet.
+    Waiting,
+    /// Failed to load or decode: nothing is drawn.
+    Failed,
+    /// Decoded (or an SVG image), with its natural dimensions where it has them.
+    Loaded {
+        image: snowlark_paint::ImageId,
+        width: Option<f32>,
+        height: Option<f32>,
+        /// Its natural ratio when its sizes do not give one (an SVG image with only a `viewBox`).
+        ratio: Option<f32>,
+    },
+}
+
+/// An `<image>` element's URL as written (SVG 2 §5.7: `href`, else `xlink:href`; an animated
+/// value first).
+fn image_href(dom: &snowlark_dom::Dom, n: NodeId) -> Option<&str> {
+    dom.animated_attr(n, "href")
+        .or_else(|| dom.attr(n, &ns!(), &snowlark_dom::local_name!("href")))
+        .or_else(|| dom.attr(n, &ns!(xlink), &snowlark_dom::local_name!("href")))
+}
+
+/// The URLs (absolute) of the images the `image` elements in outermost `svg` element `svg` show,
+/// each once.
+pub(crate) fn image_urls(
+    dom: &snowlark_dom::Dom,
+    svg: NodeId,
+    base: &snowlark_net::Url,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for n in dom.descendants(svg) {
+        if !is_svg(dom, n, "image") {
+            continue;
+        }
+        let url = image_href(dom, n)
+            .map(str::trim)
+            .filter(|v| !v.is_empty() && !v.starts_with('#'))
+            .and_then(|v| base.join(v).ok())
+            .map(|u| u.to_string());
+        if let Some(url) = url.filter(|u| !out.contains(u)) {
+            out.push(url);
+        }
+    }
+    out
+}
+
+/// The id an effect's `url()` names in this document (`url(#id)`, quoted or not), as an attribute
+/// or a computed URL's text has it; `None` for anything else.
+fn url_reference(v: &str) -> Option<String> {
+    let v = v.trim();
+    let inner = v.strip_prefix("url(")?.strip_suffix(')')?.trim();
+    let inner = inner
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| inner.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(inner);
+    let id = inner.strip_prefix('#')?;
+    Some(snowlark_layout::svg::parse::percent_decoded(id))
 }
 
 impl Fingerprint {
@@ -121,19 +192,27 @@ impl Fingerprint {
     pub(crate) fn key(&self) -> u64 {
         self.key
     }
+
+    /// The URLs its `<image>` elements show.
+    pub(crate) fn images(&self) -> &[String] {
+        &self.images
+    }
 }
 
 /// The fingerprint of outermost `svg` element `svg`, or `None` when it needs its markup: it
-/// fetches something (`use`, `image`, `feImage`, an `href` or a `url()` to another document,
-/// which the writer in [`crate::inline_svg`] finds and starts), or holds what [`record`] does not
-/// record (paint servers outside it, markers, filters, masks, nested `svg`, `textPath`, `animateMotion`, a
-/// clip path outside the svg). `document` and `base` are the document's URL and base URL.
+/// fetches something other than an `<image>`'s image (a `use` of another document, `feImage`, an
+/// `href` or a `url()` to another document, which the writer in [`crate::inline_svg`] finds and starts), or holds what
+/// [`record`] does not record (paint servers, filters and masks outside it, markers,
+/// `mix-blend-mode`, `textPath`, `animateMotion`, a clip path outside the svg). `document` and
+/// `base` are the document's URL and base URL; `image_state` says whether an image URL is waiting
+/// (0), loaded (1) or failed (2), which the fingerprint holds.
 pub(crate) fn fingerprint(
     dom: &snowlark_dom::Dom,
     data: &snowlark_style::StyleData,
     svg: NodeId,
     document: &snowlark_net::Url,
     base: &snowlark_net::Url,
+    image_state: &dyn Fn(&str) -> u8,
 ) -> Option<Fingerprint> {
     use std::hash::{Hash, Hasher};
     struct Walk<'a> {
@@ -142,8 +221,10 @@ pub(crate) fn fingerprint(
         svg: NodeId,
         document: &'a snowlark_net::Url,
         base: &'a snowlark_net::Url,
+        image_state: &'a dyn Fn(&str) -> u8,
         h: std::collections::hash_map::DefaultHasher,
         styles: Vec<Arc<ComputedValues>>,
+        images: Vec<String>,
     }
     impl Walk<'_> {
         fn node(&mut self, n: NodeId) -> Option<()> {
@@ -153,43 +234,58 @@ pub(crate) fn fingerprint(
                     let local: &str = &e.name().local;
                     (1u8, svg_ns, local).hash(&mut self.h);
                     if svg_ns
-                        && (matches!(
+                        && matches!(
                             local,
-                            "use"
-                                | "image"
-                                | "feImage"
+                            "feImage"
                                 | "foreignObject"
                                 | "textPath"
                                 | "mpath"
                                 | "animateMotion"
                                 | "switch"
-                        ) || (local == "svg" && n != self.svg))
+                        )
                     {
                         return None;
+                    }
+                    let image = svg_ns && local == "image";
+                    if image {
+                        // (what it shows: the URL, resolved, and whether its image is there)
+                        if let Some(url) = image_href(self.dom, n)
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty() && !v.starts_with('#'))
+                            .and_then(|v| self.base.join(v).ok())
+                        {
+                            let url = url.to_string();
+                            (7u8, &url, (self.image_state)(&url)).hash(&mut self.h);
+                            if !self.images.contains(&url) {
+                                self.images.push(url);
+                            }
+                        }
                     }
                     for a in e.attrs() {
                         let name: &str = a.local_name();
                         let value = a.value();
-                        if name == "href" && local != "a" {
+                        // (an element of another namespace, an HTML `link` in a `metadata`, is
+                        // not rendered)
+                        if name == "href" && svg_ns && local != "a" && !image {
                             let id = value.trim().strip_prefix('#')?;
-                            // (a gradient or pattern taking stops, content or attributes from
-                            // another: that one is part of what the walk sees)
-                            if matches!(local, "linearGradient" | "radialGradient" | "pattern") {
+                            // (a gradient, pattern or filter taking stops, content, primitives
+                            // or attributes from another: that one is part of what the walk sees)
+                            if matches!(
+                                local,
+                                "linearGradient" | "radialGradient" | "pattern" | "filter"
+                            ) {
                                 self.inside_id(id)?;
                             }
                         }
-                        let effect = matches!(
-                            name,
-                            "filter"
-                                | "mask"
-                                | "marker-start"
-                                | "marker-mid"
-                                | "marker-end"
-                                | "marker"
-                                | "pathLength"
-                        );
-                        if effect && *a.namespace() == ns!() && value.trim() != "none" {
-                            return None;
+                        if *a.namespace() == ns!() && value.trim() != "none" {
+                            match name {
+                                // (a filter or mask is part of what the walk sees: inside
+                                // this svg)
+                                "filter" | "mask" => self.inside_id(&url_reference(value)?)?,
+                                "marker-start" | "marker-mid" | "marker-end" | "marker"
+                                | "pathLength" => return None,
+                                _ => {}
+                            }
                         }
                         (&**a.namespace(), name, value).hash(&mut self.h);
                     }
@@ -206,6 +302,15 @@ pub(crate) fn fingerprint(
                     }
                     for c in self.dom.children(n) {
                         self.node(c)?;
+                    }
+                    // (a `use` element shows the instance in its shadow tree; without one, it
+                    // refers to another document)
+                    if svg_ns && local == "use" {
+                        let shadow = self.dom.shadow_root(n)?;
+                        8u8.hash(&mut self.h);
+                        for c in self.dom.children(shadow) {
+                            self.node(c)?;
+                        }
                     }
                     5u8.hash(&mut self.h);
                 }
@@ -227,19 +332,24 @@ pub(crate) fn fingerprint(
                 return None;
             }
             let effects = v.get_effects();
-            if !effects.filter.0.is_empty()
-                || effects.mix_blend_mode
-                    != style::properties::longhands::mix_blend_mode::computed_value::T::Normal
-            {
-                return None;
+            blend_mode(effects).ok()?;
+            // (a filter or mask is part of what the walk sees: inside this svg)
+            for f in effects.filter.0.iter() {
+                if let style::values::generics::effects::Filter::Url(u) = f {
+                    let u = u.url()?;
+                    self.inside(u.as_str(), u.fragment())?;
+                }
             }
             let s = v.get_svg();
-            if s.mask_image
-                .0
-                .iter()
-                .any(|i| !matches!(i, style::values::computed::Image::None))
-            {
-                return None;
+            for i in s.mask_image.0.iter() {
+                match i {
+                    style::values::computed::Image::None => {}
+                    style::values::computed::Image::Url(u) => {
+                        let u = u.url()?;
+                        self.inside(u.as_str(), u.fragment())?;
+                    }
+                    _ => return None,
+                }
             }
             use style::values::generics::basic_shape::GenericClipPath as ClipPath;
             match &s.clip_path {
@@ -250,15 +360,18 @@ pub(crate) fn fingerprint(
             }
         }
 
-        /// A paint the walk sees all of: none, a color, or a paint server inside this svg.
+        /// A paint the walk sees all of: none, a color, the context's paint, or a paint server
+        /// inside this svg.
         fn paint(&self, p: &style::values::computed::SVGPaint) -> Option<()> {
             match &p.kind {
-                SVGPaintKind::None | SVGPaintKind::Color(_) => Some(()),
+                SVGPaintKind::None
+                | SVGPaintKind::Color(_)
+                | SVGPaintKind::ContextFill
+                | SVGPaintKind::ContextStroke => Some(()),
                 SVGPaintKind::PaintServer(u) => {
                     let url = u.url()?;
                     self.inside(url.as_str(), url.fragment())
                 }
-                _ => None,
             }
         }
 
@@ -290,8 +403,10 @@ pub(crate) fn fingerprint(
         svg,
         document,
         base,
+        image_state,
         h: std::collections::hash_map::DefaultHasher::new(),
         styles: Vec::new(),
+        images: Vec::new(),
     };
     w.node(svg)?;
     let hash = w.h.finish();
@@ -304,6 +419,7 @@ pub(crate) fn fingerprint(
         hash,
         styles: w.styles,
         key: k.finish(),
+        images: w.images,
     })
 }
 
@@ -327,13 +443,23 @@ struct Recorder<'q, 'a> {
     path: Vec<PathEl>,
     /// Whether it records a pattern's tile.
     in_pattern: bool,
+    /// The `mask` elements whose content it records (CSS Masking 1 §7: one in its own content is
+    /// an error).
+    masks: smallvec::SmallVec<[NodeId; 2]>,
 }
 
 /// What an element is for painting.
+#[derive(Clone, Copy)]
 enum Kind {
     Container,
     Shape,
     Text,
+    /// `image` (SVG 2 §5.7).
+    Image,
+    /// A nested `svg` element: a container that establishes a viewport (SVG 2 §5.1).
+    Viewport,
+    /// `use` (SVG 2 §5.6): the instance in its shadow tree.
+    Use,
     /// Never rendered, or not rendered here (`title`, `defs`, animation elements, an unknown
     /// element...).
     Skip,
@@ -344,9 +470,9 @@ fn kind(name: &str) -> Result<Kind, Unsupported> {
         "g" | "a" => Kind::Container,
         "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" => Kind::Shape,
         "text" => Kind::Text,
-        "svg" => return Err("nested svg"),
-        "use" => return Err("use"),
-        "image" => return Err("image"),
+        "image" => Kind::Image,
+        "svg" => Kind::Viewport,
+        "use" => Kind::Use,
         "foreignObject" => return Err("foreignObject"),
         "switch" => return Err("switch"),
         "animateMotion" => return Err("animateMotion"),
@@ -382,20 +508,50 @@ impl Recorder<'_, '_> {
         Ok(())
     }
 
-    /// Records an element under its transform, clip path and opacity.
+    /// Records an element under its transform, filter, clip path, mask and opacity, applied in
+    /// that order (Filter Effects 1 §5, CSS Masking 1 §4: the filter first, then clipping, then
+    /// masking, then opacity).
     fn element(&mut self, n: NodeId, k: Kind) -> Result<(), Unsupported> {
         let v = self.values(n).ok_or("unstyled")?;
-        unsupported_effects(self.q, n, v)?;
+        marker_attributes(self.q, n)?;
         let effects = v.get_effects();
-        if effects.mix_blend_mode
-            != style::properties::longhands::mix_blend_mode::computed_value::T::Normal
-        {
-            return Err("mix-blend-mode");
-        }
+        let blend = blend_mode(effects)?;
         let opacity = effects.opacity;
         if opacity <= 0.0 {
             return Ok(());
         }
+        if blend != 0 {
+            // (the element, its transform, filter, clip, mask and opacity applied, is blended with
+            // what is under it: Compositing and Blending 1 §3.1)
+            let outer = std::mem::take(&mut self.b);
+            let result = self.composited(n, k);
+            let inner = std::mem::replace(&mut self.b, outer).build();
+            result?;
+            if let Some(bounds) = content_bounds(&inner) {
+                self.b.push_blend(blend, bounds);
+                self.b.append(&inner);
+                self.b.pop_blend();
+            }
+            return Ok(());
+        }
+        self.composited(n, k)
+    }
+
+    /// [`Recorder::element`] after its blend mode: the element under its transform, filter, clip
+    /// path, mask and opacity.
+    fn composited(&mut self, n: NodeId, k: Kind) -> Result<(), Unsupported> {
+        let q = self.q;
+        let v = q.values(n).ok_or("unstyled")?;
+        let effects = v.get_effects();
+        let opacity = effects.opacity;
+        // (`isolation: isolate`, Compositing and Blending 1 §3.2: a group, which the blending of
+        // what is in it reads alone; one with an opacity below 1 is a group already)
+        let isolated = v.get_box().isolation == style::computed_values::isolation::T::Isolate
+            && matches!(k, Kind::Container | Kind::Viewport | Kind::Use);
+        let Some(filters) = self.filters(n, v)? else {
+            return Ok(());
+        };
+        let mask = self.mask_reference(n, v)?;
         let clip = match self.clip(n, v)? {
             // (a clip path with nothing in it clips everything away)
             Clip::All => return Ok(()),
@@ -429,10 +585,13 @@ impl Recorder<'_, '_> {
             }
             _ => {}
         }
-        let result = if opacity >= 1.0 {
+        let result = if !filters.is_empty() || mask.is_some() {
+            self.effects(n, k, opacity, &filters, mask)
+        } else if opacity >= 1.0 && !isolated {
             self.content(n, k, 1.0)
-        } else if matches!(k, Kind::Shape) && self.paints(n) <= 1 {
-            // (one paint under an opacity draws as that paint with the opacity in its alpha)
+        } else if (matches!(k, Kind::Shape) && self.paints(n) <= 1) || matches!(k, Kind::Image) {
+            // (one paint under an opacity draws as that paint with the opacity in its alpha; an
+            // image is one draw)
             self.content(n, k, opacity)
         } else {
             self.group(n, k, opacity)
@@ -454,14 +613,7 @@ impl Recorder<'_, '_> {
         let result = self.content(n, k, 1.0);
         let inner = std::mem::replace(&mut self.b, outer).build();
         result?;
-        let mut bounds = Vec::new();
-        inner.item_bounds(&snowlark_paint::Matrix::IDENTITY, &mut bounds);
-        let Some(b) = bounds
-            .iter()
-            .filter(|r| !r.is_empty())
-            .copied()
-            .reduce(|a, b| a.union(&b))
-        else {
+        let Some(b) = content_bounds(&inner) else {
             return Ok(());
         };
         self.b.push_opacity(opacity, b);
@@ -475,8 +627,498 @@ impl Recorder<'_, '_> {
             Kind::Container => self.children(n),
             Kind::Shape => self.shape(n, alpha),
             Kind::Text => self.text(n),
+            Kind::Image => self.image(n, alpha),
+            Kind::Viewport => self.viewport(n),
+            Kind::Use => self.instance(n),
             Kind::Skip => Ok(()),
         }
+    }
+
+    /// Records the element's content with its filter and mask, under its opacity: what the
+    /// content paints, filtered (in the order of the list), masked, then composited with
+    /// `opacity`.
+    fn effects(
+        &mut self,
+        n: NodeId,
+        k: Kind,
+        opacity: f32,
+        filters: &[FilterOp],
+        mask: Option<NodeId>,
+    ) -> Result<(), Unsupported> {
+        let outer = std::mem::take(&mut self.b);
+        let result = self.content(n, k, 1.0);
+        let inner = std::mem::replace(&mut self.b, outer).build();
+        result?;
+        let mut bounds = Vec::new();
+        inner.item_bounds(&snowlark_paint::Matrix::IDENTITY, &mut bounds);
+        let painted = bounds
+            .iter()
+            .filter(|r| !r.is_empty())
+            .copied()
+            .reduce(|a, b| a.union(&b));
+        // (a filter can paint where the content does not: a flood, an offset, a blur)
+        let mut shown = match painted {
+            Some(b) => b,
+            None if filters.is_empty() => return Ok(()),
+            None => snowlark_paint::Rect::ZERO,
+        };
+        if !filters.is_empty() {
+            shown = snowlark_paint::filter::map_rect(filters, shown);
+        }
+        let mask = match mask {
+            Some(m) => match self.mask(n, m)? {
+                Some(mask) => Some(mask),
+                // (a mask with an empty region masks everything away)
+                None => return Ok(()),
+            },
+            None => None,
+        };
+        if let Some((region, _, _)) = &mask {
+            shown = shown.intersect(region);
+        }
+        if shown.is_empty() {
+            return Ok(());
+        }
+        if opacity < 1.0 {
+            self.b.push_opacity(opacity, shown);
+        }
+        if let Some((_, luminance, list)) = &mask {
+            self.b.push_mask(shown, *luminance);
+            self.b.append(list);
+            self.b.mask_content();
+        }
+        if !filters.is_empty() {
+            self.b.push_filter(filters, shown);
+        }
+        self.b.append(&inner);
+        if !filters.is_empty() {
+            self.b.pop_filter();
+        }
+        if mask.is_some() {
+            self.b.pop_mask();
+        }
+        if opacity < 1.0 {
+            self.b.pop_opacity();
+        }
+        Ok(())
+    }
+
+    /// The element's `filter` (Filter Effects 1 §5) as display-list filters, in its user space:
+    /// the functions, and a `url()` naming a `<filter>` element read and resolved for the
+    /// element's bounding box. `None` when the element is not rendered (a filter whose region is
+    /// empty). The attribute is read as written where the style engine drops it.
+    fn filters(&self, n: NodeId, v: &ComputedValues) -> Result<Option<Vec<FilterOp>>, Unsupported> {
+        use style::values::generics::effects::Filter as F;
+        let list = &v.get_effects().filter.0;
+        let mut out = Vec::new();
+        // (false: the element is not rendered, its filter region being empty)
+        let url = |id: &str, out: &mut Vec<FilterOp>| -> Result<bool, Unsupported> {
+            match self.filter_url(n, id)? {
+                Some(f) => {
+                    if f.region.is_empty() {
+                        return Ok(false);
+                    }
+                    out.push(FilterOp::Svg(std::sync::Arc::new(f)));
+                    Ok(true)
+                }
+                // (§5: a reference to no `<filter>` ignores the whole list)
+                None => {
+                    out.clear();
+                    Ok(true)
+                }
+            }
+        };
+        if list.is_empty() {
+            let Some(written) = self
+                .q
+                .attr(n, "filter")
+                .map(str::trim)
+                .filter(|a| *a != "none" && !a.is_empty())
+            else {
+                return Ok(Some(out));
+            };
+            let id = url_reference(written).ok_or("filter attribute")?;
+            return Ok(url(&id, &mut out)?.then_some(out));
+        }
+        for f in list.iter() {
+            match f {
+                F::Url(u) => {
+                    let id = u
+                        .url()
+                        .and_then(|u| u.fragment())
+                        .map(snowlark_layout::svg::parse::percent_decoded)
+                        .ok_or("filter url")?;
+                    if !url(&id, &mut out)? {
+                        return Ok(None);
+                    }
+                    if out.is_empty() {
+                        return Ok(Some(out));
+                    }
+                }
+                f => out.extend(crate::adapter::filter_function(f, &|c| {
+                    to_color(&v.resolve_color(c))
+                })),
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// The `<filter>` element `id` names for `n`, resolved for `n`'s bounding box in its user
+    /// space; `None` when there is no such element.
+    fn filter_url(&self, n: NodeId, id: &str) -> Result<Option<SvgFilter>, Unsupported> {
+        let q = self.q;
+        let st = q.style.as_ref().ok_or("not rendered")?;
+        let Some(filter) = st.renderer.svg_filter(q.dom(), n, id) else {
+            return Ok(None);
+        };
+        // (an `feImage` fetches, or draws an element: the image path draws those)
+        if filter.image_hrefs().next().is_some() {
+            return Err("feImage");
+        }
+        let bbox = q
+            .bbox(n, crate::svg_geometry::BBoxOptions::default())
+            .map_or(snowlark_paint::Rect::ZERO, rect_of);
+        let (vw, vh) = q.viewport_of(n).unwrap_or((0.0, 0.0));
+        Ok(Some(filter.resolve_in(
+            bbox,
+            snowlark_paint::Rect::new(0.0, 0.0, vw, vh),
+        )))
+    }
+
+    /// The `mask` element the element's `mask` names (CSS Masking 1 §7), if any: through the
+    /// `mask-image` property, or the attribute as written where the style engine drops it.
+    fn mask_reference(&self, n: NodeId, v: &ComputedValues) -> Result<Option<NodeId>, Unsupported> {
+        use style::values::computed::Image;
+        let layers: smallvec::SmallVec<[&Image; 2]> = v
+            .get_svg()
+            .mask_image
+            .0
+            .iter()
+            .filter(|i| !matches!(i, Image::None))
+            .collect();
+        let id = match layers.as_slice() {
+            [] => {
+                let Some(written) = self
+                    .q
+                    .attr(n, "mask")
+                    .map(str::trim)
+                    .filter(|a| *a != "none" && !a.is_empty())
+                else {
+                    return Ok(None);
+                };
+                url_reference(written).ok_or("mask attribute")?
+            }
+            [Image::Url(u)] => u
+                .url()
+                .and_then(|u| u.fragment())
+                .map(snowlark_layout::svg::parse::percent_decoded)
+                .ok_or("mask url")?,
+            _ => return Err("mask-image"),
+        };
+        // (a reference to no `mask` element is no mask: the element is drawn)
+        let dom = self.q.dom();
+        Ok(dom
+            .indexed_element_by_id(dom.root(n), &id)
+            .flatten()
+            .filter(|&t| is_svg(dom, t, "mask")))
+    }
+
+    /// The mask `m` makes for element `n` (CSS Masking 1 §7.2): its region in `n`'s user space
+    /// (`maskUnits`, `x`, `y`, `width`, `height`), whether its luminance masks (`mask-type`), and
+    /// its content recorded in `n`'s user space (`maskContentUnits`). `None` for an empty region,
+    /// which masks everything away.
+    fn mask(
+        &mut self,
+        n: NodeId,
+        m: NodeId,
+    ) -> Result<Option<(snowlark_paint::Rect, bool, DisplayList)>, Unsupported> {
+        if self.masks.contains(&m) {
+            return Err("mask in its own content");
+        }
+        let q = self.q;
+        let bbox = q.bbox(n, crate::svg_geometry::BBoxOptions::default());
+        let obb = !matches!(
+            q.attr(m, "maskUnits").map(str::trim),
+            Some("userSpaceOnUse")
+        );
+        let len = |a: &str, dir: LengthDir, default: &str| -> f64 {
+            let l = q
+                .attr(m, a)
+                .and_then(|v| snowlark_layout::svg::Length::parse(v.trim()))
+                .or_else(|| snowlark_layout::svg::Length::parse(default))
+                .unwrap_or(snowlark_layout::svg::Length::ZERO);
+            if obb {
+                match l.unit {
+                    snowlark_layout::svg::LengthUnit::Percent => l.value as f64 / 100.0,
+                    _ => l.value as f64,
+                }
+            } else {
+                q.to_user(n, &l, dir) as f64
+            }
+        };
+        let mut region = kurbo::Rect::from_origin_size(
+            (
+                len("x", LengthDir::Horizontal, "-10%"),
+                len("y", LengthDir::Vertical, "-10%"),
+            ),
+            (
+                len("width", LengthDir::Horizontal, "120%"),
+                len("height", LengthDir::Vertical, "120%"),
+            ),
+        );
+        if obb {
+            let Some(b) = bbox.filter(|b| b.width() > 0.0 && b.height() > 0.0) else {
+                return Ok(None);
+            };
+            region = kurbo::Rect::from_origin_size(
+                (b.x0 + region.x0 * b.width(), b.y0 + region.y0 * b.height()),
+                (region.width() * b.width(), region.height() * b.height()),
+            );
+        }
+        if !(region.width() > 0.0 && region.height() > 0.0) {
+            return Ok(None);
+        }
+        let content_units = match q.attr(m, "maskContentUnits").map(str::trim) {
+            Some("objectBoundingBox") => {
+                let Some(b) = bbox.filter(|b| b.width() > 0.0 && b.height() > 0.0) else {
+                    return Ok(None);
+                };
+                Matrix::translate((b.x0, b.y0)) * Matrix::scale_non_uniform(b.width(), b.height())
+            }
+            _ => Matrix::IDENTITY,
+        };
+        let luminance = q
+            .values(m)
+            .is_none_or(|v| v.get_svg().mask_type != style::values::computed::MaskType::Alpha);
+        let mut r = Recorder {
+            q,
+            text: self.text,
+            b: DisplayListBuilder::new(),
+            diag: self.diag,
+            path: Vec::new(),
+            in_pattern: self.in_pattern,
+            masks: self.masks.clone(),
+        };
+        r.masks.push(m);
+        let transformed = content_units != Matrix::IDENTITY;
+        if transformed {
+            r.b.push_transform(paint_matrix(&content_units));
+        }
+        r.children(m)?;
+        if transformed {
+            r.b.pop_transform();
+        }
+        Ok(Some((rect_of(region), luminance, r.b.build())))
+    }
+
+    /// An `image` element (SVG 2 §5.7): its image placed in the viewport its `x`, `y`, `width` and
+    /// `height` make, by `preserveAspectRatio` (a `slice` clipped to the viewport); an `auto` size
+    /// is the image's natural one. Nothing while the image loads or when it fails.
+    fn image(&mut self, n: NodeId, alpha: f32) -> Result<(), Unsupported> {
+        use snowlark_layout::svg::{AspectRatio, ViewBox};
+        use style::values::generics::length::GenericSize;
+        let q = self.q;
+        let st = q.style.as_ref().ok_or("not rendered")?;
+        let v = q.values(n).ok_or("unstyled")?;
+        if v.get_inherited_box().visibility
+            != style::properties::longhands::visibility::computed_value::T::Visible
+        {
+            return Ok(());
+        }
+        if geometry_has_calc(v) {
+            return Err("calc() geometry");
+        }
+        let Some(href) = image_href(q.dom(), n)
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+        else {
+            return Ok(());
+        };
+        if href.starts_with('#') {
+            return Err("image of an element");
+        }
+        let base = st.renderer.svg_base_url().ok_or("no document")?;
+        let Ok(url) = base.join(href) else {
+            return Ok(());
+        };
+        let from_image = v.get_inherited_box().image_orientation
+            == style::properties::longhands::image_orientation::computed_value::T::FromImage;
+        let (image, natural_w, natural_h, natural_ratio) =
+            match st.renderer.svg_paint_image(url.as_str(), from_image) {
+                SvgImageState::Loaded {
+                    image,
+                    width,
+                    height,
+                    ratio,
+                } => (image, width, height, ratio),
+                SvgImageState::Waiting | SvgImageState::Failed => return Ok(()),
+            };
+        let (vw, vh) = q.viewport_of(n).unwrap_or((0.0, 0.0));
+        let svg = v.get_svg();
+        let x = svg.x.resolve(Length::new(vw)).px();
+        let y = svg.y.resolve(Length::new(vh)).px();
+        let pos = v.get_position();
+        let size = |s: &style::values::computed::Size, basis: f32| match s {
+            GenericSize::LengthPercentage(l) => Some(l.0.resolve(Length::new(basis)).px()),
+            _ => None,
+        };
+        let ratio = match (natural_w, natural_h) {
+            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some(w / h),
+            _ => natural_ratio.filter(|r| *r > 0.0 && r.is_finite()),
+        };
+        // (SVG 2 §5.7: `auto` is the image's natural size, or what its ratio makes of the other)
+        let (w, h) = match (size(&pos.width, vw), size(&pos.height, vh)) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, ratio.map_or(natural_h.unwrap_or(0.0), |r| w / r)),
+            (None, Some(h)) => (ratio.map_or(natural_w.unwrap_or(0.0), |r| h * r), h),
+            (None, None) => (natural_w.unwrap_or(0.0), natural_h.unwrap_or(0.0)),
+        };
+        if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return Ok(());
+        }
+        let viewport = snowlark_paint::Rect::new(x, y, w, h);
+        let rendering = match v.get_inherited_box().image_rendering {
+            style::values::computed::ImageRendering::CrispEdges
+            | style::values::computed::ImageRendering::Pixelated
+            | style::values::computed::ImageRendering::Optimizespeed => {
+                snowlark_paint::ImageRendering::Pixelated
+            }
+            _ => snowlark_paint::ImageRendering::Smooth,
+        };
+        // The box the image is fitted as: its natural size, or for an SVG image with only a
+        // natural ratio (a `viewBox` and no sizes) a box of that ratio, which the `image`'s
+        // `preserveAspectRatio` fits in place of the document's own (SVG 2 §5.7). Without either
+        // it fills the viewport.
+        let (nw, nh) = match (natural_w, natural_h, natural_ratio) {
+            (Some(nw), Some(nh), _) => (nw, nh),
+            (_, _, Some(r)) if r > 0.0 && r.is_finite() => (r, 1.0),
+            _ => {
+                self.b.image(image, viewport, None, alpha, rendering);
+                return Ok(());
+            }
+        };
+        if !(nw > 0.0 && nh > 0.0) {
+            return Ok(());
+        }
+        let par = q
+            .attr(n, "preserveAspectRatio")
+            .and_then(AspectRatio::parse)
+            .unwrap_or_default();
+        let vb = ViewBox {
+            x: 0.0,
+            y: 0.0,
+            width: nw as f64,
+            height: nh as f64,
+        };
+        let m = Matrix::translate((x as f64, y as f64)) * par.transform(&vb, w as f64, h as f64);
+        let placed = m.transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, nw as f64, nh as f64));
+        let mut dest = rect_of(placed);
+        // (`slice` overflows the viewport: clipped to it)
+        let e = 1e-3;
+        let clipped = dest.x < x - e
+            || dest.y < y - e
+            || dest.x + dest.width > x + w + e
+            || dest.y + dest.height > y + h + e;
+        // (`none` on a box of other proportions: an SVG image is drawn at the box's proportions,
+        // so that its own fit leaves no bands, and stretched vertically to the viewport's)
+        let [sx, _, _, sy, _, _] = m.as_coeffs();
+        let stretch =
+            (natural_w.is_none() || natural_h.is_none()) && sx > 0.0 && (sy - sx).abs() > 1e-6 * sx;
+        if stretch {
+            dest.height = (nh as f64 * sx) as f32;
+        }
+        if clipped {
+            self.b.push_clip_rect(viewport);
+        }
+        if stretch {
+            let top = dest.y as f64;
+            let k = sy / sx;
+            self.b.push_transform(paint_matrix(
+                &(Matrix::translate((0.0, top))
+                    * Matrix::scale_non_uniform(1.0, k)
+                    * Matrix::translate((0.0, -top))),
+            ));
+        }
+        self.b.image(image, dest, None, alpha, rendering);
+        if stretch {
+            self.b.pop_transform();
+        }
+        if clipped {
+            self.b.pop_clip();
+        }
+        Ok(())
+    }
+
+    /// A `use` element's instance (SVG 2 §5.6): the clone of the element it refers to in its
+    /// shadow tree, styled there (inheriting from the `use` element), in the `use` element's user
+    /// space after its `x` and `y`; an `svg` or `symbol` is a viewport of the `use` element's
+    /// `width` and `height`.
+    fn instance(&mut self, n: NodeId) -> Result<(), Unsupported> {
+        let dom = self.q.dom();
+        let shadow = dom.shadow_root(n).ok_or("use")?;
+        let Some(clone) = dom.children(shadow).find(|&c| dom.is_element(c)) else {
+            return Ok(());
+        };
+        let Some(e) = dom.element(clone).filter(|e| e.name().ns == ns!(svg)) else {
+            return Ok(());
+        };
+        let k = match &*e.name().local {
+            "symbol" => Kind::Viewport,
+            name => kind(name)?,
+        };
+        if matches!(k, Kind::Skip) {
+            return Ok(());
+        }
+        let Some(v) = self.values(clone) else {
+            return Ok(());
+        };
+        if v.get_box().display.is_none() || !self.q.passes_conditions(clone) {
+            return Ok(());
+        }
+        self.element(clone, k)
+    }
+
+    /// A nested `svg` element (SVG 2 §5.1.1): its children in the viewport it establishes, under
+    /// its `viewBox` (its transform is the element's), clipped to the viewport unless its
+    /// `overflow` is visible. A zero width or height, or `viewBox` size, renders nothing.
+    fn viewport(&mut self, n: NodeId) -> Result<(), Unsupported> {
+        use snowlark_layout::svg::{AspectRatio, ViewBox};
+        let q = self.q;
+        let (w, h) = q.viewport_size(n).ok_or("no viewport")?;
+        if !(w > 0.0 && h > 0.0) {
+            return Ok(());
+        }
+        let vb = q.attr(n, "viewBox").and_then(ViewBox::parse);
+        if vb.is_some_and(|vb| vb.width <= 0.0 || vb.height <= 0.0) {
+            return Ok(());
+        }
+        let v = q.values(n).ok_or("unstyled")?;
+        // (the viewport, in the content's coordinates: the `viewBox` transform undone)
+        let to_content = vb.map_or(Matrix::IDENTITY, |vb| {
+            q.attr(n, "preserveAspectRatio")
+                .and_then(AspectRatio::parse)
+                .unwrap_or_default()
+                .transform(&vb, w as f64, h as f64)
+        });
+        let clip = v.get_box().overflow_x != style::values::computed::Overflow::Visible;
+        if clip {
+            let det = to_content.determinant();
+            if det == 0.0 || !det.is_finite() {
+                return Ok(());
+            }
+            let r = to_content
+                .inverse()
+                .transform_rect_bbox(kurbo::Rect::new(0.0, 0.0, w as f64, h as f64));
+            self.b.push_clip_rect(rect_of(r));
+        }
+        let (iw, ih) = q.inner_viewport(n).unwrap_or((w, h));
+        let diag = std::mem::replace(&mut self.diag, ((iw * iw + ih * ih) / 2.0).sqrt());
+        let result = self.children(n);
+        self.diag = diag;
+        if clip {
+            self.b.pop_clip();
+        }
+        result
     }
 
     /// `clip-path` referring to a `clipPath` element (CSS Masking 1 §6): its content's shapes, each
@@ -537,7 +1179,7 @@ impl Recorder<'_, '_> {
             // (§6.2: shapes, text and `use`; anything else draws nothing)
             match kind(name) {
                 Ok(Kind::Shape) => {}
-                Ok(Kind::Text) | Err("use") => return Err("clip path content"),
+                Ok(Kind::Text | Kind::Use) => return Err("clip path content"),
                 _ => continue,
             }
             let Some(cv) = q.values(c) else { continue };
@@ -614,12 +1256,63 @@ impl Recorder<'_, '_> {
             SVGPaintKind::PaintServer(_) => return Err("paint server"),
             _ => return Err("context paint"),
         };
+        Self::with_opacity(c, opacity, alpha)
+    }
+
+    /// A color with a fill or stroke opacity and `alpha`.
+    fn with_opacity(
+        c: Color,
+        opacity: &style::values::computed::SVGOpacity,
+        alpha: f32,
+    ) -> Result<Option<Color>, Unsupported> {
         let o = match opacity {
             SVGOpacity::Opacity(o) => o.clamp(0.0, 1.0),
             _ => return Err("context opacity"),
         };
         let a = (c.a as f32 * o * alpha).round().clamp(0.0, 255.0) as u8;
         Ok(Some(Color::rgba(c.r, c.g, c.b, a)))
+    }
+
+    /// `context-fill` or `context-stroke` on `n` (SVG 2 §13.3) as a color: in a `use` element's
+    /// instance, that element's fill or stroke (`None` for none); elsewhere none. A paint server
+    /// there is not recorded.
+    fn context_paint(
+        &self,
+        n: NodeId,
+        paint: &style::values::computed::SVGPaint,
+        depth: u8,
+    ) -> Result<Option<Color>, Unsupported> {
+        let Some(u) = self.context_element(n) else {
+            return Ok(None);
+        };
+        let v = self.values(u).ok_or("unstyled")?;
+        let isvg = v.get_inherited_svg();
+        let p = match paint.kind {
+            SVGPaintKind::ContextFill => &isvg.fill,
+            _ => &isvg.stroke,
+        };
+        match &p.kind {
+            SVGPaintKind::None => Ok(None),
+            SVGPaintKind::Color(c) => Ok(Some(to_color(&v.resolve_color(c)))),
+            SVGPaintKind::ContextFill | SVGPaintKind::ContextStroke if depth < 16 => {
+                self.context_paint(u, p, depth + 1)
+            }
+            _ => Err("context paint"),
+        }
+    }
+
+    /// The `use` element whose instance `n` is in (SVG 2 §13.3: its context element).
+    fn context_element(&self, n: NodeId) -> Option<NodeId> {
+        let dom = self.q.dom();
+        let mut cur = n;
+        loop {
+            let p = dom.parent(cur)?;
+            if dom.is_shadow_root(p) {
+                let host = dom.host(p)?;
+                return is_svg(dom, host, "use").then_some(host);
+            }
+            cur = p;
+        }
     }
 
     /// The stroke of an element, its dashes in `dashes` (user units).
@@ -787,6 +1480,15 @@ impl Recorder<'_, '_> {
         alpha: f32,
         bbox: kurbo::Rect,
     ) -> Result<Option<Paint>, Unsupported> {
+        if matches!(
+            paint.kind,
+            SVGPaintKind::ContextFill | SVGPaintKind::ContextStroke
+        ) {
+            let Some(c) = self.context_paint(n, paint, 0)? else {
+                return Ok(None);
+            };
+            return Ok(Self::with_opacity(c, opacity, alpha)?.map(Paint::Solid));
+        }
         let SVGPaintKind::PaintServer(url) = &paint.kind else {
             return Ok(Self::paint_color(v, paint, opacity, alpha)?.map(Paint::Solid));
         };
@@ -918,6 +1620,7 @@ impl Recorder<'_, '_> {
             diag: self.diag,
             path: Vec::new(),
             in_pattern: true,
+            masks: self.masks.clone(),
         };
         r.b.push_transform(paint_matrix(&content_units));
         r.children(content)?;
@@ -1177,23 +1880,55 @@ fn shape_run(
     }
 }
 
-/// Filters and masks, which are not recorded yet: as properties, and as attributes (the image path
-/// reads these attributes as written, whatever the style engine made of them: `filter: url()` does
-/// not parse in the style engine), with markers.
-fn unsupported_effects(q: &SvgQuery, n: NodeId, v: &ComputedValues) -> Result<(), Unsupported> {
+/// `mix-blend-mode`'s index ([`snowlark_paint::display_list::Item::PushBlend`]); `plus-lighter`
+/// is not recorded yet.
+fn blend_mode(effects: &style::properties::style_structs::Effects) -> Result<u8, Unsupported> {
+    use style::properties::longhands::mix_blend_mode::computed_value::T as Blend;
+    match effects.mix_blend_mode {
+        Blend::PlusLighter => Err("mix-blend-mode"),
+        mode => Ok(mode as u8),
+    }
+}
+
+/// The union of what `list` can paint, if anything.
+fn content_bounds(list: &DisplayList) -> Option<snowlark_paint::Rect> {
+    let mut bounds = Vec::new();
+    list.item_bounds(&snowlark_paint::Matrix::IDENTITY, &mut bounds);
+    bounds
+        .iter()
+        .filter(|r| !r.is_empty())
+        .copied()
+        .reduce(|a, b| a.union(&b))
+}
+
+/// Marker attributes, which are not recorded yet (the image path reads them as written, whatever
+/// the style engine made of them).
+fn marker_attributes(q: &SvgQuery, n: NodeId) -> Result<(), Unsupported> {
     if let Some(e) = q.dom().element(n) {
         for a in e.attrs() {
-            let effect = matches!(
+            let marker = matches!(
                 &**a.local_name(),
-                "filter" | "mask" | "marker-start" | "marker-mid" | "marker-end" | "marker"
+                "marker-start" | "marker-mid" | "marker-end" | "marker"
             );
+            if marker && *a.namespace() == ns!() && a.value().trim() != "none" {
+                return Err("markers");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The outermost `svg` element's own mask and its `filter` and `mask` attributes (the image path
+/// applies them; its `filter` property is its box's, which layout draws), with markers.
+fn unsupported_effects(q: &SvgQuery, n: NodeId, v: &ComputedValues) -> Result<(), Unsupported> {
+    marker_attributes(q, n)?;
+    if let Some(e) = q.dom().element(n) {
+        for a in e.attrs() {
+            let effect = matches!(&**a.local_name(), "filter" | "mask");
             if effect && *a.namespace() == ns!() && a.value().trim() != "none" {
                 return Err("effect attribute");
             }
         }
-    }
-    if !v.get_effects().filter.0.is_empty() {
-        return Err("filter");
     }
     if v.get_svg()
         .mask_image

@@ -127,6 +127,7 @@ mod storage_manager;
 mod streams;
 mod subtle;
 mod svg_dom;
+mod svg_use_paint;
 mod text_stroke;
 mod timeline;
 mod touch_events;

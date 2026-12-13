@@ -486,6 +486,8 @@ struct Doc {
     filter_references: HashMap<NodeId, Option<Arc<FilterReferences>>>,
     /// The images `feImage`s of those filters refer to by URL: an arrival reads the filters again.
     filter_image_urls: HashSet<String>,
+    /// The images `<image>` elements of inline svgs drawn as paint operations show.
+    svg_paint_image_urls: HashSet<String>,
     /// Whether the `filter: url()` references are to be read again (an `feImage`'s image came).
     filters_stale: bool,
     /// The elements `feImage`s draw, as SVG images, by a hash of their markup.
@@ -1461,6 +1463,7 @@ impl Renderer {
             mask_references: HashMap::new(),
             filter_references: HashMap::new(),
             filter_image_urls: HashSet::new(),
+            svg_paint_image_urls: HashSet::new(),
             filters_stale: false,
             fe_images: HashMap::new(),
             svg_recordings: HashMap::new(),
@@ -1983,6 +1986,11 @@ impl Renderer {
                 }
                 if doc.filter_image_urls.contains(&key) {
                     doc.filters_stale = true;
+                    doc.needs_restyle = true;
+                }
+                // (the inline svgs whose `<image>`s show it are fingerprinted again)
+                if doc.svg_paint_image_urls.contains(&key) {
+                    doc.images_walked = None;
                     doc.needs_restyle = true;
                 }
                 // The <img> elements showing it.
@@ -2539,6 +2547,8 @@ impl Renderer {
         let mut svg_changes: Vec<(NodeId, u64, crate::inline_svg::Serialized)> = Vec::new();
         // (svgs drawn as paint operations, with no markup: docs/svg-paint.md step 1)
         let mut print_changes: Vec<(NodeId, crate::svg_paint::Fingerprint)> = Vec::new();
+        // (the images the `<image>` elements of those svgs show)
+        let mut paint_image_urls: Vec<String> = Vec::new();
         // (the svgs that changed themselves, not only what is inside them: their attributes give
         // the natural size, which layout reads)
         let mut svg_roots: rustc_hash::FxHashSet<NodeId> = Default::default();
@@ -2706,9 +2716,22 @@ impl Renderer {
                 doc.svgs_waiting.remove(&n);
                 if !doc.svg_markup.contains(&n) {
                     self.stats.svgs_fingerprinted += 1;
-                    if let Some(print) =
-                        crate::svg_paint::fingerprint(&dom, &doc.data, n, &doc.url, &base)
-                    {
+                    let images = &doc.images_by_url;
+                    let image_state = |u: &str| match images.get(u) {
+                        Some(UrlImage::Loaded(_)) => 1,
+                        Some(UrlImage::Failed) => 2,
+                        _ => 0,
+                    };
+                    if let Some(print) = crate::svg_paint::fingerprint(
+                        &dom,
+                        &doc.data,
+                        n,
+                        &doc.url,
+                        &base,
+                        &image_state,
+                    ) {
+                        // (the images its `<image>` elements show are the document's images)
+                        paint_image_urls.extend(print.images().iter().cloned());
                         // (unchanged: the old fingerprint and its key stay)
                         let same = doc.svg_prints.get(&n).is_some_and(|old| {
                             print.draws_like(old)
@@ -2786,6 +2809,9 @@ impl Renderer {
                         }
                     }
                 }
+                // (a recording of it draws its `<image>`s from the document's images: their
+                // states are part of what it draws)
+                let shown = crate::svg_paint::image_urls(&dom, n, &base);
                 let hash = {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -2793,8 +2819,17 @@ impl Renderer {
                     for url in &svg.images {
                         doc.svg_image_bytes.contains_key(url).hash(&mut h);
                     }
+                    for url in &shown {
+                        match doc.images_by_url.get(url) {
+                            Some(UrlImage::Loaded(_)) => 1u8,
+                            Some(UrlImage::Failed) => 2,
+                            _ => 0,
+                        }
+                        .hash(&mut h);
+                    }
                     h.finish()
                 };
+                paint_image_urls.extend(shown);
                 if doc.inline_svgs.get(&n).map(|e| e.0) != Some(hash) {
                     svg_changes.push((n, hash, svg));
                 }
@@ -3105,6 +3140,11 @@ impl Renderer {
                 doc.filter_image_urls.insert(url.clone());
                 Self::request_image_from(doc, &url, false);
             }
+        }
+        // (an arrival makes the svgs showing it again: their fingerprints hold its state)
+        for url in paint_image_urls {
+            Self::request_image_from(doc, &url, false);
+            doc.svg_paint_image_urls.insert(url);
         }
         for (url, affects_boxes) in css_urls {
             if affects_boxes {
@@ -5427,6 +5467,61 @@ impl Renderer {
             if let Ok(img) = crate::svg::SvgImage::parse(svg.markup.as_bytes()) {
                 self.svg.set_markup(image, img);
             }
+        }
+    }
+
+    /// For [`crate::svg_paint`]: the `<filter>` element `id` names for `user` in `dom` (the page's),
+    /// read (Filter Effects 1 §5-§9).
+    pub(crate) fn svg_filter(
+        &self,
+        dom: &snowlark_dom::Dom,
+        user: NodeId,
+        id: &str,
+    ) -> Option<crate::filter_ref::FilterRef> {
+        let doc = self.doc.as_deref()?;
+        let f = crate::filter_ref::find_filter(dom, user, id)?;
+        let base = Self::base_url(doc);
+        let lengths = crate::filter_ref::Lengths {
+            device: doc.engine.stylist().device(),
+            quirks: doc.engine.stylist().quirks_mode(),
+            base: &base,
+        };
+        Some(crate::filter_ref::read(
+            dom,
+            f,
+            &|e| doc.data.styles_arc(e),
+            &lengths,
+        ))
+    }
+
+    /// For [`crate::svg_paint`]: the document's base URL.
+    pub(crate) fn svg_base_url(&self) -> Option<Url> {
+        self.doc.as_deref().map(Self::base_url)
+    }
+
+    /// For [`crate::svg_paint`]: the image at `url` (absolute), as an `<image>` element shows it.
+    /// `from_image`: whether the element's `image-orientation` orients it (CSS Images 3 §5.3).
+    pub(crate) fn svg_paint_image(
+        &self,
+        url: &str,
+        from_image: bool,
+    ) -> crate::svg_paint::SvgImageState {
+        use crate::svg_paint::SvgImageState;
+        let Some(doc) = self.doc.as_deref() else {
+            return SvgImageState::Waiting;
+        };
+        match doc.images_by_url.get(url) {
+            Some(UrlImage::Loaded(img)) => {
+                let img = img.oriented(from_image, false);
+                SvgImageState::Loaded {
+                    image: img.id,
+                    width: img.natural.width,
+                    height: img.natural.height,
+                    ratio: img.natural.ratio,
+                }
+            }
+            Some(UrlImage::Failed) => SvgImageState::Failed,
+            _ => SvgImageState::Waiting,
         }
     }
 

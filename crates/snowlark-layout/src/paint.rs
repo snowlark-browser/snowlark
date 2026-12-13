@@ -99,6 +99,11 @@ pub(crate) trait Sink<S: Style> {
     }
     fn push_opacity(&mut self, opacity: f32, bounds: Rect);
     fn pop_opacity(&mut self);
+    /// Blends what follows, up to [`Sink::pop_blend`], with what is under it, with the blend mode
+    /// of index `mode` (Compositing and Blending 1 §10's order, `normal` 0); its content is
+    /// within `bounds`.
+    fn push_blend(&mut self, _mode: u8, _bounds: Rect) {}
+    fn pop_blend(&mut self) {}
     /// Puts what follows, up to [`Sink::pop_filter`], through `ops` (Filter Effects 1 §10); the
     /// result shows within `bounds` (the current coordinates).
     fn push_filter(&mut self, _ops: &[FilterOp], _bounds: Rect) {}
@@ -1206,6 +1211,16 @@ impl<K> Painter<'_, K> {
             }
             bounds
         };
+        // (the group, its opacity and what is in it, is blended with what is under it,
+        // Compositing and Blending 1 §3.1; the root element's has nothing under it)
+        let blend = match s.mix_blend_mode() {
+            m if b.flags & fragment_flags::ROOT == 0 => m,
+            _ => 0,
+        };
+        if blend != 0 {
+            self.sink.push_blend(blend, group_bounds());
+            self.groups += 1;
+        }
         if grouped {
             self.sink.push_opacity(opacity.max(0.0), group_bounds());
             self.groups += 1;
@@ -1297,6 +1312,10 @@ impl<K> Painter<'_, K> {
         }
         if grouped {
             self.sink.pop_opacity();
+            self.groups -= 1;
+        }
+        if blend != 0 {
+            self.sink.pop_blend();
             self.groups -= 1;
         }
         if plane_3d {
@@ -3403,6 +3422,12 @@ impl<S: Style> Sink<S> for DisplayListSink<'_> {
 
     fn pop_opacity(&mut self) {
         self.out.pop_opacity();
+    }
+    fn push_blend(&mut self, mode: u8, bounds: Rect) {
+        self.out.push_blend(mode, bounds);
+    }
+    fn pop_blend(&mut self) {
+        self.out.pop_blend();
     }
 
     fn push_filter(&mut self, ops: &[FilterOp], bounds: Rect) {

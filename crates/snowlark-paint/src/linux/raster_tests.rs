@@ -289,3 +289,46 @@ fn glyph_offsets_move_glyphs_up() {
     };
     assert_eq!(run(0.0).unwrap() - run(5.0).unwrap(), 5);
 }
+
+fn near(got: Color, want: Color) -> bool {
+    let d = |a: u8, b: u8| (a as i32 - b as i32).abs() <= 2;
+    d(got.r, want.r) && d(got.g, want.g) && d(got.b, want.b) && d(got.a, want.a)
+}
+
+/// A blend group (Compositing and Blending 1 §5) blends with what is under it, the canvas included.
+#[test]
+fn a_blend_group_blends_with_what_is_under_it() {
+    let mut b = DisplayListBuilder::new();
+    b.fill_rect(Rect::new(0.0, 0.0, 60.0, 60.0), RED);
+    b.fill_rect(Rect::new(60.0, 0.0, 60.0, 60.0), BLUE);
+    b.push_blend(1, Rect::new(20.0, 20.0, 80.0, 80.0));
+    b.fill_rect(Rect::new(20.0, 20.0, 80.0, 80.0), Color::rgb(128, 128, 128));
+    b.pop_blend();
+    let p = render(&b.build(), 120, 120);
+    for (x, y, want) in [
+        (30, 30, Color::rgb(128, 0, 0)),
+        (90, 30, Color::rgb(0, 0, 128)),
+        (50, 90, Color::rgb(128, 128, 128)),
+        (10, 10, RED),
+        (10, 90, WHITE),
+    ] {
+        assert!(near(p.pixel(x, y), want), "({x}, {y}) is {:?}", p.pixel(x, y));
+    }
+}
+
+/// In a group at full opacity, a blend reads only what the group painted (§3.2).
+#[test]
+fn a_blend_group_in_a_group_blends_with_the_group_only() {
+    let mut b = DisplayListBuilder::new();
+    b.fill_rect(Rect::new(0.0, 0.0, 120.0, 120.0), RED);
+    b.push_opacity(1.0, Rect::new(0.0, 0.0, 120.0, 120.0));
+    b.fill_rect(Rect::new(0.0, 0.0, 40.0, 120.0), Color::rgb(255, 255, 0));
+    b.push_blend(10, Rect::new(0.0, 40.0, 120.0, 40.0));
+    b.fill_rect(Rect::new(0.0, 40.0, 120.0, 40.0), WHITE);
+    b.pop_blend();
+    b.pop_opacity();
+    let p = render(&b.build(), 120, 120);
+    for (x, y, want) in [(20, 60, BLUE), (80, 60, WHITE), (80, 20, RED)] {
+        assert!(near(p.pixel(x, y), want), "({x}, {y}) is {:?}", p.pixel(x, y));
+    }
+}

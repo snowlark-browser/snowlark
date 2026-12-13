@@ -823,8 +823,10 @@ impl Graph<'_> {
         let e = self.effect(clsid, &[input])?;
         match props {
             LightProps::Distant(azimuth, elevation, pa, pe) => {
-                set_f32(&e, pa, azimuth)?;
-                set_f32(&e, pe, elevation)?;
+                // (Direct2D takes angles from 0 to 360 degrees only; the light's direction
+                // is the same for any angle a whole turn apart, Filter Effects 1 §9.22)
+                set_f32(&e, pa, azimuth.rem_euclid(360.0))?;
+                set_f32(&e, pe, elevation.rem_euclid(360.0))?;
             }
             LightProps::Point(at, prop) => set_vec(&e, prop, &at)?,
             LightProps::Spot {
@@ -890,7 +892,7 @@ enum LightProps {
 }
 
 /// The `feBlend` mode (a `mix-blend-mode` keyword's index) as Direct2D's; `None` for `normal`.
-fn blend_mode(mode: u8) -> Option<D2D1_BLEND_MODE> {
+pub(crate) fn blend_mode(mode: u8) -> Option<D2D1_BLEND_MODE> {
     Some(match mode {
         1 => D2D1_BLEND_MODE_MULTIPLY,
         2 => D2D1_BLEND_MODE_SCREEN,

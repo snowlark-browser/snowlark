@@ -51,6 +51,26 @@ pub(crate) fn find_filter(dom: &Dom, user: NodeId, id: &str) -> Option<NodeId> {
     (e.name().ns == ns!(svg) && &*e.name().local == "filter").then_some(found)
 }
 
+/// `filter` and the `<filter>` elements its `href` (else `xlink:href`) names one after another
+/// (SVG 1.1 §15.3: a template whose attributes and primitives a filter takes where it has none of
+/// its own); a reference that is no filter, or one already in the chain, ends it.
+fn templates(dom: &Dom, filter: NodeId) -> Vec<NodeId> {
+    let mut chain = vec![filter];
+    while let Some(&last) = chain.last() {
+        let href = dom
+            .attr(last, &ns!(), &LocalName::from("href"))
+            .or_else(|| dom.attr(last, &ns!(xlink), &LocalName::from("href")));
+        let Some(id) = href.and_then(|h| h.trim().strip_prefix('#')) else {
+            break;
+        };
+        match find_filter(dom, last, id) {
+            Some(next) if !chain.contains(&next) && chain.len() < 16 => chain.push(next),
+            _ => break,
+        }
+    }
+    chain
+}
+
 /// A length as written: a number (user units, or a fraction of the reference box), a percentage, or
 /// math that mixes them (CSS Values 4 §10, `calc(25% + 0.25px)`), kept until its basis is known.
 #[derive(Clone, Debug, PartialEq)]
@@ -309,13 +329,24 @@ pub(crate) fn read(
     lengths: &Lengths<'_>,
 ) -> FilterRef {
     let base = lengths.base;
-    let units = |name: &str| attr(dom, filter, name);
+    // (an attribute this filter does not set is its templates', the first that sets it; the
+    // primitives are those of the first in the chain that has any)
+    let chain = templates(dom, filter);
+    let units = |name: &str| chain.iter().find_map(|&f| attr(dom, f, name));
     let filter_style = styles(filter);
     let region_len = |name: &str, default: Len| {
-        attr(dom, filter, name)
+        units(name)
             .and_then(|v| lengths.parse(v, filter_style.as_deref()))
             .unwrap_or(default)
     };
+    let host = chain
+        .iter()
+        .copied()
+        .find(|&f| {
+            dom.element_children(f)
+                .any(|c| svg_name(dom, c).is_some_and(|n| n.starts_with("fe")))
+        })
+        .unwrap_or(filter);
     let mut out = FilterRef {
         user_space: units("filterUnits") == Some("userSpaceOnUse"),
         primitive_bbox: units("primitiveUnits") == Some("objectBoundingBox"),
@@ -339,7 +370,7 @@ pub(crate) fn read(
         None => space(filter, false),
     };
     let mut named: HashMap<String, u16> = HashMap::new();
-    for n in dom.element_children(filter) {
+    for n in dom.element_children(host) {
         if out.primitives.len() >= MAX_PRIMITIVES {
             break;
         }
@@ -608,7 +639,7 @@ pub(crate) fn read(
                 _ => continue,
             };
         let image = (name == "feImage").then(|| RawImage {
-            href: image_href(dom, filter, n, base),
+            href: image_href(dom, host, n, base),
             aspect: attr(dom, n, "preserveAspectRatio")
                 .and_then(AspectRatio::parse)
                 .unwrap_or_default(),
@@ -732,17 +763,27 @@ impl FilterRef {
         }
     }
 
-    /// The filter for a box whose border box is `bbox` (in the list's coordinates).
+    /// The filter for a box whose border box is `bbox` (in the list's coordinates): the box is
+    /// also its user space's origin and viewport.
     pub(crate) fn resolve(&self, bbox: Rect) -> SvgFilter {
+        self.resolve_in(bbox, bbox)
+    }
+
+    /// The filter for an element whose object bounding box is `bbox`, in a user space whose origin
+    /// is `user`'s and whose percentages resolve against `user`'s size (an SVG element: its
+    /// nearest viewport, Filter Effects 1 §6 `userSpaceOnUse`).
+    pub(crate) fn resolve_in(&self, bbox: Rect, user: Rect) -> SvgFilter {
         // (a length along an axis: a fraction of the box in bounding box units; else user units,
-        // a percentage of the box as the viewport)
+        // a percentage of the viewport)
         let along = |l: &Len, size: f32, bbox_units: bool| l.along(size, bbox_units);
+        let frame = |bbox_units: bool| if bbox_units { bbox } else { user };
         let rect = |r: &[Len; 4], bbox_units: bool| {
+            let f = frame(bbox_units);
             Rect::new(
-                bbox.x + along(&r[0], bbox.width, bbox_units),
-                bbox.y + along(&r[1], bbox.height, bbox_units),
-                along(&r[2], bbox.width, bbox_units),
-                along(&r[3], bbox.height, bbox_units),
+                f.x + along(&r[0], f.width, bbox_units),
+                f.y + along(&r[1], f.height, bbox_units),
+                along(&r[2], f.width, bbox_units),
+                along(&r[3], f.height, bbox_units),
             )
         };
         let region = rect(&self.region, !self.user_space);
@@ -753,7 +794,8 @@ impl FilterRef {
         } else {
             (1.0, 1.0)
         };
-        let point = |x: f32, y: f32| (bbox.x + x * sx, bbox.y + y * sy);
+        let origin = frame(pb);
+        let point = |x: f32, y: f32| (origin.x + x * sx, origin.y + y * sy);
         let z_scale = if pb {
             ((bbox.width * bbox.width + bbox.height * bbox.height) / 2.0).sqrt()
         } else {
@@ -796,9 +838,10 @@ impl FilterRef {
         let mut primitives: Vec<Primitive> = Vec::with_capacity(self.primitives.len());
         for p in &self.primitives {
             // §9.4: the union of the inputs' subregions, or the region when an input is a
-            // standard one or there is none; then each attribute given replaces its part.
+            // standard one or there is none, or for `feTile` (whose result is usually larger
+            // than its input); then each attribute given replaces its part.
             let mut default: Option<Rect> = None;
-            let mut standard = p.inputs.is_empty();
+            let mut standard = p.inputs.is_empty() || matches!(p.kind, Kind::Tile);
             for i in &p.inputs {
                 match i {
                     Input::Result(r) => {
@@ -814,10 +857,10 @@ impl FilterRef {
                 default.unwrap_or(region)
             };
             let given = |i: usize, size: f32| p.sub[i].as_ref().map(|l| along(l, size, pb));
-            let x = given(0, bbox.width).map_or(default.x, |v| bbox.x + v);
-            let y = given(1, bbox.height).map_or(default.y, |v| bbox.y + v);
-            let w = given(2, bbox.width).unwrap_or(default.width).max(0.0);
-            let h = given(3, bbox.height).unwrap_or(default.height).max(0.0);
+            let x = given(0, origin.width).map_or(default.x, |v| origin.x + v);
+            let y = given(1, origin.height).map_or(default.y, |v| origin.y + v);
+            let w = given(2, origin.width).unwrap_or(default.width).max(0.0);
+            let h = given(3, origin.height).unwrap_or(default.height).max(0.0);
             let kind = match p.kind.clone() {
                 Kind::GaussianBlur { x, y } => Kind::GaussianBlur {
                     x: x * sx,

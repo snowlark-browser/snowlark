@@ -14,6 +14,7 @@
 
 mod backdrop;
 mod bench;
+mod blend;
 mod box_shadow;
 mod composited;
 mod cull;

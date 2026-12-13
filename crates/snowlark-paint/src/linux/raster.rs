@@ -284,6 +284,16 @@ pub(crate) struct Painter<'a> {
     stack: Vec<Open>,
     /// Open `plus-lighter` groups: what is drawn in them is added (see [`Item::PushPlus`]).
     plus: u32,
+    /// Whether the list has blend groups ([`Item::PushBlend`]): a group at full opacity is then a
+    /// layer of its own, which isolates the blending in it (Compositing and Blending 1 §3.2).
+    blends: bool,
+}
+
+/// Whether `list` has a blend group.
+fn has_blends(list: &DisplayList) -> bool {
+    list.items
+        .iter()
+        .any(|i| matches!(i, Item::PushBlend { .. }))
 }
 
 /// How deep pattern tiles are painted within pattern tiles.
@@ -305,10 +315,12 @@ impl<'a> Painter<'a> {
             snap: Snap::of(&base),
             stack: Vec::new(),
             plus: 0,
+            blends: false,
         }
     }
 
     pub(crate) fn paint(&mut self, list: &DisplayList) {
+        self.blends = has_blends(list);
         self.paint_items(list, 0..list.items.len(), 0);
         while let Some(open) = self.stack.pop() {
             self.close(list, open, 0);
@@ -701,7 +713,7 @@ impl<'a> Painter<'a> {
                 canvas.concat(&matrix(&m));
             }
             Item::PushOpacity { opacity, bounds } => {
-                let count = if opacity >= 1.0 {
+                let count = if opacity >= 1.0 && !self.blends {
                     canvas.save()
                 } else {
                     let mut p = sk::Paint::default();
@@ -714,6 +726,16 @@ impl<'a> Painter<'a> {
                         .save_layer(&sk::canvas::SaveLayerRec::default().bounds(&b).paint(&p));
                     count
                 };
+                self.push(count, OpenKind::Plain);
+            }
+            Item::PushBlend { mode, bounds } => {
+                // (the group is drawn in a layer of its own, blended with what is under it when
+                // it is closed)
+                let mut p = sk::Paint::default();
+                p.set_blend_mode(svg::blend_mode(mode));
+                let b = rect(&bounds);
+                let count =
+                    canvas.save_layer(&sk::canvas::SaveLayerRec::default().bounds(&b).paint(&p));
                 self.push(count, OpenKind::Plain);
             }
             Item::PushPlus => {
@@ -738,6 +760,7 @@ impl<'a> Painter<'a> {
             | Item::PopTransform
             | Item::PopTransform3d
             | Item::PopOpacity
+            | Item::PopBlend
             | Item::PopMask
             | Item::PopPlus => {
                 if let Some(open) = self.stack.pop() {
@@ -1139,6 +1162,7 @@ impl<'a> Painter<'a> {
                 snap: None,
                 stack: Vec::new(),
                 plus: 0,
+                blends: has_blends(&pattern.list),
             };
             painter.paint_items(&pattern.list, 0..pattern.list.items.len(), depth + 1);
             while let Some(open) = painter.stack.pop() {
@@ -1244,6 +1268,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PushClipPath { .. }
             | Item::PushTransform { .. }
             | Item::PushOpacity { .. }
+            | Item::PushBlend { .. }
             | Item::PushLayer { .. }
             | Item::PushPlus
             | Item::PushFilter { .. }
@@ -1253,6 +1278,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PopTransform
             | Item::PopTransform3d
             | Item::PopOpacity
+            | Item::PopBlend
             | Item::PopLayer
             | Item::PopPlus
             | Item::PopFilter

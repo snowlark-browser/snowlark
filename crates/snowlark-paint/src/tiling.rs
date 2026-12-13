@@ -140,6 +140,7 @@ pub(crate) fn tile_hashes(
             | Item::PushClipPath { .. }
             | Item::PushTransform { .. }
             | Item::PushOpacity { .. }
+            | Item::PushBlend { .. }
             | Item::PushPlus
             | Item::PushLayer { .. } => {
                 let outer = *groups.last().unwrap_or(&0);
@@ -149,6 +150,7 @@ pub(crate) fn tile_hashes(
             Item::PopClip
             | Item::PopTransform
             | Item::PopOpacity
+            | Item::PopBlend
             | Item::PopPlus
             | Item::PopLayer => {
                 if groups.len() > 1 {

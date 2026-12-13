@@ -3029,6 +3029,11 @@ pub trait Style: Clone {
     fn has_filter(&self) -> bool {
         false
     }
+    /// `mix-blend-mode`'s index in Compositing and Blending 1 §10's order (`normal` 0 to
+    /// `luminosity` 15); `normal` for one not drawn as a blend mode.
+    fn mix_blend_mode(&self) -> u8 {
+        0
+    }
     /// Whether the element is a backdrop root (Filter Effects 2 §3.1) by something other than an
     /// opacity below 1, a filter or a mask, which group what it paints anyway: a clip path, a
     /// backdrop filter, a blend mode, or `will-change` naming a property that makes one.

@@ -394,6 +394,9 @@ pub(crate) struct Painter<'a> {
     /// The canvas color under the list, when the painter paints a page's whole list: part of a
     /// backdrop read from its root.
     canvas: Option<Color>,
+    /// Recording a blend group's content: what is under the group, which a backdrop filter of the
+    /// element itself (inside its own groups only) reads in place of the content's start.
+    outer: Option<Outer>,
     /// How many items it has drawn ([`Painter::drawn`]).
     drawn: u32,
     /// The device pixels of what it paints that are shown or read: the frame, or for a backdrop
@@ -419,6 +422,17 @@ struct Mark {
     transform: Matrix,
     snap: Option<Snap>,
     depth: usize,
+}
+
+/// What is under a blend group ([`Painter::outer`]): the items from `start` to `end` (the group's
+/// push), painted from `transform` and `snap`, over `base`.
+#[derive(Clone, Copy)]
+struct Outer {
+    start: usize,
+    end: usize,
+    transform: Matrix,
+    snap: Option<Snap>,
+    base: Color,
 }
 
 /// How deep backdrops are read within backdrops (each paints again what is under it).
@@ -468,6 +482,7 @@ impl<'a> Painter<'a> {
             marks: Vec::new(),
             depth: 0,
             canvas: None,
+            outer: None,
             drawn: 0,
             need: Rect::infinite(),
             origin: Point::new(0.0, 0.0),
@@ -566,6 +581,16 @@ impl<'a> Painter<'a> {
                 if !skipped && shows {
                     // SAFETY: drawing on this painter's context between BeginDraw and EndDraw.
                     let _ = unsafe { self.context_3d(list, i, end, cull) };
+                }
+                i = end + 1;
+                continue;
+            }
+            if let Item::PushBlend { mode, bounds } = *item {
+                let end = group_end(list, i, range.end);
+                let shows = cull.is_none_or(|(b, area)| b[i].intersects(&area));
+                if shows {
+                    // SAFETY: drawing on this painter's context between BeginDraw and EndDraw.
+                    let _ = unsafe { self.blend_group(list, i, end, mode, bounds, cull) };
                 }
                 i = end + 1;
                 continue;
@@ -724,8 +749,9 @@ impl<'a> Painter<'a> {
             return Err(E_INVALIDARG.into());
         };
         // (the mask was recorded in device pixels: the layer is pushed there too, and the brush,
-        // which starts its source rectangle at its origin, is moved back to where it was drawn)
-        let device = self.transform.apply_rect(&bounds);
+        // which starts its source rectangle at its origin, is moved back to where it was drawn;
+        // in whole pixels, as a source rectangle at a fraction of one shifts the mask by it)
+        let device = round_out(&self.transform.apply_rect(&bounds));
         let brush = self.ctx.CreateImageBrush(
             &image,
             &D2D1_IMAGE_BRUSH_PROPERTIES {
@@ -769,8 +795,20 @@ impl<'a> Painter<'a> {
     ) -> Result<ID2D1Image> {
         let cmd = self.record(list, range, cull)?;
         if luminance {
-            let effect = self.ctx.CreateEffect(&CLSID_D2D1LuminanceToAlpha)?;
+            // CSS Masking 1 §7.1: a luminance mask's value is the luminance times the alpha.
+            // Direct2D's luminance-to-alpha un-premultiplies its input first, so its alpha is the
+            // straight color's luminance alone: it is taken where the content is (source-in),
+            // or a partly covered edge pixel would mask fully.
+            let lum = self.ctx.CreateEffect(&CLSID_D2D1LuminanceToAlpha)?;
+            lum.SetInput(0, &cmd, true);
+            let effect = self.ctx.CreateEffect(&CLSID_D2D1Composite)?;
             effect.SetInput(0, &cmd, true);
+            effect.SetInput(1, &lum.GetOutput()?, true);
+            effect.SetValue(
+                D2D1_COMPOSITE_PROP_MODE.0 as u32,
+                D2D1_PROPERTY_TYPE_ENUM,
+                &(D2D1_COMPOSITE_MODE_SOURCE_IN.0 as u32).to_le_bytes(),
+            )?;
             effect.GetOutput()
         } else {
             cmd.cast()
@@ -812,7 +850,9 @@ impl<'a> Painter<'a> {
         depth: u32,
         space: (Rect, Point),
     ) -> Result<ID2D1CommandList> {
-        self.record_with(list, range, transform, snap, cull, depth, space, false)
+        self.record_with(
+            list, range, transform, snap, cull, depth, space, false, None,
+        )
     }
 
     /// [`Painter::record_at`]; with `plane`, the range is one plane of a 3D rendering context
@@ -829,6 +869,7 @@ impl<'a> Painter<'a> {
         depth: u32,
         space: (Rect, Point),
         plane: bool,
+        outer: Option<Outer>,
     ) -> Result<ID2D1CommandList> {
         let rctx = match self.res.record_ctxs.pop() {
             Some(c) => c,
@@ -848,6 +889,7 @@ impl<'a> Painter<'a> {
                 (p.need, p.origin) = space;
                 p.plane = plane.then_some(0);
                 p.projected = plane;
+                p.outer = outer;
                 p.paint_items(list, range, cull);
                 while let Some(open) = p.stack.pop() {
                     p.close(open);
@@ -1056,6 +1098,7 @@ impl<'a> Painter<'a> {
             self.depth,
             (Rect::infinite(), Point::new(0.0, 0.0)),
             true,
+            None,
         )?;
         let image: ID2D1Image = cmd.cast()?;
         let effect = self.ctx.CreateEffect(&CLSID_D2D13DTransform)?;
@@ -1096,6 +1139,7 @@ impl<'a> Painter<'a> {
                 Item::PopClip
                 | Item::PopTransform
                 | Item::PopOpacity
+                | Item::PopBlend
                 | Item::PopPlus
                 | Item::PopFilter
                 | Item::PopTransform3d
@@ -1193,6 +1237,102 @@ impl<'a> Painter<'a> {
         Ok(())
     }
 
+    /// A blend group ([`Item::PushBlend`] at `at`, popped at `end`, with the mode of index `mode`
+    /// and content within `bounds`): its content is recorded, as is what was painted since the
+    /// backdrop root (the nearest enclosing opacity or mask group, or the painter's root: what is
+    /// in the surface being drawn on), culled to the group's device pixels; the two are blended
+    /// and the result is copied over those pixels. (A clip pushed as a layer of its own between
+    /// the root and the group is the one place the surface holds less than the backdrop.) Deeper
+    /// than [`MAX_BACKDROP_DEPTH`] in backdrops painted again, the content is drawn as it is.
+    // SAFETY contract: as `record`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn blend_group(
+        &mut self,
+        list: &DisplayList,
+        at: usize,
+        end: usize,
+        mode: u8,
+        bounds: Rect,
+        cull: Option<(&[Rect], Rect)>,
+    ) -> Result<()> {
+        let region = round_out(&self.transform.apply_rect(&bounds).intersect(&self.need));
+        let blend = crate::svg_effects::blend_mode(mode);
+        let (Some(blend), false) = (blend, self.depth >= MAX_BACKDROP_DEPTH) else {
+            // (`normal`: the content as it is, a group whose own blends read only it)
+            let source: ID2D1Image = self.record(list, at + 1..end, cull)?.cast()?;
+            self.ctx.SetTransform(&Matrix3x2::identity());
+            self.ctx.DrawImage(
+                &source,
+                None,
+                None,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            self.ctx.SetTransform(&matrix_3x2(&self.transform));
+            return Ok(());
+        };
+        if region.is_empty() {
+            return Ok(());
+        }
+        let (from, transform, snap) = match self.marks.last() {
+            Some(m) => (m.start, m.transform, m.snap),
+            None => self.root,
+        };
+        let base = match (self.marks.is_empty(), self.canvas) {
+            (true, Some(c)) => c,
+            _ => Color::TRANSPARENT,
+        };
+        let outer = Outer {
+            start: from,
+            end: at.max(from),
+            transform,
+            snap,
+            base,
+        };
+        let source: ID2D1Image = self
+            .record_with(
+                list,
+                at + 1..end,
+                self.transform,
+                self.snap,
+                cull,
+                self.depth,
+                (self.need, self.origin),
+                false,
+                Some(outer),
+            )?
+            .cast()?;
+        let origin = self.origin;
+        // (cull bounds are the frame's device pixels)
+        let under_cull = cull.map(|(b, _)| (b, region.translate(origin.x, origin.y)));
+        let under: ID2D1Image = self
+            .record_at(
+                list,
+                from..at.max(from),
+                transform,
+                snap,
+                under_cull,
+                self.depth + 1,
+                (region, origin),
+            )?
+            .cast()?;
+        let out = crate::effects::blend(self.ctx, &source, &under, base, &region, blend)?;
+        self.ctx.SetTransform(&Matrix3x2::identity());
+        self.ctx
+            .PushAxisAlignedClip(&rect_f(&region), D2D1_ANTIALIAS_MODE_ALIASED);
+        self.ctx.DrawImage(
+            &out,
+            None,
+            None,
+            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            D2D1_COMPOSITE_MODE_SOURCE_COPY,
+        );
+        self.ctx.PopAxisAlignedClip();
+        self.ctx.SetTransform(&matrix_3x2(&self.transform));
+        self.drawn += 1;
+        Ok(())
+    }
+
     /// A backdrop filter ([`Item::BackdropFilter`], item `at` of `list`): what was painted since
     /// the backdrop root is painted again into a command list (culled to the item's area), cut to
     /// the border box's device rectangle with mirrored edges, filtered, and drawn clipped to the
@@ -1268,12 +1408,18 @@ impl<'a> Painter<'a> {
                 };
                 let ops = list.filter(filters);
                 let keep = self.marks.len().saturating_sub(own as usize);
-                let (from, transform, snap) = match keep.checked_sub(1) {
-                    Some(k) => {
+                let (from, to, transform, snap, base) = match (keep.checked_sub(1), self.outer) {
+                    (Some(k), _) => {
                         let m = self.marks[k];
-                        (m.start, m.transform, m.snap)
+                        (m.start, at, m.transform, m.snap, Color::TRANSPARENT)
                     }
-                    None => self.root,
+                    // (the element's own, inside its blend group: what is under the group)
+                    (None, Some(o)) => (o.start, o.end, o.transform, o.snap, o.base),
+                    (None, None) => {
+                        let (start, transform, snap) = self.root;
+                        let base = self.canvas.unwrap_or(Color::TRANSPARENT);
+                        (start, at, transform, snap, base)
+                    }
                 };
                 // (what the filters read of the backdrop for the region: with mirrored edges,
                 // nothing beyond the border box)
@@ -1293,7 +1439,7 @@ impl<'a> Painter<'a> {
                 let under: ID2D1Image = self
                     .record_at(
                         list,
-                        from..at.max(from),
+                        from..to.max(from),
                         transform,
                         snap,
                         cull,
@@ -1301,10 +1447,6 @@ impl<'a> Painter<'a> {
                         (reads, self.origin),
                     )?
                     .cast()?;
-                let base = match (keep, self.canvas) {
-                    (0, Some(c)) => c,
-                    _ => Color::TRANSPARENT,
-                };
                 self.res.backdrops_made += 1;
                 let held: f64 = self
                     .res
@@ -1836,6 +1978,8 @@ impl<'a> Painter<'a> {
                 | Item::PopFilter
                 | Item::PushTransform3d { .. }
                 | Item::PopTransform3d
+                | Item::PushBlend { .. }
+                | Item::PopBlend
                 | Item::BackdropFilter { .. } => {}
                 // (the drawings are added in a layer of their own, whose sum is composited over what
                 // is below once)
@@ -3943,6 +4087,7 @@ fn is_group_push(item: &Item) -> bool {
             | Item::PushClipPath { .. }
             | Item::PushTransform { .. }
             | Item::PushOpacity { .. }
+            | Item::PushBlend { .. }
             | Item::PushLayer { .. }
             | Item::PushPlus
             | Item::PushFilter { .. }
@@ -3960,6 +4105,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             | Item::PushClipPath { .. }
             | Item::PushTransform { .. }
             | Item::PushOpacity { .. }
+            | Item::PushBlend { .. }
             | Item::PushLayer { .. }
             | Item::PushPlus
             | Item::PushFilter { .. }
@@ -3968,6 +4114,7 @@ fn group_end(list: &DisplayList, push: usize, end: usize) -> usize {
             Item::PopClip
             | Item::PopTransform
             | Item::PopOpacity
+            | Item::PopBlend
             | Item::PopLayer
             | Item::PopPlus
             | Item::PopFilter

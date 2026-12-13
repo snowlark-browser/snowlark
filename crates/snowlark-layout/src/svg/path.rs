@@ -435,8 +435,60 @@ pub fn arc_to(
         large_arc: large,
         sweep,
     };
+    // (the tolerance a fraction of the radius: an arc is the same curves at any size, as a shape
+    // drawn small under a scale must match the same shape drawn at that size; two cubics a
+    // quarter turn)
     match Arc::from_svg_arc(&arc) {
-        Some(a) => a.to_cubic_beziers(0.01, |c1, c2, e| p.curve_to(c1, c2, e)),
+        Some(a) => {
+            let tolerance = a.radii.x.max(a.radii.y) * 1e-4;
+            a.to_cubic_beziers(tolerance, |c1, c2, e| p.curve_to(c1, c2, e))
+        }
         None => p.line_to(to),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A quarter of a circle of radius `r` about the origin, as `arc_to` makes it.
+    fn quarter(r: f64) -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to((r, 0.0));
+        arc_to(
+            &mut p,
+            Point::new(r, 0.0),
+            Point::new(0.0, r),
+            r,
+            r,
+            0.0,
+            false,
+            true,
+        );
+        p
+    }
+
+    #[test]
+    fn arcs_are_the_same_curves_at_any_size() {
+        // (a circle drawn small under a scale and the same circle drawn at its size must give the
+        // rasterizer the same curves: it flattens each curve it is given on its own)
+        let big = quarter(50.0);
+        for r in [0.25, 1.0, 7.0, 400.0] {
+            let small = quarter(r);
+            assert_eq!(small.elements().len(), big.elements().len(), "radius {r}");
+            let k = 50.0 / r;
+            for (a, b) in small.elements().iter().zip(big.elements()) {
+                let points = |e: &PathEl| match *e {
+                    PathEl::MoveTo(p) | PathEl::LineTo(p) => vec![p],
+                    PathEl::CurveTo(p, q, s) => vec![p, q, s],
+                    _ => Vec::new(),
+                };
+                for (p, q) in points(a).into_iter().zip(points(b)) {
+                    assert!((p.x * k - q.x).abs() < 1e-6 && (p.y * k - q.y).abs() < 1e-6);
+                }
+            }
+        }
+        // (two cubics a quarter turn: within a hundredth of a pixel of the circle at 50 px)
+        assert_eq!(big.elements().len(), 3);
     }
 }

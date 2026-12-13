@@ -191,6 +191,49 @@ pub(crate) unsafe fn backdrop(
     cropped(ctx, &filtered, crop)
 }
 
+/// A blend group's result (Compositing and Blending 1 §5): `source` (the group's content, device
+/// pixels) blended with `mode` over `backdrop` (what is under it) on `base` (the canvas color for
+/// a backdrop read from the page's root, else transparent), then composited source-over, which
+/// Direct2D's blend effect does in one; cut to `region` (device pixels, whole).
+///
+/// # Safety
+/// As [`apply`].
+pub(crate) unsafe fn blend(
+    ctx: &ID2D1DeviceContext,
+    source: &ID2D1Image,
+    backdrop: &ID2D1Image,
+    base: Color,
+    region: &Rect,
+    mode: D2D1_BLEND_MODE,
+) -> Result<ID2D1Image> {
+    // (over a flood cut to the region, the result covers all of it: a copy of it leaves nothing
+    // of what was there before)
+    let flood = ctx.CreateEffect(&CLSID_D2D1Flood)?;
+    flood.SetValue(
+        D2D1_FLOOD_PROP_COLOR.0 as u32,
+        D2D1_PROPERTY_TYPE_VECTOR4,
+        &vector4(base),
+    )?;
+    let over = ctx.CreateEffect(&CLSID_D2D1Composite)?;
+    over.SetInputCount(2)?;
+    over.SetInput(0, &cropped(ctx, &flood.GetOutput()?, region)?, true);
+    over.SetInput(1, backdrop, true);
+    over.SetValue(
+        D2D1_COMPOSITE_PROP_MODE.0 as u32,
+        D2D1_PROPERTY_TYPE_ENUM,
+        &(D2D1_COMPOSITE_MODE_SOURCE_OVER.0 as u32).to_le_bytes(),
+    )?;
+    let blended = ctx.CreateEffect(&CLSID_D2D1Blend)?;
+    blended.SetInput(0, &over.GetOutput()?, true);
+    blended.SetInput(1, source, true);
+    blended.SetValue(
+        D2D1_BLEND_PROP_MODE.0 as u32,
+        D2D1_PROPERTY_TYPE_ENUM,
+        &(mode.0 as u32).to_le_bytes(),
+    )?;
+    cropped(ctx, &blended.GetOutput()?, region)
+}
+
 /// `input` cut to `rect` (device pixels).
 // SAFETY contract: as `apply`.
 pub(crate) unsafe fn cropped(

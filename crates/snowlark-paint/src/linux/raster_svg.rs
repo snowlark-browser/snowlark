@@ -356,7 +356,7 @@ pub(super) fn filter(
 }
 
 /// `feBlend`'s mode by the index of its keyword (`normal` 0, Compositing 1 §10's order).
-fn blend_mode(mode: u8) -> sk::BlendMode {
+pub(super) fn blend_mode(mode: u8) -> sk::BlendMode {
     use sk::BlendMode::*;
     [
         SrcOver, Multiply, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight,

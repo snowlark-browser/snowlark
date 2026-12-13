@@ -146,9 +146,9 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
   (ref 1007)
 - **Radial gradients on a 2D canvas are slow.** Each fill with a radial gradient costs about 5 ms, whatever its
   size, so a few per frame are enough to slow an animation. (ref 1008)
-- **Animated inline SVGs with filters, masks, blend modes or `<image>` can run at a low frame rate.** Such an SVG
-  is drawn in software as a whole, so an animation inside it draws all of it again each frame; a large scene
-  with blurred, full-size images can drop to about one frame a second. (ref 1172)
+- **Large animated SVG scenes with blend modes cost a lot per frame.** Each element with `mix-blend-mode` paints
+  what is under it again on every frame it changes; a full-size scene with blurred images under several of them
+  takes about 19 ms per frame. (ref 1172)
 - **Pixel snapping inside transforms.** Box edges inside a scale or rotate transform are not snapped to device pixels.
   (ref 34)
 - **Unpainted areas while scrolling fast.** A page whose main thread is busy can show its background where the view
@@ -253,9 +253,14 @@ https://github.com/snowlark-browser/snowlark/issues. The reference number at the
 ## SVG
 
 - **SVG images.** `#svgView` and `#xywh` fragments on SVG images are not implemented. (ref 67)
-- **Inline SVG painting.** Inline SVG is still drawn through a serialize-and-rasterize path. `foreignObject`,
-  `vector-effect`, text beyond what the rasterizer supports (`inline-size`, `shape-inside`, `textLength` on lists),
-  percentage dashes and `context-fill` corners are not supported. (ref 67)
+- **Inline SVG painting.** Inline SVG is drawn as paint operations; what those do not cover yet (`foreignObject`,
+  `vector-effect`, markers, stroked text, `mix-blend-mode: plus-lighter`, `zoom`, a `use` of another document)
+  makes the whole `svg` fall back to a slower path that draws it in software. That path does not support
+  `foreignObject`, `vector-effect`, text beyond what the rasterizer supports (`inline-size`, `shape-inside`,
+  `textLength` on lists), percentage dashes and `context-fill` corners. (ref 67)
+- **Blend modes.** `mix-blend-mode: plus-lighter` is drawn as `normal`. `isolation: isolate` groups blending only
+  in SVG: on a box, a blend reads up to the nearest element with an opacity, filter, mask, clip path or blend
+  mode of its own, and only those isolate it.
 - **Patterns inside patterns.** An inline `svg` whose `<pattern>` tile itself uses a pattern is rasterized whole
   again each time it changes, on the page's thread: a large one that animates every frame slows the page.
 - **SVG DOM details.** `:target` inside a resource document, SMIL animation of `d` where path arithmetic differs,

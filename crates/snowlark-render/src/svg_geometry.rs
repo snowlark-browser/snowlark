@@ -380,6 +380,26 @@ impl SvgQuery<'_> {
                 .map_or(150.0, |l| l.to_user(LengthDir::Vertical, &ctx));
             return Some((w, h));
         }
+        // SVG 2 §5.6: the instance of an `svg` or `symbol` in a `use` element's shadow tree takes
+        // the `use` element's `width` and `height` where they are not `auto`, else its own, and
+        // is `100%` wide and high without either.
+        let instance_of = self
+            .dom
+            .parent(v)
+            .filter(|&s| self.dom.is_shadow_root(s))
+            .and_then(|s| self.dom.host(s))
+            .filter(|&u| is_svg(&self.dom, u) && local(&self.dom, u) == "use");
+        if let Some(u) = instance_of.filter(|_| matches!(local(&self.dom, v), "svg" | "symbol")) {
+            let size = |name: &str, dir: LengthDir| match self.attr(u, name).and_then(Length::parse)
+            {
+                Some(l) => self.to_user(v, &l, dir),
+                None => self.length(v, name, dir, "100%"),
+            };
+            return Some((
+                size("width", LengthDir::Horizontal),
+                size("height", LengthDir::Vertical),
+            ));
+        }
         let initial = if local(&self.dom, v) == "svg" {
             "100%"
         } else {
@@ -486,7 +506,8 @@ impl SvgQuery<'_> {
             None => own,
         };
         match name {
-            "svg" => {
+            // (a `symbol` is a viewport as a `use` element's instance: SVG 2 §5.6)
+            "svg" | "symbol" if name == "svg" || is_viewport_element(&self.dom, n) => {
                 let (w, h) = self.viewport_size(n).unwrap_or((0.0, 0.0));
                 let vb = self.view_box_transform(n, w as f64, h as f64);
                 if is_outermost_svg(&self.dom, n) {
